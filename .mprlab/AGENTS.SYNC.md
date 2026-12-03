@@ -70,6 +70,6 @@ Work preservation:
 - Propagate rejected parent publication to the child operation.
 - Save the child work locally and defer its push and pull request until parent publication succeeds.
 - Return a nonzero exit code for this deferred child publication.
-- Require integration tests to verify these results through the CLI.
+- Select a one-off CLI check when the sync change needs real command boundary evidence.
 - Keep a rejected push visible in test assertions. Do not accept rollback as the required result for this case.
 
