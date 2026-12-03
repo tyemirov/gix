@@ -2,14 +2,7 @@ package web
 
 import (
 	"context"
-	"io"
 )
-
-// CommandExecutor executes one gix command with explicit arguments and I/O streams.
-type CommandExecutor func(context.Context, []string, io.Reader, io.Writer, io.Writer) error
-
-// BranchCatalogLoader resolves branch metadata for one repository descriptor.
-type BranchCatalogLoader func(context.Context, RepositoryDescriptor) BranchCatalog
 
 // DirectoryBrowser resolves immediate child folders for one absolute path.
 type DirectoryBrowser func(context.Context, string) DirectoryListing
@@ -19,12 +12,6 @@ type AuditInspector func(context.Context, AuditInspectionRequest) AuditInspectio
 
 // AuditChangeExecutor applies queued audit changes.
 type AuditChangeExecutor func(context.Context, AuditChangeApplyRequest) AuditChangeApplyResponse
-
-// WorkflowPrimitiveCatalogLoader resolves the workflow primitives visible to the web interface.
-type WorkflowPrimitiveCatalogLoader func(context.Context) WorkflowPrimitiveCatalog
-
-// WorkflowPrimitiveExecutor applies queued workflow primitive actions.
-type WorkflowPrimitiveExecutor func(context.Context, WorkflowPrimitiveApplyRequest) WorkflowPrimitiveApplyResponse
 
 // ServerOptions configures the local web server.
 type ServerOptions struct {
@@ -58,21 +45,6 @@ type RepositoryDescriptor struct {
 	Error          string `json:"error,omitempty"`
 }
 
-// BranchCatalog describes the local repository branches visible to the web interface.
-type BranchCatalog struct {
-	RepositoryID   string             `json:"repository_id,omitempty"`
-	RepositoryPath string             `json:"repository_path,omitempty"`
-	Branches       []BranchDescriptor `json:"branches,omitempty"`
-	Error          string             `json:"error,omitempty"`
-}
-
-// BranchDescriptor captures one local Git branch.
-type BranchDescriptor struct {
-	Name     string `json:"name"`
-	Current  bool   `json:"current"`
-	Upstream string `json:"upstream,omitempty"`
-}
-
 // DirectoryListing describes the immediate child folders for one browsable path.
 type DirectoryListing struct {
 	Path    string             `json:"path,omitempty"`
@@ -85,58 +57,6 @@ type FolderDescriptor struct {
 	Name       string                `json:"name"`
 	Path       string                `json:"path"`
 	Repository *RepositoryDescriptor `json:"repository,omitempty"`
-}
-
-// CommandCatalog describes the CLI commands exposed through the web interface.
-type CommandCatalog struct {
-	Application string              `json:"application"`
-	Commands    []CommandDescriptor `json:"commands"`
-}
-
-// CommandTargetRequirement describes whether a target axis is unused, optional, or required.
-type CommandTargetRequirement string
-
-const (
-	CommandTargetRequirementNone     CommandTargetRequirement = "none"
-	CommandTargetRequirementOptional CommandTargetRequirement = "optional"
-	CommandTargetRequirementRequired CommandTargetRequirement = "required"
-)
-
-// CommandTargetDescriptor captures how a command maps onto repository, ref, and path targets.
-type CommandTargetDescriptor struct {
-	Group         string                   `json:"group,omitempty"`
-	Repository    CommandTargetRequirement `json:"repository"`
-	Ref           CommandTargetRequirement `json:"ref"`
-	Path          CommandTargetRequirement `json:"path"`
-	SupportsBatch bool                     `json:"supports_batch"`
-	DraftTemplate string                   `json:"draft_template,omitempty"`
-}
-
-// CommandDescriptor captures one command available through the web interface.
-type CommandDescriptor struct {
-	Path        string                  `json:"path"`
-	Use         string                  `json:"use"`
-	Name        string                  `json:"name"`
-	Short       string                  `json:"short,omitempty"`
-	Long        string                  `json:"long,omitempty"`
-	Example     string                  `json:"example,omitempty"`
-	Aliases     []string                `json:"aliases,omitempty"`
-	Runnable    bool                    `json:"runnable"`
-	Actionable  bool                    `json:"actionable"`
-	Target      CommandTargetDescriptor `json:"target"`
-	Flags       []FlagDescriptor        `json:"flags,omitempty"`
-	Subcommands []string                `json:"subcommands,omitempty"`
-}
-
-// FlagDescriptor captures the public metadata for one Cobra flag.
-type FlagDescriptor struct {
-	Name         string `json:"name"`
-	Shorthand    string `json:"shorthand,omitempty"`
-	Usage        string `json:"usage,omitempty"`
-	Type         string `json:"type,omitempty"`
-	Default      string `json:"default,omitempty"`
-	NoOptDefault string `json:"no_opt_default,omitempty"`
-	Required     bool   `json:"required"`
 }
 
 // AuditInspectionRequest captures web-driven audit inputs.
@@ -168,13 +88,14 @@ type AuditInspectionRow struct {
 	NameMatches            string                `json:"name_matches"`
 	RemoteDefaultBranch    string                `json:"remote_default_branch"`
 	LocalBranch            string                `json:"local_branch"`
-	HeadTagged             bool                  `json:"head_tagged"`
+	HeadTagged             *bool                 `json:"head_tagged"`
 	InSync                 string                `json:"in_sync"`
 	RemoteProtocol         string                `json:"remote_protocol"`
 	OriginMatchesCanonical string                `json:"origin_matches_canonical"`
 	WorktreeDirty          string                `json:"worktree_dirty"`
 	DirtyFiles             string                `json:"dirty_files"`
 	DirtyFileEntries       []AuditDirtyFileEntry `json:"dirty_file_entries,omitempty"`
+	AvailableActions       []AuditChangeKind     `json:"available_actions"`
 }
 
 // AuditChangeKind identifies one queued audit remediation.
@@ -225,81 +146,8 @@ type AuditChangeApplyResult struct {
 
 // AuditChangeApplyResponse returns per-change execution results.
 type AuditChangeApplyResponse struct {
-	Results []AuditChangeApplyResult `json:"results,omitempty"`
-	Error   string                   `json:"error,omitempty"`
-}
-
-// WorkflowPrimitiveCatalog describes the workflow primitives exposed through the web interface.
-type WorkflowPrimitiveCatalog struct {
-	Primitives []WorkflowPrimitiveDescriptor `json:"primitives,omitempty"`
-	Error      string                        `json:"error,omitempty"`
-}
-
-// WorkflowPrimitiveParameterControl describes the form control used for one workflow primitive parameter.
-type WorkflowPrimitiveParameterControl string
-
-const (
-	WorkflowPrimitiveParameterControlText     WorkflowPrimitiveParameterControl = "text"
-	WorkflowPrimitiveParameterControlTextarea WorkflowPrimitiveParameterControl = "textarea"
-	WorkflowPrimitiveParameterControlCheckbox WorkflowPrimitiveParameterControl = "checkbox"
-	WorkflowPrimitiveParameterControlSelect   WorkflowPrimitiveParameterControl = "select"
-)
-
-// WorkflowPrimitiveDescriptor captures one workflow primitive available through the web interface.
-type WorkflowPrimitiveDescriptor struct {
-	ID          string                                 `json:"id"`
-	Label       string                                 `json:"label"`
-	Description string                                 `json:"description,omitempty"`
-	Parameters  []WorkflowPrimitiveParameterDescriptor `json:"parameters,omitempty"`
-}
-
-// WorkflowPrimitiveParameterDescriptor captures the major parameters exposed for one workflow primitive.
-type WorkflowPrimitiveParameterDescriptor struct {
-	Key          string                             `json:"key"`
-	Label        string                             `json:"label"`
-	Description  string                             `json:"description,omitempty"`
-	Control      WorkflowPrimitiveParameterControl  `json:"control"`
-	Required     bool                               `json:"required"`
-	Placeholder  string                             `json:"placeholder,omitempty"`
-	DefaultValue string                             `json:"default_value,omitempty"`
-	DefaultBool  *bool                              `json:"default_bool,omitempty"`
-	Options      []WorkflowPrimitiveParameterOption `json:"options,omitempty"`
-}
-
-// WorkflowPrimitiveParameterOption captures one selectable parameter option.
-type WorkflowPrimitiveParameterOption struct {
-	Value string `json:"value"`
-	Label string `json:"label"`
-}
-
-// WorkflowPrimitiveQueuedAction captures one queued workflow primitive action from the browser.
-type WorkflowPrimitiveQueuedAction struct {
-	ID             string         `json:"id"`
-	RepositoryID   string         `json:"repository_id,omitempty"`
-	RepositoryPath string         `json:"repository_path"`
-	PrimitiveID    string         `json:"primitive_id"`
-	Parameters     map[string]any `json:"parameters,omitempty"`
-}
-
-// WorkflowPrimitiveApplyRequest captures one queued workflow action apply request.
-type WorkflowPrimitiveApplyRequest struct {
-	Actions []WorkflowPrimitiveQueuedAction `json:"actions"`
-}
-
-// WorkflowPrimitiveApplyResult reports the result of one queued workflow primitive action.
-type WorkflowPrimitiveApplyResult struct {
-	ID             string `json:"id"`
-	RepositoryPath string `json:"repository_path"`
-	PrimitiveID    string `json:"primitive_id"`
-	Status         string `json:"status"`
-	Message        string `json:"message,omitempty"`
-	Stdout         string `json:"stdout,omitempty"`
-	Stderr         string `json:"stderr,omitempty"`
-	Error          string `json:"error,omitempty"`
-}
-
-// WorkflowPrimitiveApplyResponse returns per-action workflow execution results.
-type WorkflowPrimitiveApplyResponse struct {
-	Results []WorkflowPrimitiveApplyResult `json:"results,omitempty"`
-	Error   string                         `json:"error,omitempty"`
+	OperationID string                   `json:"operation_id,omitempty"`
+	Status      string                   `json:"status,omitempty"`
+	Results     []AuditChangeApplyResult `json:"results,omitempty"`
+	Error       string                   `json:"error,omitempty"`
 }

@@ -103,9 +103,13 @@ func TestHandleAuditReportActionUsesUpdatedRepositoryPaths(testInstance *testing
 
 	executionError := handleAuditReportAction(executionContext, environment, repository, parameters)
 	require.NoError(testInstance, executionError)
-	require.True(testInstance, environment.auditReportHasExecuted())
 	require.Len(testInstance, discoverer.recordedRoots, 1)
 	require.Equal(testInstance, []string{renamedPath}, discoverer.recordedRoots[0])
+	secondOutput := filepath.Join(temporaryDirectory, "second-audit.csv")
+	parameters["output"] = secondOutput
+	require.NoError(testInstance, handleAuditReportAction(executionContext, environment, repository, parameters))
+	_, err := os.ReadFile(secondOutput)
+	require.NoError(testInstance, err, "each explicitly configured report must execute")
 }
 
 func TestHandleAuditReportActionFallsBackToStateRoots(testInstance *testing.T) {

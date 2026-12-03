@@ -141,3 +141,13 @@ func resolveSymlinkedPaths(testFramework *testing.T, candidatePaths []string) []
 	}
 	return resolvedPaths
 }
+
+func TestFilesystemRepositoryDiscoveryReportsMissingRoot(t *testing.T) {
+	root := t.TempDir()
+	missing := filepath.Join(root, "missing")
+	discoverer := discovery.NewFilesystemRepositoryDiscoverer()
+	repositories, err := discoverer.DiscoverRepositories([]string{root, missing})
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorContains(t, err, missing)
+	require.Empty(t, repositories)
+}

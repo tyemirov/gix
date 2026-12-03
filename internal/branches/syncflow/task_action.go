@@ -19,6 +19,7 @@ import (
 
 const (
 	taskTypeBranchSync                = "branch.sync"
+	taskTypeBranchSwitch              = "branch.switch"
 	taskOptionBranchName              = "branch"
 	taskOptionBranchRemote            = "remote"
 	taskOptionBranchCreate            = "create_if_missing"
@@ -29,7 +30,7 @@ const (
 	taskOptionStashChanges            = "stash"
 	taskOptionCommitChanges           = "commit"
 	taskOptionWorktreeCommitMessage   = "worktree_commit_message"
-	taskOptionRequirePullRequest      = "require_pull_request"
+	taskOptionObsoletePullRequestMode = "require_pull_request"
 	taskOptionPullRequestTitle        = "title"
 	taskOptionPullRequestBody         = "body"
 
@@ -69,8 +70,6 @@ const (
 	gitFetchNoTagsFlagConstant                   = "--no-tags"
 	gitFetchHeadReferenceConstant                = "FETCH_HEAD"
 	gitLSRemoteSubcommandConstant                = "ls-remote"
-	gitLSRemoteSymrefFlagConstant                = "--symref"
-	gitRemoteHeadSymrefPrefixConstant            = "ref: refs/heads/"
 	gitFetchRemoteBranchRefspecTemplateConstant  = "+refs/heads/%s:refs/remotes/%s/%s"
 	gitPullRequestHeadReferenceTemplateConstant  = "refs/pull/%d/head"
 	gitSwitchTrackFlagConstant                   = "--track"
@@ -85,8 +84,6 @@ const (
 	strictSyncMissingGitHubClientMessage         = "strict sync requires GitHub CLI access to verify pull requests"
 	strictSyncMissingRepositoryMessage           = "strict sync requires a GitHub repository remote"
 	strictSyncMissingDefaultBranchMessage        = "strict sync requires a repository default branch"
-	strictSyncDefaultBranchResolutionTemplate    = "resolve default branch for remote %q: %w"
-	strictSyncDefaultBranchMissingTemplate       = "remote %q did not report a default branch"
 	strictSyncDefaultBranchFetchTemplate         = "fetch default branch %q from remote %q: %w"
 	strictSyncObsoleteOptionTemplate             = "branch.sync option %q is obsolete; remove it"
 	strictSyncDirtyWorktreeTemplate              = "worktree is dirty; remove --require-clean or use --stash before syncing"
@@ -101,14 +98,77 @@ const (
 
 func init() {
 	workflow.RegisterTaskAction(taskTypeBranchSync, handleBranchSyncAction)
+	workflow.RegisterTaskAction(taskTypeBranchSwitch, handleBranchSwitchAction)
 }
 
-func handleBranchSyncAction(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, parameters map[string]any) (err error) {
+func handleBranchSyncAction(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, parameters map[string]any) error {
 	if environment == nil || repository == nil {
-		return nil
+		return errors.New("branch.sync requires a repository and execution environment")
 	}
-	if _, obsoleteBaseBranchConfigured := parameters[taskOptionObsoleteBaseBranch]; obsoleteBaseBranchConfigured {
-		return fmt.Errorf(strictSyncObsoleteOptionTemplate, taskOptionObsoleteBaseBranch)
+	for _, key := range []string{taskOptionObsoleteBaseBranch, taskOptionObsoletePullRequestMode, taskOptionBranchCreate, taskOptionRefreshEnabled, "capture", "restore"} {
+		if _, exists := parameters[key]; exists {
+			return fmt.Errorf(strictSyncObsoleteOptionTemplate, key)
+		}
+	}
+	branchName, branchErr := stringOption(parameters, taskOptionBranchName)
+	if branchErr != nil {
+		return branchErr
+	}
+	source := branchResolutionSourceExplicit
+	if branchName == "" {
+		if environment.RepositoryManager == nil {
+			return errors.New(refreshMissingRepositoryManagerMessage)
+		}
+		currentBranch, currentBranchErr := environment.RepositoryManager.GetCurrentBranch(ctx, repository.Path)
+		if currentBranchErr != nil {
+			return fmt.Errorf("select current sync branch in %s: %w", repository.Path, currentBranchErr)
+		}
+		if currentBranch != gitHeadReferenceConstant {
+			branchName = currentBranch
+			source = syncCurrentBranchSource
+		}
+	}
+	if branchName == "" {
+		configuredBranch, configuredBranchErr := stringOption(parameters, taskOptionConfiguredDefaultBranch)
+		if configuredBranchErr != nil {
+			return configuredBranchErr
+		}
+		branchName, source = configuredBranch, branchResolutionSourceConfigured
+	}
+	if branchName == "" {
+		return errors.New(missingBranchMessageConstant)
+	}
+	remoteName, remoteErr := stringOption(parameters, taskOptionBranchRemote)
+	if remoteErr != nil {
+		return remoteErr
+	}
+	stash, stashErr := boolOption(parameters, taskOptionStashChanges)
+	commit, commitErr := boolOption(parameters, taskOptionCommitChanges)
+	requireClean, cleanErr := boolOption(parameters, taskOptionRequireClean)
+	if err := errors.Join(stashErr, commitErr, cleanErr); err != nil {
+		return err
+	}
+	if stash && commit {
+		return errors.New(conflictingRecoveryFlagsMessageConstant)
+	}
+	commitMessages, messagesErr := worktreeAdoptionCommitMessageOptionsFromParameters(parameters)
+	if messagesErr != nil {
+		return messagesErr
+	}
+	pullRequest, pullRequestErr := strictSyncPullRequestMetadataFromParameters(parameters)
+	if pullRequestErr != nil {
+		return pullRequestErr
+	}
+	return handleStrictSyncAction(ctx, environment, repository, strictSyncOptions{
+		BranchName: branchName, RemoteName: remoteName, RequireClean: requireClean,
+		StashChanges: stash, CommitChanges: commit, CommitMessages: commitMessages,
+		PullRequest: pullRequest, ResolutionSource: source,
+	})
+}
+
+func handleBranchSwitchAction(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, parameters map[string]any) (err error) {
+	if environment == nil || repository == nil {
+		return errors.New("branch.switch requires a repository and execution environment")
 	}
 
 	stashRestorationEnabled := false
@@ -135,7 +195,7 @@ func handleBranchSyncAction(ctx context.Context, environment *workflow.Environme
 		return restoreErr
 	}
 	if captureSpec != nil && restoreSpec != nil {
-		return errors.New("branch.sync cannot capture and restore simultaneously")
+		return errors.New("branch.switch cannot capture and restore simultaneously")
 	}
 
 	if restoreSpec != nil {
@@ -172,10 +232,6 @@ func handleBranchSyncAction(ctx context.Context, environment *workflow.Environme
 	if requireCleanErr != nil {
 		return requireCleanErr
 	}
-	requirePullRequest, requirePullRequestErr := boolOptionDefault(parameters, taskOptionRequirePullRequest, false)
-	if requirePullRequestErr != nil {
-		return requirePullRequestErr
-	}
 	if stashChanges && commitChanges {
 		return errors.New(conflictingRecoveryFlagsMessageConstant)
 	}
@@ -189,25 +245,15 @@ func handleBranchSyncAction(ctx context.Context, environment *workflow.Environme
 		stashRestorationEnabled = true
 	}
 
-	createIfMissing := false
-	if createValue, exists := parameters[taskOptionBranchCreate]; exists {
-		if typed, ok := createValue.(bool); ok {
-			createIfMissing = typed
-		}
+	createIfMissing, createErr := boolOption(parameters, taskOptionBranchCreate)
+	if createErr != nil {
+		return createErr
 	}
 
 	resolvedBranchName := strings.TrimSpace(branchName)
 	resolutionSource := branchResolutionSourceExplicit
 
-	if len(resolvedBranchName) == 0 && requirePullRequest {
-		currentBranch := strings.TrimSpace(repository.Inspection.LocalBranch)
-		if len(currentBranch) > 0 {
-			resolvedBranchName = currentBranch
-			resolutionSource = syncCurrentBranchSource
-		}
-	}
-
-	if len(resolvedBranchName) == 0 && !requirePullRequest {
+	if len(resolvedBranchName) == 0 {
 		remoteDefault := strings.TrimSpace(repository.Inspection.RemoteDefaultBranch)
 		if len(remoteDefault) > 0 {
 			resolvedBranchName = remoteDefault
@@ -225,27 +271,6 @@ func handleBranchSyncAction(ctx context.Context, environment *workflow.Environme
 
 	if len(resolvedBranchName) == 0 {
 		return errors.New(missingBranchMessageConstant)
-	}
-
-	if requirePullRequest {
-		commitMessageOptions, commitMessageErr := worktreeAdoptionCommitMessageOptionsFromParameters(parameters)
-		if commitMessageErr != nil {
-			return commitMessageErr
-		}
-		pullRequestMetadata, pullRequestMetadataErr := strictSyncPullRequestMetadataFromParameters(parameters)
-		if pullRequestMetadataErr != nil {
-			return pullRequestMetadataErr
-		}
-		return handleStrictSyncAction(ctx, environment, repository, strictSyncOptions{
-			BranchName:       resolvedBranchName,
-			RemoteName:       remoteName,
-			RequireClean:     requireClean,
-			StashChanges:     stashChanges,
-			CommitChanges:    commitChanges,
-			CommitMessages:   commitMessageOptions,
-			PullRequest:      pullRequestMetadata,
-			ResolutionSource: resolutionSource,
-		})
 	}
 
 	var trackedStatus []string
@@ -467,33 +492,6 @@ type strictSyncOptions struct {
 	ResolutionSource string
 }
 
-func resolveStrictSyncRemoteDefaultBranch(ctx context.Context, executor shared.GitExecutor, repositoryPath string, remoteName string) (string, error) {
-	result, resolveErr := executor.ExecuteGit(ctx, execshell.CommandDetails{
-		Arguments: []string{
-			gitLSRemoteSubcommandConstant,
-			gitLSRemoteSymrefFlagConstant,
-			remoteName,
-			gitHeadReferenceConstant,
-		},
-		WorkingDirectory: repositoryPath,
-	})
-	if resolveErr != nil {
-		return "", fmt.Errorf(strictSyncDefaultBranchResolutionTemplate, remoteName, resolveErr)
-	}
-	for _, outputLine := range strings.Split(result.StandardOutput, "\n") {
-		fields := strings.Split(strings.TrimSpace(outputLine), "\t")
-		if len(fields) != 2 || fields[1] != gitHeadReferenceConstant || !strings.HasPrefix(fields[0], gitRemoteHeadSymrefPrefixConstant) {
-			continue
-		}
-		branch, branchErr := shared.NewBranchName(strings.TrimPrefix(fields[0], gitRemoteHeadSymrefPrefixConstant))
-		if branchErr != nil {
-			return "", fmt.Errorf(strictSyncDefaultBranchResolutionTemplate, remoteName, branchErr)
-		}
-		return branch.String(), nil
-	}
-	return "", fmt.Errorf(strictSyncDefaultBranchMissingTemplate, remoteName)
-}
-
 func fetchStrictSyncRemoteDefaultBranch(ctx context.Context, executor shared.GitExecutor, repositoryPath string, remoteName string, branchName string) error {
 	refspec := fmt.Sprintf(gitFetchRemoteBranchRefspecTemplateConstant, branchName, remoteName, branchName)
 	if fetchErr := executeGit(ctx, executor, repositoryPath, []string{
@@ -533,6 +531,10 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 	plan, planErr := buildStrictSyncPlan(ctx, environment.GitExecutor, repository.Path, branchName)
 	if planErr != nil {
 		return planErr
+	}
+	startingBranch := plan.startingWorktree.BranchName
+	if options.ResolutionSource == syncCurrentBranchSource && startingBranch != branchName {
+		return fmt.Errorf("current sync branch in %s changed from %q to %q before preflight completed", repository.Path, branchName, startingBranch)
 	}
 
 	transaction, transactionErr := beginStrictSyncTransaction(ctx, environment, repository, plan)
@@ -587,7 +589,7 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 	if fetchErr := executeGit(ctx, environment.GitExecutor, repository.Path, []string{gitFetchSubcommandConstant, gitFetchPruneFlagConstant, remoteName}); fetchErr != nil {
 		return fmt.Errorf(gitFetchFailureTemplateConstant, fetchErr)
 	}
-	defaultBranch, defaultBranchErr := resolveStrictSyncRemoteDefaultBranch(ctx, environment.GitExecutor, repository.Path, remoteName)
+	defaultBranch, defaultBranchErr := gitrepo.ResolveRemoteDefaultBranch(ctx, environment.GitExecutor, repository.Path, remoteName)
 	if defaultBranchErr != nil {
 		return defaultBranchErr
 	}
@@ -601,10 +603,13 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 		if reviewBaseErr := gitrepo.RemoveBranchReviewBase(ctx, environment.GitExecutor, repository.Path, branchName); reviewBaseErr != nil {
 			return reviewBaseErr
 		}
+	} else if _, identifierErr := strictSyncRepositoryIdentifier(ctx, environment, repository, remoteName); identifierErr != nil {
+		return identifierErr
 	}
 	reviewBaseBranch := defaultBranch
 	stackPlan, stackPlanErr := planStrictSyncStack(ctx, environment, repository, strictSyncStackPlanningOptions{
 		RemoteName:       remoteName,
+		StartingBranch:   startingBranch,
 		ChildBranch:      branchName,
 		DefaultBranch:    defaultBranch,
 		ResolutionSource: options.ResolutionSource,
@@ -639,7 +644,6 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 			if parentErr != nil {
 				return parentErr
 			}
-			startingBranch := repository.Inspection.LocalBranch
 			if switchErr := switchToLocalOrRemoteBranchWithAdoption(ctx, environment, repository, remoteName, startingBranch, options.CommitMessages); switchErr != nil {
 				return switchErr
 			}
@@ -687,6 +691,9 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 			}
 			return completeStrictSync(ctx, environment, repository, transaction, invocationStash, options, strictSyncCompletion{BranchName: result.SyncedBranch, Stashed: invocationStash != nil})
 		}
+		if _, identifierErr := strictSyncRepositoryIdentifier(ctx, environment, repository, remoteName); identifierErr != nil {
+			return identifierErr
+		}
 		var generatedBranch string
 		var generatedErr error
 		if dirty {
@@ -724,7 +731,7 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 			}
 		}
 		branchStartPoint := strictSyncDirtyBranchStartCurrentCheckout
-		currentBranch := strings.TrimSpace(repository.Inspection.LocalBranch)
+		currentBranch := startingBranch
 		targetLocalExists, targetLocalExistsErr := localBranchExists(ctx, environment.GitExecutor, repository.Path, commitBranchName)
 		if targetLocalExistsErr != nil {
 			return targetLocalExistsErr
@@ -1552,7 +1559,7 @@ func strictSyncRepositoryIdentifier(ctx context.Context, environment *workflow.E
 		return "", fmt.Errorf("resolve repository for remote %q: %w", remoteName, remoteErr)
 	}
 	remote, parseErr := gitrepo.ParseRemoteURL(result.StandardOutput)
-	if parseErr != nil {
+	if parseErr != nil || !strings.EqualFold(remote.Host, "github.com") {
 		return "", fmt.Errorf("resolve repository for remote %q: %w", remoteName, errors.New(strictSyncMissingRepositoryMessage))
 	}
 	return remote.Owner + "/" + remote.Repository, nil
@@ -1862,9 +1869,9 @@ func summarizeStatusEntries(entries []string) string {
 	}
 	paths := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		path := strings.TrimSpace(worktree.StatusEntryPath(entry))
+		path := worktree.StatusEntryPath(entry)
 		if len(path) == 0 {
-			path = strings.TrimSpace(entry)
+			path = entry
 		}
 		if len(path) == 0 {
 			continue

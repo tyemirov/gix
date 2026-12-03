@@ -3,6 +3,7 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -16,12 +17,17 @@ type retagActionExecutor struct {
 
 func (executor *retagActionExecutor) ExecuteGit(_ context.Context, details execshell.CommandDetails) (execshell.ExecutionResult, error) {
 	executor.commands = append(executor.commands, details)
-	if len(details.Arguments) >= 3 && details.Arguments[0] == "rev-parse" && details.Arguments[2] == "refs/tags/v1.0.0" {
-		return execshell.ExecutionResult{StandardOutput: "oldtag\n"}, nil
+	switch details.Arguments[0] {
+	case "config":
+		return execshell.ExecutionResult{StandardOutput: "false\n"}, nil
+	case "rev-parse", "show-ref":
+		return execshell.ExecutionResult{StandardOutput: strings.Repeat("1", 40) + "\n"}, nil
+	case "mktag":
+		return execshell.ExecutionResult{StandardOutput: strings.Repeat("2", 40) + "\n"}, nil
+	case "var":
+		return execshell.ExecutionResult{StandardOutput: "Test <test@example.com> 1234567890 +0000\n"}, nil
 	}
-	if len(details.Arguments) >= 2 && details.Arguments[0] == "rev-parse" {
-		return execshell.ExecutionResult{StandardOutput: "abcdef\n"}, nil
-	}
+
 	return execshell.ExecutionResult{}, nil
 }
 

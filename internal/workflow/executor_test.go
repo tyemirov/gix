@@ -707,7 +707,7 @@ func newStubWorkflowGitExecutor() *stubWorkflowGitExecutor {
 			"rev-parse --is-inside-work-tree":             {StandardOutput: "true\n"},
 			"status --porcelain=v1 -z":                    {StandardOutput: ""},
 			"remote get-url origin":                       {StandardOutput: "https://github.com/canonical/example.git\n"},
-			"rev-parse --abbrev-ref HEAD":                 {StandardOutput: "main\n"},
+			"symbolic-ref --quiet --short HEAD":           {StandardOutput: "main\n"},
 			"ls-remote --symref origin HEAD":              {StandardOutput: "ref: refs/heads/main HEAD\n"},
 			"remote update":                               {StandardOutput: ""},
 			"for-each-ref --format=%(upstream:short)":     {StandardOutput: "origin/main\n"},

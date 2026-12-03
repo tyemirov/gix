@@ -10,6 +10,8 @@ const (
 	optionTaskBranchKeyConstant              = "branch"
 	optionTaskFilesKeyConstant               = "files"
 	optionTaskCommitMessageKeyConstant       = "commit_message"
+	optionTaskCommitKeyConstant              = "commit"
+	optionTaskCommitNestedMessageKeyConstant = "message"
 	optionTaskPullRequestKeyConstant         = "pull_request"
 	optionTaskActionsKeyConstant             = "actions"
 	optionTaskSafeguardsKeyConstant          = "safeguards"
@@ -127,6 +129,7 @@ type TaskFileDefinition struct {
 	PathTemplate    string
 	ContentTemplate string
 	Mode            taskFileExistsMode
+	ModeTemplate    string
 	Permissions     fs.FileMode
 	Replacements    []TaskReplacementDefinition
 }

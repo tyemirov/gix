@@ -44,10 +44,14 @@ func TestReleaseExecutesTagAndPush(t *testing.T) {
 	service, err := NewService(ServiceDependencies{GitExecutor: executor})
 	require.NoError(t, err)
 
-	result, releaseError := service.Release(context.Background(), Options{RepositoryPath: "/tmp/repo", TagName: "v1.2.3", RemoteName: "origin"})
+	const repositoryPath = "/tmp/repo "
+	result, releaseError := service.Release(context.Background(), Options{RepositoryPath: repositoryPath, TagName: "v1.2.3", RemoteName: "origin"})
 	require.NoError(t, releaseError)
-	require.Equal(t, Result{RepositoryPath: "/tmp/repo", TagName: "v1.2.3"}, result)
+	require.Equal(t, Result{RepositoryPath: repositoryPath, TagName: "v1.2.3", TagCreated: true, Published: true}, result)
 	require.Len(t, executor.commands, 2)
+	for _, command := range executor.commands {
+		require.Equal(t, repositoryPath, command.WorkingDirectory)
+	}
 }
 
 func TestReleaseValidatesInputs(t *testing.T) {
@@ -124,33 +128,20 @@ func TestReleasePushFailureIncludesCommandDetails(t *testing.T) {
 	require.Equal(t, 1, commandFailed.Result.ExitCode)
 }
 
-func TestRetagExecutesDeleteAnnotatePush(t *testing.T) {
-	executor := &recordingGitExecutor{
-		results: []execshell.ExecutionResult{
-			{StandardOutput: "abcdef1234567890\n"},
-			{StandardOutput: "deadbeefcafebabe\n"},
-		},
-	}
+func TestRetagReplacesAndPublishesTag(t *testing.T) {
+	executor := &retagContractExecutor{}
 	service, err := NewService(ServiceDependencies{GitExecutor: executor})
 	require.NoError(t, err)
-
-	results, retagError := service.Retag(context.Background(), RetagOptions{
-		RepositoryPath: "/tmp/repo",
-		RemoteName:     "origin",
-		Mappings: []RetagMapping{
-			{TagName: "v1.2.3", TargetReference: "main"},
-		},
-	})
-	require.NoError(t, retagError)
+	results, err := service.Retag(context.Background(), RetagOptions{RepositoryPath: t.TempDir(), RemoteName: "origin", Mappings: []RetagMapping{{TagName: "v1.2.3", TargetReference: "main"}}})
+	require.NoError(t, err)
 	require.Len(t, results, 1)
-	require.Equal(t, "v1.2.3", results[0].TagName)
-	require.Equal(t, "main", results[0].TargetReference)
-	require.Len(t, executor.commands, 5)
-	require.Equal(t, gitRevParseSubcommandConstant, executor.commands[0].Arguments[0])
-	require.Equal(t, []string{gitTagSubcommandConstant, gitTagDeleteFlagConstant, "v1.2.3"}, executor.commands[2].Arguments)
-	require.Equal(t, []string{gitTagSubcommandConstant, gitTagAnnotatedFlagConstant, "v1.2.3", "main", gitTagMessageFlagConstant, "Retag v1.2.3 to main"}, executor.commands[3].Arguments)
-	require.Equal(t, []string{gitPushSubcommandConstant, gitPushForceFlagConstant, "origin", "v1.2.3"}, executor.commands[4].Arguments)
+	require.True(t, results[0].LocalUpdated)
+	require.True(t, results[0].Published)
+	require.Equal(t, remoteCommitForRetagTest(), results[0].PreviousTagObject)
+	require.Contains(t, executor.commands, []string{"update-ref", "refs/tags/v1.2.3", remoteCommitForRetagTest(), remoteCommitForRetagTest()})
 }
+
+func remoteCommitForRetagTest() string { return "1111111111111111111111111111111111111111" }
 
 func TestRetagValidatesInputs(t *testing.T) {
 	service, err := NewService(ServiceDependencies{GitExecutor: &recordingGitExecutor{}})
@@ -170,7 +161,7 @@ func TestRetagValidatesInputs(t *testing.T) {
 }
 
 func TestRetagTargetResolutionFailureWrapped(t *testing.T) {
-	executor := &annotateFailureExecutor{exitCode: 128, standardError: "fatal: ambiguous argument"}
+	executor := &retagContractExecutor{failReference: "missing"}
 	service, err := NewService(ServiceDependencies{GitExecutor: executor})
 	require.NoError(t, err)
 
@@ -184,32 +175,6 @@ func TestRetagTargetResolutionFailureWrapped(t *testing.T) {
 	require.ErrorAs(t, retagError, &operationError)
 	require.Equal(t, repoerrors.OperationReleaseTag, operationError.Operation())
 	require.Equal(t, repoerrors.ErrReleaseTagResolveFailed.Code(), operationError.Code())
-}
-
-func TestRetagDeleteFailureWrapped(t *testing.T) {
-	executor := &recordingGitExecutor{
-		results: []execshell.ExecutionResult{
-			{StandardOutput: "abcdef1234567890\n"},
-			{StandardOutput: "deadbeefcafebabe\n"},
-		},
-		errors: []error{
-			nil,
-			nil,
-			errors.New("delete failed"),
-		},
-	}
-	service, err := NewService(ServiceDependencies{GitExecutor: executor})
-	require.NoError(t, err)
-
-	_, retagError := service.Retag(context.Background(), RetagOptions{
-		RepositoryPath: "/tmp/repo",
-		Mappings:       []RetagMapping{{TagName: "v1.0.1", TargetReference: "main"}},
-	})
-	require.Error(t, retagError)
-
-	var operationError repoerrors.OperationError
-	require.ErrorAs(t, retagError, &operationError)
-	require.Equal(t, repoerrors.ErrReleaseTagDeleteFailed.Code(), operationError.Code())
 }
 
 type genericErrorExecutor struct {

@@ -31,7 +31,6 @@ type CommandConfiguration struct {
 	RepositoryRoots []string                   `mapstructure:"roots"`
 	DefaultBranch   string                     `mapstructure:"branch"`
 	RemoteName      string                     `mapstructure:"remote"`
-	CreateIfMissing bool                       `mapstructure:"create_if_missing"`
 	RequireClean    bool                       `mapstructure:"require_clean"`
 	StashChanges    bool                       `mapstructure:"stash"`
 	CommitChanges   bool                       `mapstructure:"commit"`
@@ -42,8 +41,7 @@ type CommandConfiguration struct {
 // DefaultCommandConfiguration returns the baseline configuration for sync.
 func DefaultCommandConfiguration() CommandConfiguration {
 	return CommandConfiguration{
-		CreateIfMissing: true,
-		CommitMessage:   DefaultCommitMessageConfiguration(),
+		CommitMessage: DefaultCommitMessageConfiguration(),
 	}
 }
 

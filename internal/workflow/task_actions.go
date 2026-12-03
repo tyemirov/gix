@@ -27,7 +27,7 @@ const (
 	taskActionNamespaceRewrite   = "repo.namespace.rewrite"
 
 	releaseActionMessageTemplate = "RELEASED: %s -> %s"
-	retagActionMessageTemplate   = "RETAGGED: %s tag=%s target=%s"
+	retagActionMessageTemplate   = "RETAGGED: %s tag=%s target=%s local_updated=%t published=%t"
 )
 
 var taskActionHandlers = map[string]taskActionHandlerFunc{
@@ -313,25 +313,16 @@ func handleReleaseRetagAction(ctx context.Context, environment *Environment, rep
 		RemoteName:     remoteValue,
 		Mappings:       mappings,
 	})
-	if retagError != nil {
-		return retagError
-	}
-
 	if environment.Output != nil {
 		for _, result := range results {
-			fmt.Fprintf(environment.Output, retagActionMessageTemplate+"\n", repository.Path, result.TagName, result.TargetReference)
+			fmt.Fprintf(environment.Output, retagActionMessageTemplate+"\n", repository.Path, result.TagName, result.TargetReference, result.LocalUpdated, result.Published)
 		}
 	}
-
-	return nil
+	return retagError
 }
 
 func handleAuditReportAction(ctx context.Context, environment *Environment, repository *RepositoryState, parameters map[string]any) error {
 	if environment == nil || environment.AuditService == nil {
-		return nil
-	}
-
-	if environment.auditReportHasExecuted() {
 		return nil
 	}
 
@@ -369,7 +360,6 @@ func handleAuditReportAction(ctx context.Context, environment *Environment, repo
 
 	roots := collectAuditRoots(environment.State, repository)
 	if len(roots) == 0 {
-		environment.markAuditReportExecuted()
 		return nil
 	}
 
@@ -383,19 +373,16 @@ func handleAuditReportAction(ctx context.Context, environment *Environment, repo
 	if writeToFile {
 		inspections, discoveryError := environment.AuditService.DiscoverInspections(ctx, roots, includeAll, debugOutput, depth)
 		if discoveryError != nil {
-			environment.markAuditReportExecuted()
 			return discoveryError
 		}
 
 		if writeError := writeAuditReportFile(sanitizedOutput, reportFormat, inspections); writeError != nil {
-			environment.markAuditReportExecuted()
 			return writeError
 		}
 
 		if environment.Output != nil {
 			fmt.Fprintf(environment.Output, auditWriteMessageTemplateConstant, sanitizedOutput)
 		}
-		environment.markAuditReportExecuted()
 		return nil
 	}
 
@@ -408,11 +395,9 @@ func handleAuditReportAction(ctx context.Context, environment *Environment, repo
 	}
 
 	if runError := environment.AuditService.Run(ctx, commandOptions); runError != nil {
-		environment.markAuditReportExecuted()
 		return runError
 	}
 
-	environment.markAuditReportExecuted()
 	return nil
 }
 
@@ -420,15 +405,14 @@ func collectAuditRoots(state *State, repository *RepositoryState) []string {
 	seen := make(map[string]struct{})
 	roots := []string{}
 	appendRoot := func(path string) {
-		sanitized := strings.TrimSpace(path)
-		if len(sanitized) == 0 {
+		if len(path) == 0 {
 			return
 		}
-		if _, exists := seen[sanitized]; exists {
+		if _, exists := seen[path]; exists {
 			return
 		}
-		seen[sanitized] = struct{}{}
-		roots = append(roots, sanitized)
+		seen[path] = struct{}{}
+		roots = append(roots, path)
 	}
 
 	if state != nil {
@@ -437,7 +421,7 @@ func collectAuditRoots(state *State, repository *RepositoryState) []string {
 			if repositoryState == nil {
 				continue
 			}
-			sanitizedRepositoryPath := strings.TrimSpace(repositoryState.Path)
+			sanitizedRepositoryPath := repositoryState.Path
 			if len(sanitizedRepositoryPath) == 0 {
 				continue
 			}
@@ -446,7 +430,7 @@ func collectAuditRoots(state *State, repository *RepositoryState) []string {
 		}
 
 		for _, root := range state.Roots {
-			sanitizedRoot := strings.TrimSpace(root)
+			sanitizedRoot := root
 			if len(sanitizedRoot) == 0 {
 				continue
 			}

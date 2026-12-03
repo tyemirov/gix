@@ -13,7 +13,6 @@ import (
 
 	"github.com/tyemirov/gix/internal/audit"
 	"github.com/tyemirov/gix/internal/githubcli"
-	"github.com/tyemirov/gix/internal/gitrepo"
 	"github.com/tyemirov/gix/internal/llmclient"
 	"github.com/tyemirov/gix/internal/repos/prompt"
 	"github.com/tyemirov/gix/internal/repos/shared"
@@ -36,8 +35,9 @@ type RepositoryScopedOperation interface {
 type Environment struct {
 	AuditService                   *audit.Service
 	GitExecutor                    shared.GitExecutor
-	RepositoryManager              *gitrepo.RepositoryManager
+	RepositoryManager              shared.GitRepositoryManager
 	GitHubClient                   *githubcli.Client
+	GitHubMetadataResolver         shared.GitHubMetadataResolver
 	FileSystem                     shared.FileSystem
 	Prompter                       shared.ConfirmationPrompter
 	PromptState                    *prompt.SessionState
@@ -54,14 +54,13 @@ type Environment struct {
 }
 
 type environmentSharedState struct {
-	mutex               sync.Mutex
-	auditReportExecuted bool
-	lastRepositoryKey   string
-	capturedKinds       map[string]map[string]CaptureKind
-	capturedValues      map[string]map[string]string
-	mutatedFiles        map[string]map[string]struct{}
-	workflowChanges     map[string]struct{}
-	stepOutcomes        map[string]map[string]stepOutcome
+	mutex             sync.Mutex
+	lastRepositoryKey string
+	capturedKinds     map[string]map[string]CaptureKind
+	capturedValues    map[string]map[string]string
+	mutatedFiles      map[string]map[string]struct{}
+	workflowChanges   map[string]struct{}
+	stepOutcomes      map[string]map[string]stepOutcome
 }
 
 func (environment *Environment) ensureSharedState() {
@@ -73,26 +72,6 @@ func (environment *Environment) ensureSharedState() {
 	}
 }
 
-func (environment *Environment) auditReportHasExecuted() bool {
-	if environment == nil {
-		return false
-	}
-	environment.ensureSharedState()
-	environment.sharedState.mutex.Lock()
-	defer environment.sharedState.mutex.Unlock()
-	return environment.sharedState.auditReportExecuted
-}
-
-func (environment *Environment) markAuditReportExecuted() {
-	if environment == nil {
-		return
-	}
-	environment.ensureSharedState()
-	environment.sharedState.mutex.Lock()
-	environment.sharedState.auditReportExecuted = true
-	environment.sharedState.mutex.Unlock()
-}
-
 func (environment *Environment) repositoryKey() string {
 	if environment == nil || environment.State == nil || len(environment.State.Repositories) == 0 {
 		return ""
@@ -101,7 +80,7 @@ func (environment *Environment) repositoryKey() string {
 	if repository == nil {
 		return ""
 	}
-	return strings.TrimSpace(repository.Path)
+	return repositoryStateKey(repository)
 }
 
 func (environment *Environment) capturedKindMapLocked(repositoryKey string) map[string]CaptureKind {
@@ -208,8 +187,7 @@ func (environment *Environment) RecordMutatedFile(repository *RepositoryState, r
 	if environment == nil {
 		return
 	}
-	trimmedPath := strings.TrimSpace(relativePath)
-	if len(trimmedPath) == 0 {
+	if len(relativePath) == 0 {
 		return
 	}
 	repositoryKey := repositoryStateKey(repository)
@@ -219,7 +197,7 @@ func (environment *Environment) RecordMutatedFile(repository *RepositoryState, r
 	if repositoryKey == "" {
 		return
 	}
-	normalized := filepath.ToSlash(trimmedPath)
+	normalized := filepath.ToSlash(relativePath)
 
 	environment.ensureSharedState()
 	environment.sharedState.mutex.Lock()
@@ -323,7 +301,7 @@ func repositoryStateKey(repository *RepositoryState) string {
 	if repository == nil {
 		return ""
 	}
-	return strings.TrimSpace(repository.Path)
+	return repository.Path
 }
 
 // OperationDefaults captures fallback behaviors shared across operations.

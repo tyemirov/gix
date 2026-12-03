@@ -13,6 +13,4 @@ window.addEventListener("unhandledrejection", (event) => {
   reportBootstrapFailure(event.reason?.stack || event.reason?.message || String(event.reason || ""));
 });
 
-initializeApp().catch((error) => {
-  reportBootstrapFailure(String(error));
-});
+initializeApp();

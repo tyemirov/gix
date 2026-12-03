@@ -139,6 +139,9 @@ func TestBranchMigrationOperationRequiresTargetBranch(testInstance *testing.T) {
 
 func TestBranchMigrationOperationReturnsActionableDefaultBranchError(testInstance *testing.T) {
 	executor := newScriptedExecutor()
+	executor.gitHandlers["remote get-url origin"] = func(execshell.CommandDetails) (execshell.ExecutionResult, error) {
+		return execshell.ExecutionResult{StandardOutput: "https://github.com/owner/example.git\n"}, nil
+	}
 	executor.gitHandlers["remote"] = func(execshell.CommandDetails) (execshell.ExecutionResult, error) {
 		return execshell.ExecutionResult{StandardOutput: "origin\n"}, nil
 	}

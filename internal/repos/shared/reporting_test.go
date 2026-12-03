@@ -51,6 +51,13 @@ func TestStructuredReporterRecordRepositoryIncludesObservedRoots(t *testing.T) {
 	require.Contains(t, summary, "ERROR=0")
 }
 
+func TestStructuredReporterCountsLiteralRepositoryPathsSeparately(t *testing.T) {
+	reporter := NewStructuredReporter(io.Discard, io.Discard, WithRepositoryHeaders(false))
+	reporter.RecordRepository("owner/demo", "/tmp/repos/demo")
+	reporter.Report(Event{Code: "TEST_EVENT", RepositoryIdentifier: "owner/demo", RepositoryPath: "/tmp/repos/demo "})
+	require.Equal(t, 2, reporter.SummaryData().TotalRepositories)
+}
+
 func TestStructuredReporterRecordEventCountsWithoutEmittingLogs(t *testing.T) {
 	reporter := NewStructuredReporter(&bytes.Buffer{}, &bytes.Buffer{}, WithRepositoryHeaders(false))
 

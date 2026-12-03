@@ -89,7 +89,7 @@ func (environment *Environment) beginStep(repositoryPath string, stepName string
 	if environment == nil {
 		return
 	}
-	normalizedPath := filepath.Clean(strings.TrimSpace(repositoryPath))
+	normalizedPath := filepath.Clean(repositoryPath)
 	normalizedStep := strings.TrimSpace(stepName)
 	if normalizedPath == "" || normalizedStep == "" {
 		return
@@ -114,7 +114,7 @@ func (environment *Environment) readStepOutcome(repositoryPath string, stepName 
 	if environment == nil {
 		return stepOutcome{}, false
 	}
-	normalizedPath := filepath.Clean(strings.TrimSpace(repositoryPath))
+	normalizedPath := filepath.Clean(repositoryPath)
 	normalizedStep := strings.TrimSpace(stepName)
 	if normalizedPath == "" || normalizedStep == "" {
 		return stepOutcome{}, false
@@ -147,12 +147,12 @@ func (environment *Environment) observeStepEvent(event shared.Event) {
 		stepName = strings.TrimSpace(environment.currentStepName)
 	}
 
-	repositoryPath := strings.TrimSpace(event.RepositoryPath)
+	repositoryPath := event.RepositoryPath
 	if repositoryPath == "" {
 		repositoryPath = environment.repositoryKey()
 	}
 
-	normalizedPath := filepath.Clean(strings.TrimSpace(repositoryPath))
+	normalizedPath := filepath.Clean(repositoryPath)
 	if normalizedPath == "" || stepName == "" {
 		return
 	}

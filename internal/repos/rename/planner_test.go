@@ -100,6 +100,13 @@ func TestDirectoryPlanIsNoop(testInstance *testing.T) {
 			expectedIsNoop: true,
 		},
 		{
+			name:           "literal_spaces_make_folder_distinct",
+			plan:           planner.Plan(false, ownerRepo, plannerDefaultFolderNameConstant),
+			repositoryPath: plannerRepositoryPathConstant + " ",
+			currentFolder:  plannerDefaultFolderNameConstant + " ",
+			expectedIsNoop: false,
+		},
+		{
 			name:           "mismatched_folder_without_owner",
 			plan:           planner.Plan(false, ownerRepo, plannerDefaultFolderNameConstant),
 			repositoryPath: plannerRepositoryPathConstant,

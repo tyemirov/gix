@@ -21,8 +21,6 @@ const (
 	gitTagSubcommandConstant                    = "tag"
 	gitTagAnnotatedFlagConstant                 = "-a"
 	gitTagMessageFlagConstant                   = "-m"
-	gitTagDeleteFlagConstant                    = "-d"
-	gitPushForceFlagConstant                    = "--force"
 	gitPushSubcommandConstant                   = "push"
 	gitRevParseSubcommandConstant               = "rev-parse"
 	gitTerminalPromptEnvironmentNameConstant    = "GIT_TERMINAL_PROMPT"
@@ -58,6 +56,8 @@ type Options struct {
 type Result struct {
 	RepositoryPath string
 	TagName        string
+	TagCreated     bool
+	Published      bool
 }
 
 // Service orchestrates tag creation and pushing.
@@ -81,8 +81,11 @@ type RetagOptions struct {
 
 // RetagResult captures the outcome for a single tag.
 type RetagResult struct {
-	TagName         string
-	TargetReference string
+	TagName           string
+	TargetReference   string
+	PreviousTagObject string
+	LocalUpdated      bool
+	Published         bool
 }
 
 // NewService constructs a Service from dependencies.
@@ -95,8 +98,8 @@ func NewService(dependencies ServiceDependencies) (*Service, error) {
 
 // Release annotates a tag and pushes it to the selected remote.
 func (service *Service) Release(executionContext context.Context, options Options) (Result, error) {
-	repositoryPath := strings.TrimSpace(options.RepositoryPath)
-	if len(repositoryPath) == 0 {
+	repositoryPath := options.RepositoryPath
+	if strings.TrimSpace(repositoryPath) == "" {
 		return Result{}, ErrRepositoryPathRequired
 	}
 
@@ -144,7 +147,7 @@ func (service *Service) Release(executionContext context.Context, options Option
 	if _, err := service.executor.ExecuteGit(executionContext, pushCommand); err != nil {
 		messageText := formatReleaseTagPushFailure(tagName, remoteName, pushCommand, err)
 		detail := fmt.Errorf("%s: %w", messageText, err)
-		return Result{}, repoerrors.WrapWithMessage(
+		return Result{RepositoryPath: repositoryPath, TagName: tagName, TagCreated: true}, repoerrors.WrapWithMessage(
 			repoerrors.OperationReleaseTag,
 			repositoryPath,
 			repoerrors.ErrReleaseTagPushFailed,
@@ -153,123 +156,154 @@ func (service *Service) Release(executionContext context.Context, options Option
 		)
 	}
 
-	return Result{RepositoryPath: repositoryPath, TagName: tagName}, nil
+	return Result{RepositoryPath: repositoryPath, TagName: tagName, TagCreated: true, Published: true}, nil
 }
 
-// Retag deletes and recreates existing annotated tags, pushing the updates to the configured remote.
-func (service *Service) Retag(executionContext context.Context, options RetagOptions) ([]RetagResult, error) {
-	repositoryPath := strings.TrimSpace(options.RepositoryPath)
-	if len(repositoryPath) == 0 {
+// Retag resolves the complete batch before atomically replacing and publishing each tag.
+func (service *Service) Retag(ctx context.Context, options RetagOptions) ([]RetagResult, error) {
+	path := options.RepositoryPath
+	if strings.TrimSpace(path) == "" {
 		return nil, ErrRepositoryPathRequired
 	}
 	if len(options.Mappings) == 0 {
 		return nil, ErrRetagMappingsRequired
 	}
-
-	remoteName := strings.TrimSpace(options.RemoteName)
-	if len(remoteName) == 0 {
-		remoteName = defaultRemoteNameConstant
+	remote := strings.TrimSpace(options.RemoteName)
+	if remote == "" {
+		remote = defaultRemoteNameConstant
 	}
-
-	results := make([]RetagResult, 0, len(options.Mappings))
+	if _, err := shared.NewRemoteName(remote); err != nil {
+		return nil, fmt.Errorf("retag remote: %w", err)
+	}
 	environment := map[string]string{gitTerminalPromptEnvironmentNameConstant: gitTerminalPromptEnvironmentDisableConstant}
-
+	run := func(input []byte, arguments ...string) (string, error) {
+		result, err := service.executor.ExecuteGit(ctx, execshell.CommandDetails{Arguments: arguments, WorkingDirectory: path, EnvironmentVariables: environment, StandardInput: input})
+		return strings.TrimSuffix(result.StandardOutput, "\n"), err
+	}
+	signing, signingError := run(nil, "config", "--type=bool", "--get", "tag.gpgSign")
+	if signingError != nil {
+		var failure execshell.CommandFailedError
+		if !errors.As(signingError, &failure) || failure.Result.ExitCode != 1 {
+			return nil, fmt.Errorf("inspect effective tag signing configuration: %w", signingError)
+		}
+	} else if signing == "true" {
+		return nil, errors.New("atomic retagging cannot satisfy configured tag signing; original tags are preserved")
+	} else if signing != "false" {
+		return nil, errors.New("invalid effective tag signing configuration")
+	}
+	plans := make([]retagPlan, 0, len(options.Mappings))
+	seen := make(map[string]struct{}, len(options.Mappings))
 	for _, mapping := range options.Mappings {
-		tagName := strings.TrimSpace(mapping.TagName)
-		if len(tagName) == 0 {
+		name, reference := strings.TrimSpace(mapping.TagName), strings.TrimSpace(mapping.TargetReference)
+		if name == "" {
 			return nil, ErrTagNameRequired
 		}
-
-		targetReference := strings.TrimSpace(mapping.TargetReference)
-		if len(targetReference) == 0 {
-			return nil, fmt.Errorf("target reference required for tag %s", tagName)
+		if reference == "" {
+			return nil, fmt.Errorf("target reference required for tag %s", name)
 		}
-
-		resolveCommand := execshell.CommandDetails{
-			Arguments:            []string{gitRevParseSubcommandConstant, "--verify", targetReference},
-			WorkingDirectory:     repositoryPath,
-			EnvironmentVariables: environment,
+		if _, exists := seen[name]; exists {
+			return nil, fmt.Errorf("duplicate tag %q in retag batch", name)
 		}
-		if _, err := service.executor.ExecuteGit(executionContext, resolveCommand); err != nil {
-			messageText := formatReleaseFailureMessage(fmt.Sprintf("failed to resolve %q for tag %q", targetReference, tagName), resolveCommand, err)
-			return nil, repoerrors.WrapWithMessage(
-				repoerrors.OperationReleaseTag,
-				repositoryPath,
-				repoerrors.ErrReleaseTagResolveFailed,
-				err,
-				messageText,
-			)
+		seen[name] = struct{}{}
+		if _, err := run(nil, "check-ref-format", "refs/tags/"+name); err != nil {
+			return nil, fmt.Errorf("validate retag name %q: %w", name, err)
 		}
-
-		results = append(results, RetagResult{TagName: tagName, TargetReference: targetReference})
-
-		tagExists := false
-		inspectCommand := execshell.CommandDetails{
-			Arguments:            []string{gitRevParseSubcommandConstant, "--verify", fmt.Sprintf("refs/tags/%s", tagName)},
-			WorkingDirectory:     repositoryPath,
-			EnvironmentVariables: environment,
+		target, err := run(nil, "rev-parse", "--verify", "--end-of-options", reference+"^{commit}")
+		if err != nil {
+			return nil, repoerrors.Wrap(repoerrors.OperationReleaseTag, path, repoerrors.ErrReleaseTagResolveFailed, err)
 		}
-		if _, err := service.executor.ExecuteGit(executionContext, inspectCommand); err == nil {
-			tagExists = true
+		if !validTagObjectID(target) {
+			return nil, fmt.Errorf("retag target %q returned an invalid commit", reference)
 		}
-
-		if tagExists {
-			deleteCommand := execshell.CommandDetails{
-				Arguments:            []string{gitTagSubcommandConstant, gitTagDeleteFlagConstant, tagName},
-				WorkingDirectory:     repositoryPath,
-				EnvironmentVariables: environment,
+		previous, err := run(nil, "show-ref", "--verify", "--hash", "refs/tags/"+name)
+		if err != nil {
+			var failure execshell.CommandFailedError
+			if !errors.As(err, &failure) || failure.Result.ExitCode != 1 {
+				return nil, fmt.Errorf("inspect prior tag %q: %w", name, err)
 			}
-			if _, err := service.executor.ExecuteGit(executionContext, deleteCommand); err != nil {
-				messageText := formatReleaseFailureMessage(fmt.Sprintf("failed to delete tag %q", tagName), deleteCommand, err)
-				return nil, repoerrors.WrapWithMessage(
-					repoerrors.OperationReleaseTag,
-					repositoryPath,
-					repoerrors.ErrReleaseTagDeleteFailed,
-					err,
-					messageText,
-				)
+			previous = ""
+		} else if !validTagObjectID(previous) {
+			return nil, fmt.Errorf("tag %q returned an invalid object", name)
+		}
+		if previous != "" {
+			original, err := run(nil, "cat-file", "-p", previous)
+			if err != nil {
+				return nil, fmt.Errorf("inspect prior tag signature %q: %w", name, err)
+			}
+			if strings.Contains(original, "\n-----BEGIN PGP SIGNATURE-----") || strings.Contains(original, "\n-----BEGIN SSH SIGNATURE-----") || strings.Contains(original, "\n-----BEGIN SIGNED MESSAGE-----") {
+				return nil, fmt.Errorf("atomic retagging cannot replace signed tag %q; its original object is preserved", name)
 			}
 		}
-
 		message := strings.TrimSpace(mapping.Message)
-		if len(message) == 0 {
-			message = fmt.Sprintf("Retag %s to %s", tagName, targetReference)
+		if message == "" {
+			message = fmt.Sprintf("Retag %s to %s", name, reference)
 		}
+		plans = append(plans, retagPlan{name: name, reference: reference, target: target, previous: previous, message: message})
+	}
+	remoteOutput, err := run(nil, "ls-remote", "--tags", remote)
+	if err != nil {
+		return nil, fmt.Errorf("inspect remote tags before retag: %w", err)
+	}
+	remoteTags := make(map[string]string)
+	for _, record := range strings.Split(remoteOutput, "\n") {
+		if record == "" {
+			continue
+		}
+		fields := strings.Fields(record)
+		if len(fields) != 2 || !validTagObjectID(fields[0]) {
+			return nil, errors.New("remote returned an invalid tag record")
+		}
+		remoteTags[fields[1]] = fields[0]
+	}
+	identity, err := run(nil, "var", "GIT_COMMITTER_IDENT")
+	if err != nil {
+		return nil, fmt.Errorf("resolve retag identity: %w", err)
+	}
+	if identity == "" || strings.ContainsAny(identity, "\r\n") {
+		return nil, errors.New("retag identity is empty or malformed")
+	}
+	results := make([]RetagResult, len(plans))
+	for index, plan := range plans {
+		results[index] = RetagResult{TagName: plan.name, TargetReference: plan.reference, PreviousTagObject: plan.previous}
+	}
+	for index, plan := range plans {
+		content := fmt.Sprintf("object %s\ntype commit\ntag %s\ntagger %s\n\n%s\n", plan.target, plan.name, identity, plan.message)
+		replacement, err := run([]byte(content), "mktag")
+		if err != nil {
+			return results, repoerrors.Wrap(repoerrors.OperationReleaseTag, path, repoerrors.ErrReleaseTagCreateFailed, err)
+		}
+		if !validTagObjectID(replacement) {
+			return results, errors.New("retag creation returned an invalid object")
+		}
+		expected := plan.previous
+		if expected == "" {
+			expected = strings.Repeat("0", len(plan.target))
+		}
+		if _, err := run(nil, "update-ref", "refs/tags/"+plan.name, replacement, expected); err != nil {
+			return results, repoerrors.Wrap(repoerrors.OperationReleaseTag, path, repoerrors.ErrReleaseTagCreateFailed, err)
+		}
+		results[index].LocalUpdated = true
+		remoteRef := "refs/tags/" + plan.name
+		if _, err := run(nil, "push", "--force-with-lease="+remoteRef+":"+remoteTags[remoteRef], remote, replacement+":"+remoteRef); err != nil {
+			return results, repoerrors.Wrap(repoerrors.OperationReleaseTag, path, repoerrors.ErrReleaseTagPushFailed, fmt.Errorf("local tag %q updated; remote publication failed: %w", plan.name, err))
+		}
+		results[index].Published = true
+	}
+	return results, nil
+}
 
-		createCommand := execshell.CommandDetails{
-			Arguments:            []string{gitTagSubcommandConstant, gitTagAnnotatedFlagConstant, tagName, targetReference, gitTagMessageFlagConstant, message},
-			WorkingDirectory:     repositoryPath,
-			EnvironmentVariables: environment,
-		}
-		if _, err := service.executor.ExecuteGit(executionContext, createCommand); err != nil {
-			messageText := formatReleaseFailureMessage(fmt.Sprintf("failed to create tag %q", tagName), createCommand, err)
-			return nil, repoerrors.WrapWithMessage(
-				repoerrors.OperationReleaseTag,
-				repositoryPath,
-				repoerrors.ErrReleaseTagCreateFailed,
-				err,
-				messageText,
-			)
-		}
+type retagPlan struct{ name, reference, target, previous, message string }
 
-		pushCommand := execshell.CommandDetails{
-			Arguments:            []string{gitPushSubcommandConstant, gitPushForceFlagConstant, remoteName, tagName},
-			WorkingDirectory:     repositoryPath,
-			EnvironmentVariables: environment,
-		}
-		if _, err := service.executor.ExecuteGit(executionContext, pushCommand); err != nil {
-			messageText := formatReleaseFailureMessage(fmt.Sprintf("failed to push tag %q to %s", tagName, remoteName), pushCommand, err)
-			return nil, repoerrors.WrapWithMessage(
-				repoerrors.OperationReleaseTag,
-				repositoryPath,
-				repoerrors.ErrReleaseTagPushFailed,
-				err,
-				messageText,
-			)
+func validTagObjectID(value string) bool {
+	if len(value) != 40 && len(value) != 64 {
+		return false
+	}
+	for _, digit := range value {
+		if !strings.ContainsRune("0123456789abcdef", digit) {
+			return false
 		}
 	}
-
-	return results, nil
+	return true
 }
 
 func formatReleaseTagCreateFailure(tagName string, command execshell.CommandDetails, err error) string {

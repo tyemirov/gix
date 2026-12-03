@@ -44,10 +44,11 @@ func TestRepositoryPathSanitizerNormalizesInputs(testInstance *testing.T) {
 			sanitizer: pathutils.NewRepositoryPathSanitizer(),
 			inputs: []string{
 				"",
-				testCaseWhitespacePrefixConstant + absolutePath + testCaseWhitespaceSuffixConstant,
-				testCaseWhitespacePrefixConstant + tildeInput + testCaseWhitespaceSuffixConstant,
+				absolutePath + testCaseWhitespaceSuffixConstant,
+				testCaseWhitespacePrefixConstant + "repository",
+				tildeInput,
 			},
-			expectedOutputs: []string{absolutePath, expandedTilde},
+			expectedOutputs: []string{absolutePath + testCaseWhitespaceSuffixConstant, testCaseWhitespacePrefixConstant + "repository", expandedTilde},
 		},
 		{
 			name:      testCaseBooleanFilterCaseNameConstant,
@@ -87,6 +88,14 @@ func TestRepositoryPathSanitizerReturnsNilForEmptyResults(testInstance *testing.
 
 	sanitizer := pathutils.NewRepositoryPathSanitizer()
 
-	sanitized := sanitizer.Sanitize([]string{"   ", "\n"})
+	sanitized := sanitizer.Sanitize([]string{"", ""})
 	require.Nil(testInstance, sanitized)
+}
+
+func TestRepositoryPathSanitizerPreservesWhitespaceIdentity(t *testing.T) {
+	paths := []string{"repository", "repository ", " repository", " "}
+	for _, configuration := range []pathutils.RepositoryPathSanitizerConfiguration{{}, {PruneNestedPaths: true}} {
+		sanitizer := pathutils.NewRepositoryPathSanitizerWithConfiguration(nil, configuration)
+		require.Equal(t, paths, sanitizer.Sanitize(paths))
+	}
 }

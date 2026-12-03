@@ -95,8 +95,8 @@ func NewService(dependencies Dependencies) (*Service, error) {
 
 // Refresh synchronizes the specified branch with its remote counterpart.
 func (service *Service) Refresh(executionContext context.Context, options Options) (Result, error) {
-	trimmedRepositoryPath := strings.TrimSpace(options.RepositoryPath)
-	if len(trimmedRepositoryPath) == 0 {
+	repositoryPath := options.RepositoryPath
+	if len(repositoryPath) == 0 {
 		return Result{}, ErrRepositoryPathRequired
 	}
 
@@ -107,24 +107,24 @@ func (service *Service) Refresh(executionContext context.Context, options Option
 
 	requireClean := options.RequireClean
 	if requireClean {
-		clean, cleanError := service.repositoryManager.CheckCleanWorktree(executionContext, trimmedRepositoryPath)
+		clean, cleanError := service.repositoryManager.CheckCleanWorktree(executionContext, repositoryPath)
 		if cleanError != nil {
 			return Result{}, fmt.Errorf(cleanVerificationErrorTemplateConstant, cleanError)
 		}
 		if !clean {
 			if options.StashChanges {
-				if stashError := service.stashLocalChanges(executionContext, trimmedRepositoryPath); stashError != nil {
+				if stashError := service.stashLocalChanges(executionContext, repositoryPath); stashError != nil {
 					return Result{}, stashError
 				}
 			} else if options.CommitChanges {
-				if commitError := service.commitLocalChanges(executionContext, trimmedRepositoryPath, trimmedBranchName); commitError != nil {
+				if commitError := service.commitLocalChanges(executionContext, repositoryPath, trimmedBranchName); commitError != nil {
 					return Result{}, commitError
 				}
 			} else {
 				return Result{}, ErrWorktreeNotClean
 			}
 
-			clean, cleanError = service.repositoryManager.CheckCleanWorktree(executionContext, trimmedRepositoryPath)
+			clean, cleanError = service.repositoryManager.CheckCleanWorktree(executionContext, repositoryPath)
 			if cleanError != nil {
 				return Result{}, fmt.Errorf(cleanVerificationErrorTemplateConstant, cleanError)
 			}
@@ -136,26 +136,26 @@ func (service *Service) Refresh(executionContext context.Context, options Option
 
 	if fetchError := service.executeGit(executionContext, execshell.CommandDetails{
 		Arguments:        []string{gitFetchSubcommandConstant, gitFetchPruneFlagConstant},
-		WorkingDirectory: trimmedRepositoryPath,
+		WorkingDirectory: repositoryPath,
 	}); fetchError != nil {
 		return Result{}, fmt.Errorf(gitFetchFailureTemplateConstant, fetchError)
 	}
 
 	if checkoutError := service.executeGit(executionContext, execshell.CommandDetails{
 		Arguments:        []string{gitCheckoutSubcommandConstant, trimmedBranchName},
-		WorkingDirectory: trimmedRepositoryPath,
+		WorkingDirectory: repositoryPath,
 	}); checkoutError != nil {
 		return Result{}, fmt.Errorf(gitCheckoutFailureTemplateConstant, trimmedBranchName, checkoutError)
 	}
 
 	if pullError := service.executeGit(executionContext, execshell.CommandDetails{
 		Arguments:        []string{gitPullSubcommandConstant, gitPullFastForwardFlagConstant},
-		WorkingDirectory: trimmedRepositoryPath,
+		WorkingDirectory: repositoryPath,
 	}); pullError != nil {
 		return Result{}, fmt.Errorf(gitPullFailureTemplateConstant, pullError)
 	}
 
-	return Result{RepositoryPath: trimmedRepositoryPath, BranchName: trimmedBranchName}, nil
+	return Result{RepositoryPath: repositoryPath, BranchName: trimmedBranchName}, nil
 }
 
 func (service *Service) executeGit(executionContext context.Context, details execshell.CommandDetails) error {

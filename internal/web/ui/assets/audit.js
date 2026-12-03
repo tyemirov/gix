@@ -1,24 +1,17 @@
 // @ts-check
 
 import {
-  auditChangeKindCommitChangesValue,
-  auditApplyEndpoint,
   auditChangeKindConvertProtocolValue,
   auditChangeKindDeleteFolderValue,
   auditChangeKindRenameFolderValue,
   auditChangeKindSyncWithRemoteValue,
-  auditChangeKindUpdateChangelogValue,
-  auditChangeKindUpdateCanonicalValue,
   auditChangeStatusSkippedValue,
   auditChangeStatusSucceededValue,
-  auditColumnLabels,
-  auditDirtyFilesPreviewLimit,
-  auditInspectEndpoint,
   auditQueueSummary,
-  auditSyncStrategyCommitChangesValue,
   auditSyncStrategyRequireCleanValue,
-  auditSyncStrategyStashChangesValue,
   elements,
+  focusedControlKey,
+  restoreControlFocus,
   state,
   appendEmptyState,
   appendToken,
@@ -27,23 +20,41 @@ import {
   renderRunError,
   setStatus,
   summarizeAuditSelectionValues,
-  typedAuditHeaderColumns,
 } from "./shared.js";
 import {
   activeRepositoryTreeFolderPath,
   workingFolderRoots,
+  revalidateRepositoryTree,
 } from "./repo_tree.js";
 
-const remoteProtocolSSHValue = "ssh";
-const remoteProtocolHTTPSValue = "https";
+import { applyAuditBatch, AuditRequestError, inspectRepositories, randomWorkspaceID } from "./workspace_api.js";
+import { captureAuditBatch, inspectionScopeKey, newAuditScope, settleAuditBatch } from "./audit_model.js";
+import { readAuditDrafts, writeAuditDrafts } from "./audit_storage.js";
+import {
+  availableAuditRowActions,
+  formatAuditChangeKind,
+  syncStrategyAllowed,
+  syncStrategyOptions,
+} from "./audit_actions.js";
+import {
+  auditColumnFilterValues,
+  hideAuditTable,
+  renderAuditDirtyFilesCell,
+  renderAuditTable,
+  renderAuditTableBody,
+  setExpandedAuditTable,
+} from "./audit_table.js";
 
-export function renderAuditTaskState() {
-  const auditScopeRoots = workingFolderRoots();
-  elements.auditRootsInput.value = auditScopeRoots.join(", ");
-  elements.auditRootsInput.placeholder = auditScopeRoots.length > 0
-    ? auditScopeRoots.join(", ")
-    : "Select a folder in the tree to define the audit scope.";
-  elements.taskInspectLoad.disabled = auditScopeRoots.length === 0;
+/** @type {Map<string, import("./audit_model.js").AuditScopeState>} */
+const auditScopes = new Map();
+/** @type {import("./audit_model.js").AuditScopeState | null} */
+let activeAuditScope = null;
+/** @type {import("./audit_model.js").AuditBatch | null} */
+let pendingAuditBatch = null;
+let auditQueueApplying = false;
+
+function renderAuditTaskState() {
+  elements.auditRootsInput.value = workingFolderRoots().join(", ");
   renderAuditSelectionSummary();
 }
 
@@ -92,69 +103,63 @@ function currentAuditInspectionRequest() {
   };
 }
 
-async function fetchAuditInspection(inspectionRequest) {
-  const response = await fetch(auditInspectEndpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(inspectionRequest),
-  });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
-    throw new Error(payload.error || `Failed to inspect audit roots: ${response.status}`);
-  }
-
-  const inspection = await response.json();
-  if (inspection.error) {
-    throw new Error(inspection.error);
-  }
-  return inspection;
+function workspaceDraftKey() {
+  const catalog = state.repositoryCatalog;
+  return JSON.stringify([catalog?.launch_path, catalog?.explorer_root, catalog?.launch_roots]);
 }
 
-function replaceAuditInspectionSnapshot(inspectionRequest, inspection, resetFilters) {
-  state.auditInspectionRoots = (inspectionRequest.roots || []).slice();
-  state.auditInspectionIncludeAll = Boolean(inspectionRequest.include_all);
-  state.auditInspectionRows = (inspection.rows || []).slice();
-  if (resetFilters) {
-    state.auditColumnFilters = {};
-    state.expandedAuditDirtyFilePaths = [];
-  } else {
-    state.expandedAuditDirtyFilePaths = state.expandedAuditDirtyFilePaths.filter((rowPath) => (
-      state.auditInspectionRows.some((row) => row.path === rowPath && auditDirtyFileEntries(row).length > 0)
-    ));
+/** @param {import("./audit_model.js").AuditScopeState} scope */
+function saveDrafts(scope) {
+  try {
+    writeAuditDrafts(workspaceDraftKey(), inspectionScopeKey(scope.request), scope.drafts);
+    scope.storageError = "";
+  } catch (error) {
+    scope.storageError = "Could not save audit drafts. " + String(error);
   }
 }
 
-function reconcileAuditQueueToInspection() {
-  const nextQueue = [];
-  let removedQueuedActions = 0;
-
-  state.auditQueue.forEach((change) => {
-    const row = state.auditInspectionRows.find((candidate) => candidate.path === change.path);
-    if (!row) {
-      removedQueuedActions += 1;
-      return;
+/** @param {import("./audit_model.js").AuditScope} request */
+function activateAuditScope(request) {
+  const key = inspectionScopeKey(request);
+  let scope = auditScopes.get(key);
+  if (!scope) {
+    scope = newAuditScope(request);
+    try {
+      scope.drafts = readAuditDrafts(workspaceDraftKey(), key);
+    } catch (error) {
+      scope.storageError = "Could not load saved audit drafts. " + String(error);
     }
+    auditScopes.set(key, scope);
+  }
 
-    const actionStillAvailable = availableAuditRowActions(row).some((action) => auditQueuedChangeMatchesAction(change, row, action));
-    if (!actionStillAvailable) {
-      removedQueuedActions += 1;
-      return;
-    }
-
-    nextQueue.push(change);
-  });
-
-  state.auditQueue = nextQueue;
-  return { removedQueuedActions };
+  if (activeAuditScope !== scope && activeAuditScope?.read && !activeAuditScope.read.background) {
+    activeAuditScope.read.controller.abort();
+    activeAuditScope.read = null;
+  }
+  activeAuditScope = scope;
+  return scope;
 }
 
-function auditQueuedChangeMatchesAction(change, row, action) {
+/** @param {import("./audit_model.js").AuditDraft} change */
+function auditDraftProblem(change) {
+  const rows = activeAuditScope?.rows;
+  if (rows === null || rows === undefined) {
+    return "Waiting for findings to verify this action.";
+  }
+  const row = rows.find((candidate) => candidate.path === change.path);
+  if (!row || !availableAuditRowActions(row).some((action) => auditQueuedChangeMatchesAction(change, action))) {
+    return "This action is unavailable in the latest findings.";
+  }
+  return "";
+}
+
+function auditQueuedChangeMatchesAction(change, action) {
   if (change.kind !== action.kind) {
     return false;
   }
 
   if (change.kind === auditChangeKindConvertProtocolValue) {
-    const expectedChange = action.buildChange(row);
+    const expectedChange = action.options;
     return change.source_protocol === expectedChange.source_protocol
       && change.target_protocol === expectedChange.target_protocol;
   }
@@ -162,411 +167,89 @@ function auditQueuedChangeMatchesAction(change, row, action) {
   return true;
 }
 
-async function refreshCurrentAuditInspection(resetFilters) {
-  const inspectionRequest = {
-    roots: state.auditInspectionRoots.slice(),
-    include_all: state.auditInspectionIncludeAll,
-  };
-  if (inspectionRequest.roots.length === 0) {
-    return { removedQueuedActions: 0 };
+/** @param {import("./audit_model.js").AuditScopeState} scope */
+async function readAuditScope(scope, background = false) {
+  scope.read?.controller.abort();
+  const read = { controller: new AbortController(), background };
+  scope.read = read;
+  scope.error = "";
+  if (scope === activeAuditScope) {
+    renderAuditWorkspace();
   }
-
-  const inspection = await fetchAuditInspection(inspectionRequest);
-  replaceAuditInspectionSnapshot(inspectionRequest, inspection, resetFilters);
-  const refreshResult = reconcileAuditQueueToInspection();
-  renderTypedAuditTable(state.auditInspectionRows);
-  renderAuditQueue();
-  return refreshResult;
-}
-
-export async function inspectAuditRoots() {
-  const inspectionRequest = currentAuditInspectionRequest();
-  if ((inspectionRequest.roots || []).length === 0) {
-    hideAuditResults();
-    renderRunError("Select a folder in the tree to inspect.");
-    setStatus("failed");
-    return;
-  }
-
-  const queuedActionCount = state.auditQueue.length;
-  clearRunnerOutput();
-  renderRunError("");
-  hideAuditResults();
-  setStatus("loading");
-  elements.taskInspectLoad.disabled = true;
 
   try {
-    const inspection = await fetchAuditInspection(inspectionRequest);
-    replaceAuditInspectionSnapshot(inspectionRequest, inspection, true);
-    state.auditQueueVisible = true;
-    state.auditQueue = [];
-    renderTypedAuditTable(state.auditInspectionRows);
-    renderAuditQueue();
-    if (queuedActionCount > 0) {
-      renderRunError(`Audit refreshed. Cleared ${queuedActionCount} queued ${queuedActionCount === 1 ? "action" : "actions"} to match the latest findings.`);
+    const rows = await inspectRepositories(scope.request, read.controller.signal);
+    if (scope.read !== read) {
+      return false;
     }
-    setStatus("succeeded");
+    scope.rows = rows;
+    scope.filters = Object.fromEntries(Object.entries(scope.filters).filter(([column, value]) => {
+      const values = auditColumnFilterValues(column, rows);
+      return values.length > 1 && values.includes(value);
+    }));
+    scope.expandedPaths = new Set([...scope.expandedPaths].filter((path) => (
+      rows.some((row) => row.path === path && row.dirty_file_entries?.length)
+    )));
+    return true;
   } catch (error) {
-    hideAuditResults();
-    renderRunError(String(error));
-    setStatus("failed");
+    if (scope.read === read && !read.controller.signal.aborted) {
+      scope.error = String(error);
+    }
+    return false;
   } finally {
-    renderAuditTaskState();
-  }
-}
-
-function renderTypedAuditTable(rows) {
-  elements.auditResultsHead.innerHTML = "";
-  elements.auditResultsBody.innerHTML = "";
-
-  const headerRow = document.createElement("tr");
-  typedAuditHeaderColumns.forEach((headerName) => {
-    const headerCell = document.createElement("th");
-    headerCell.scope = "col";
-    const columnClassName = auditTableColumnClass(headerName);
-    if (columnClassName) {
-      headerCell.classList.add(columnClassName);
-    }
-
-    const headerStack = document.createElement("div");
-    headerStack.className = "audit-header-stack";
-
-    const headerLabel = document.createElement("span");
-    headerLabel.className = "audit-header-label";
-    headerLabel.textContent = auditColumnLabels[headerName] || headerName;
-    headerStack.append(headerLabel);
-
-    const filterControl = renderAuditColumnFilterControl(headerName, rows);
-    if (filterControl) {
-      headerStack.append(filterControl);
-    }
-
-    headerCell.append(headerStack);
-    headerRow.append(headerCell);
-  });
-
-  const actionsHeaderCell = document.createElement("th");
-  actionsHeaderCell.scope = "col";
-  actionsHeaderCell.className = "audit-column-actions";
-  actionsHeaderCell.textContent = "Actions";
-  headerRow.append(actionsHeaderCell);
-  elements.auditResultsHead.append(headerRow);
-
-  const filteredRows = filterTypedAuditRows(rows);
-  if (filteredRows.length === 0) {
-    const emptyRow = document.createElement("tr");
-    const emptyCell = document.createElement("td");
-    emptyCell.colSpan = typedAuditHeaderColumns.length + 1;
-    emptyCell.textContent = rows.length === 0
-      ? "No repositories or folders matched the inspected roots."
-      : "No audit rows match the current column filters.";
-    emptyRow.append(emptyCell);
-    elements.auditResultsBody.append(emptyRow);
-  } else {
-    filteredRows.forEach((row) => {
-      const rowElement = document.createElement("tr");
-      typedAuditRecord(row).forEach((value, valueIndex) => {
-        const cell = document.createElement(valueIndex === 0 ? "th" : "td");
-        const headerName = typedAuditHeaderColumns[valueIndex] || "";
-        const columnClassName = auditTableColumnClass(headerName);
-        if (valueIndex === 0) {
-          cell.scope = "row";
-        }
-        if (columnClassName) {
-          cell.classList.add(columnClassName);
-        }
-        renderAuditTableCell(cell, row, headerName, value);
-        rowElement.append(cell);
-      });
-
-      const actionsCell = document.createElement("td");
-      actionsCell.className = "audit-actions-cell";
-      const actions = buildAuditRowActions(row);
-      if (actions.length === 0) {
-        const emptyLabel = document.createElement("span");
-        emptyLabel.className = "panel-note";
-        emptyLabel.textContent = "No actions";
-        actionsCell.append(emptyLabel);
-      } else {
-        const actionsList = document.createElement("div");
-        actionsList.className = "audit-actions-list";
-        actions.forEach((action) => {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.className = `secondary-button audit-action-button${action.queued ? " audit-action-button-queued" : ""}`;
-          button.dataset.auditAction = action.kind;
-          button.dataset.auditPath = row.path;
-          if (action.queuedChangeID) {
-            button.dataset.auditQueuedChangeId = action.queuedChangeID;
-          }
-          button.textContent = action.label;
-          actionsList.append(button);
-        });
-        actionsCell.append(actionsList);
+    if (scope.read === read) {
+      scope.read = null;
+      if (scope === activeAuditScope) {
+        renderAuditWorkspace();
       }
-
-      rowElement.append(actionsCell);
-      elements.auditResultsBody.append(rowElement);
-    });
+    }
   }
-
-  elements.auditResultsSummary.textContent = formatAuditResultsSummary(filteredRows.length, rows.length);
-  elements.auditTableShell?.classList.toggle("audit-table-shell-dirty-expanded", state.expandedAuditDirtyFilePaths.length > 0);
-  elements.auditResultsPanel.hidden = false;
 }
 
-function hideAuditResults() {
-  elements.auditResultsPanel.hidden = true;
-  elements.auditResultsSummary.textContent = "";
-  elements.auditResultsHead.innerHTML = "";
-  elements.auditResultsBody.innerHTML = "";
-  state.auditColumnFilters = {};
-  state.expandedAuditDirtyFilePaths = [];
-  elements.auditTableShell?.classList.remove("audit-table-shell-dirty-expanded");
-}
-
-function renderAuditTableCell(cell, row, headerName, value) {
-  if (headerName === "dirty_files") {
-    renderAuditDirtyFilesCell(cell, row);
+export async function inspectAuditRoots(force = false) {
+  renderAuditTaskState();
+  const request = currentAuditInspectionRequest();
+  if (request.roots.length === 0) {
+    cancelAuditReads();
+    activeAuditScope = null;
+    renderAuditWorkspace();
     return;
   }
 
-  cell.textContent = value || " ";
+  const previous = activeAuditScope;
+  const scope = activateAuditScope(request);
+  if (force || scope !== previous || (!scope.read && (!scope.rows || scope.error))) {
+    await readAuditScope(scope);
+  }
 }
 
-function renderAuditDirtyFilesCell(cell, row) {
-  const dirtyFileEntries = auditDirtyFileEntries(row);
-  if (dirtyFileEntries.length === 0) {
-    cell.textContent = auditDirtyFilesText(row) || " ";
-    return;
+export function cancelAuditReads() {
+  for (const scope of auditScopes.values()) {
+    scope.read?.controller.abort();
+    scope.read = null;
   }
-
-  const expanded = state.expandedAuditDirtyFilePaths.includes(row.path);
-  const visibleEntries = expanded ? dirtyFileEntries : dirtyFileEntries.slice(0, auditDirtyFilesPreviewLimit);
-
-  const shell = document.createElement("div");
-  shell.className = `audit-dirty-files-shell${expanded ? " audit-dirty-files-shell-expanded" : ""}`;
-
-  const nestedTable = document.createElement("table");
-  nestedTable.className = "audit-dirty-files-table";
-
-  const nestedHead = document.createElement("thead");
-  const headRow = document.createElement("tr");
-  const statusHead = document.createElement("th");
-  statusHead.scope = "col";
-  statusHead.textContent = "Status";
-  const fileHead = document.createElement("th");
-  fileHead.scope = "col";
-  fileHead.textContent = "File";
-  headRow.append(statusHead, fileHead);
-  nestedHead.append(headRow);
-
-  const nestedBody = document.createElement("tbody");
-  visibleEntries.forEach((dirtyFileEntry) => {
-    const entryRow = document.createElement("tr");
-
-    const statusCell = document.createElement("td");
-    statusCell.className = "audit-dirty-files-status";
-    statusCell.textContent = dirtyFileEntry.status;
-
-    const fileCell = document.createElement("td");
-    fileCell.className = "audit-dirty-files-path";
-    fileCell.textContent = dirtyFileEntry.file;
-
-    entryRow.append(statusCell, fileCell);
-    nestedBody.append(entryRow);
-  });
-
-  nestedTable.append(nestedHead, nestedBody);
-  shell.append(nestedTable);
-
-  if (dirtyFileEntries.length > auditDirtyFilesPreviewLimit) {
-    const summary = document.createElement("p");
-    summary.className = "audit-dirty-files-summary";
-    summary.textContent = expanded
-      ? `Showing all ${dirtyFileEntries.length} dirty files.`
-      : `Showing ${visibleEntries.length} of ${dirtyFileEntries.length} dirty files.`;
-    shell.append(summary);
-
-    const toggleButton = document.createElement("button");
-    toggleButton.type = "button";
-    toggleButton.className = "secondary-button audit-dirty-files-toggle";
-    toggleButton.dataset.auditDirtyToggle = row.path;
-    toggleButton.textContent = expanded ? "Show less" : "Show more";
-    shell.append(toggleButton);
-  }
-
-  cell.append(shell);
 }
 
-function availableAuditRowActions(row) {
-  const correctiveActions = [];
-  const operatorActions = [];
-  if (row.is_git_repository) {
-    if (row.name_matches === "no") {
-      correctiveActions.push({
-        kind: auditChangeKindRenameFolderValue,
-        label: "Rename folder",
-        title: "Rename folder",
-        description: row.final_github_repo && row.final_github_repo !== "n/a"
-          ? `Rename the folder to match ${row.final_github_repo}.`
-          : "Rename the folder to match the audited repository name.",
-        buildChange: () => ({
-          kind: auditChangeKindRenameFolderValue,
-          path: row.path,
-          require_clean: true,
-        }),
-      });
-    }
-
-    if (row.origin_remote_status === "configured" && row.origin_matches_canonical === "no") {
-      correctiveActions.push({
-        kind: auditChangeKindUpdateCanonicalValue,
-        label: "Fix canonical remote",
-        title: "Fix canonical remote",
-        description: row.final_github_repo && row.final_github_repo !== "n/a"
-          ? `Update origin to the canonical repository ${row.final_github_repo}.`
-          : "Update origin to the canonical repository.",
-        buildChange: () => ({
-          kind: auditChangeKindUpdateCanonicalValue,
-          path: row.path,
-        }),
-      });
-    }
-
-    const protocolAction = buildProtocolAuditRowAction(row);
-    if (protocolAction) {
-      operatorActions.push(protocolAction);
-    }
-
-    if (row.origin_remote_status === "configured"
-      && row.remote_default_branch
-      && row.remote_default_branch !== "n/a"
-      && row.in_sync === "no") {
-      operatorActions.push({
-        kind: auditChangeKindSyncWithRemoteValue,
-        label: "Sync with remote",
-        title: "Sync with remote",
-        description: `Refresh the local repository state against ${row.remote_default_branch} using a reviewed dirty-worktree policy.`,
-        buildChange: () => ({
-          kind: auditChangeKindSyncWithRemoteValue,
-          path: row.path,
-          sync_strategy: auditSyncStrategyRequireCleanValue,
-        }),
-      });
-    }
-
-    if (row.worktree_dirty === "yes" && changelogAuditRowActionAvailable(row)) {
-      operatorActions.push({
-        kind: auditChangeKindUpdateChangelogValue,
-        label: "Update changelog",
-        title: "Update changelog",
-        description: "Generate the next changelog section from recent changes and insert it into CHANGELOG.md.",
-        buildChange: () => ({
-          kind: auditChangeKindUpdateChangelogValue,
-          path: row.path,
-        }),
-      });
-    }
-
-    if (row.worktree_dirty === "yes") {
-      operatorActions.push({
-        kind: auditChangeKindCommitChangesValue,
-        label: "Commit changes",
-        title: "Commit changes",
-        description: "Generate a commit message from the pending changes and commit the full worktree.",
-        buildChange: () => ({
-          kind: auditChangeKindCommitChangesValue,
-          path: row.path,
-        }),
-      });
-    }
-  } else if (row.path) {
-    correctiveActions.push({
-      kind: auditChangeKindDeleteFolderValue,
-      label: "Delete folder",
-      title: "Delete folder",
-      description: `Delete ${row.path} from disk after explicit confirmation.`,
-      buildChange: () => ({
-        kind: auditChangeKindDeleteFolderValue,
-        path: row.path,
-        confirm_delete: false,
-      }),
-    });
+function renderAuditWorkspace() {
+  const scope = activeAuditScope;
+  if (scope?.rows) {
+    renderAuditTable(scope);
+    const included = scope.request.include_all ? " including non-Git folders" : "";
+    elements.auditResultsScope.textContent = "Inspected " + summarizeAuditSelectionValues(scope.request.roots) + included + ".";
+  } else {
+    hideAuditTable();
   }
-
-  return correctiveActions.concat(operatorActions);
-}
-
-function changelogAuditRowActionAvailable(row) {
-  const localBranch = String(row.local_branch || "").trim();
-  const defaultBranch = String(row.remote_default_branch || "").trim();
-  if (!localBranch) {
-    return false;
+  if (scope?.read) {
+    elements.auditInspectionStatus.textContent = scope.rows ? "Updating findings…" : "Inspecting scope…";
+    elements.auditInspectionStatus.dataset.state = "loading";
+  } else if (scope?.error) {
+    elements.auditInspectionStatus.textContent = "Inspection failed. " + scope.error;
+    elements.auditInspectionStatus.dataset.state = "failed";
+  } else {
+    elements.auditInspectionStatus.textContent = scope ? "Findings are current." : "Choose an audit scope.";
+    elements.auditInspectionStatus.dataset.state = scope ? "ready" : "idle";
   }
-  if (Boolean(row.head_tagged)) {
-    return false;
-  }
-  if (defaultBranch && defaultBranch !== "n/a") {
-    return localBranch === defaultBranch;
-  }
-  return localBranch === "master";
-}
-
-function buildProtocolAuditRowAction(row) {
-  if (row.origin_remote_status !== "configured") {
-    return null;
-  }
-
-  const currentProtocol = normalizedRemoteProtocol(row.remote_protocol);
-  if (currentProtocol !== remoteProtocolSSHValue && currentProtocol !== remoteProtocolHTTPSValue) {
-    return null;
-  }
-
-  const targetProtocol = currentProtocol === remoteProtocolSSHValue
-    ? remoteProtocolHTTPSValue
-    : remoteProtocolSSHValue;
-  const targetProtocolLabel = targetProtocol.toUpperCase();
-  const currentProtocolLabel = currentProtocol.toUpperCase();
-
-  return {
-    kind: auditChangeKindConvertProtocolValue,
-    label: `Switch to ${targetProtocolLabel}`,
-    title: `Switch to ${targetProtocolLabel}`,
-    description: `Convert origin from ${currentProtocolLabel} to ${targetProtocolLabel}.`,
-    buildChange: () => ({
-      kind: auditChangeKindConvertProtocolValue,
-      path: row.path,
-      source_protocol: currentProtocol,
-      target_protocol: targetProtocol,
-    }),
-  };
-}
-
-function normalizedRemoteProtocol(rawProtocol) {
-  const protocolValue = String(rawProtocol || "").trim().toLowerCase();
-  if (protocolValue === "git" || protocolValue === remoteProtocolSSHValue) {
-    return remoteProtocolSSHValue;
-  }
-  if (protocolValue === remoteProtocolHTTPSValue) {
-    return remoteProtocolHTTPSValue;
-  }
-  return "";
-}
-
-function buildAuditRowActions(row) {
-  return availableAuditRowActions(row).map((action) => {
-    const queuedChange = queuedAuditChangeForAction(row.path, action.kind);
-    if (!queuedChange) {
-      return action;
-    }
-    return {
-      ...action,
-      label: dequeueAuditActionLabel(action.label),
-      queued: true,
-      queuedChangeID: queuedChange.id,
-    };
-  });
+  renderAuditQueue();
 }
 
 export function handleAuditResultsClick(event) {
@@ -577,7 +260,7 @@ export function handleAuditResultsClick(event) {
 
   const dirtyFilesToggle = eventTarget.closest("[data-audit-dirty-toggle]");
   if (dirtyFilesToggle instanceof HTMLButtonElement) {
-    toggleAuditDirtyFilesExpanded(dirtyFilesToggle.dataset.auditDirtyToggle || "");
+    toggleAuditDirtyFilesExpanded(dirtyFilesToggle);
     return;
   }
 
@@ -598,13 +281,13 @@ export function handleAuditResultsClick(event) {
     return;
   }
 
-  const row = state.auditInspectionRows.find((candidate) => candidate.path === actionPath);
+  const row = activeAuditScope?.rows?.find((candidate) => candidate.path === actionPath);
   if (!row) {
     renderRunError(`Audit row ${actionPath} is no longer available.`);
     return;
   }
 
-  const action = buildAuditRowActions(row).find((candidate) => candidate.kind === actionKind);
+  const action = availableAuditRowActions(row).find((candidate) => candidate.kind === actionKind);
   if (!action) {
     renderRunError(`Audit action ${actionKind} is not available for ${actionPath}.`);
     return;
@@ -613,117 +296,127 @@ export function handleAuditResultsClick(event) {
   queueAuditChange(row, action);
 }
 
-function toggleAuditDirtyFilesExpanded(rowPath) {
-  const normalizedRowPath = String(rowPath || "").trim();
-  if (!normalizedRowPath) {
+function toggleAuditDirtyFilesExpanded(button) {
+  const scope = activeAuditScope;
+  const path = button.dataset.auditDirtyToggle;
+  const row = scope?.rows?.find((candidate) => candidate.path === path);
+  const cell = button.closest("td");
+  if (!row || !cell) {
     return;
   }
 
-  if (state.expandedAuditDirtyFilePaths.includes(normalizedRowPath)) {
-    state.expandedAuditDirtyFilePaths = state.expandedAuditDirtyFilePaths.filter((path) => path !== normalizedRowPath);
+  const expanded = !scope.expandedPaths.has(path);
+  if (expanded) {
+    scope.expandedPaths.add(path);
   } else {
-    state.expandedAuditDirtyFilePaths = state.expandedAuditDirtyFilePaths.concat([normalizedRowPath]);
+    scope.expandedPaths.delete(path);
   }
-
-  renderTypedAuditTable(state.auditInspectionRows);
+  renderAuditDirtyFilesCell(cell, row, expanded);
+  setExpandedAuditTable(scope.expandedPaths.size > 0);
 }
 
 function queueAuditChange(row, action) {
-  const nextChangeID = `audit-change-${state.nextAuditChangeSequence}`;
+  const existing = queuedAuditChangeForAction(row.path, action.kind);
   const candidate = {
-    id: nextChangeID,
+    ...action.options,
+    id: existing?.id ?? randomWorkspaceID(),
     kind: action.kind,
     path: row.path,
-    title: action.title,
+    revision: (existing?.revision ?? 0) + 1,
+    title: action.label,
     description: action.description,
-    ...action.buildChange(row),
   };
-
-  const existingIndex = state.auditQueue.findIndex((change) => change.path === candidate.path && change.kind === candidate.kind);
-  if (existingIndex >= 0) {
-    const existingChange = state.auditQueue[existingIndex];
-    state.auditQueue[existingIndex] = {
-      ...existingChange,
-      ...candidate,
-      id: existingChange.id,
-    };
-  } else {
-    state.nextAuditChangeSequence += 1;
-    state.auditQueue = state.auditQueue.concat(candidate);
-  }
-
-  state.auditQueueVisible = true;
-  renderRunError("");
-  renderAuditQueueState();
+  activeAuditScope.drafts = existing
+    ? activeAuditScope.drafts.map((draft) => draft.id === candidate.id ? candidate : draft)
+    : [...activeAuditScope.drafts, candidate];
+  saveDrafts(activeAuditScope);
+  renderAuditDraftChange();
 }
 
-function renderAuditQueueState() {
+function renderAuditDraftChange() {
+  if (activeAuditScope.rows) {
+    renderAuditTableBody(activeAuditScope);
+  }
   renderAuditQueue();
-  if (!elements.auditResultsPanel.hidden) {
-    renderTypedAuditTable(state.auditInspectionRows);
-  }
 }
 
-export function renderAuditQueue() {
-  const shouldShowQueue = state.auditQueueVisible || state.auditQueue.length > 0;
+function renderAuditQueue() {
+  const drafts = activeAuditScope?.drafts ?? [];
+  const shouldShowQueue = Boolean(drafts.length || pendingAuditBatch || activeAuditScope?.storageError);
+  elements.auditQueuePanel.hidden = !shouldShowQueue;
+  elements.auditQueueSummary.textContent = auditQueueSummary(drafts.length);
+  const focusKey = focusedControlKey(elements.auditQueueList);
+  elements.auditQueueList.replaceChildren();
   if (!shouldShowQueue) {
-    elements.auditQueuePanel.hidden = true;
-    elements.auditQueueSummary.textContent = "";
-    elements.auditQueueList.innerHTML = "";
     return;
   }
 
-  elements.auditQueuePanel.hidden = false;
-  elements.auditQueueSummary.textContent = auditQueueSummary(state.auditQueue.length);
-  elements.auditQueueList.innerHTML = "";
-
-  if (state.auditQueue.length === 0) {
-    appendEmptyState(elements.auditQueueList, "No actions queued from the latest audit snapshot.");
-  } else {
-    state.auditQueue.forEach((change) => {
-      const container = document.createElement("article");
-      container.className = "audit-queue-item";
-
-      const heading = document.createElement("div");
-      heading.className = "audit-queue-item-heading";
-
-      const title = document.createElement("strong");
-      title.textContent = change.title;
-      heading.append(title);
-
-      const removeButton = document.createElement("button");
-      removeButton.type = "button";
-      removeButton.className = "secondary-button audit-queue-remove";
-      removeButton.dataset.queueRemoveId = change.id;
-      removeButton.textContent = "Remove";
-      heading.append(removeButton);
-
-      const description = document.createElement("p");
-      description.className = "audit-queue-description";
-      description.textContent = change.description;
-
-      const meta = document.createElement("div");
-      meta.className = "audit-queue-meta";
-      appendToken(meta, formatAuditChangeKind(change.kind), "token-default");
-      appendToken(meta, change.path, "token-context");
-
-      container.append(heading, description, meta);
-      const options = renderAuditQueueOptions(change);
-      if (options) {
-        container.append(options);
-      }
-      elements.auditQueueList.append(container);
-    });
+  if (activeAuditScope?.storageError) {
+    appendEmptyState(elements.auditQueueList, activeAuditScope.storageError);
   }
+  if (drafts.length === 0) {
+    appendEmptyState(elements.auditQueueList, "No actions queued for this scope.");
+  }
+  drafts.forEach((change) => {
+    const container = document.createElement("article");
+    container.className = "audit-queue-item";
 
-  elements.auditQueueClear.disabled = state.auditQueue.length === 0 || state.auditQueueApplying;
-  elements.auditQueueApply.disabled = state.auditQueue.length === 0 || state.auditQueueApplying || !auditQueueCanApply();
+    const heading = document.createElement("div");
+    heading.className = "audit-queue-item-heading";
+
+    const title = document.createElement("strong");
+    title.textContent = change.title;
+
+    const removeButton = document.createElement("button");
+    removeButton.type = "button";
+    removeButton.className = "secondary-button audit-queue-remove";
+    removeButton.dataset.queueRemoveId = change.id;
+    removeButton.dataset.focusKey = change.id + ":remove";
+    removeButton.setAttribute("aria-label", "Remove " + change.title + " for " + change.path);
+    removeButton.textContent = "Remove";
+    heading.append(title, removeButton);
+
+    const description = document.createElement("p");
+    description.className = "audit-queue-description";
+    description.textContent = change.description;
+
+    const meta = document.createElement("div");
+    meta.className = "audit-queue-meta";
+    appendToken(meta, change.path, "token-context");
+    container.append(heading, description, meta);
+
+    const problem = auditDraftProblem(change);
+    const notice = [change.outcome?.detail || change.outcome?.status, problem].filter(Boolean).join(" ");
+    if (notice) {
+      const issue = document.createElement("p");
+      issue.className = "audit-queue-warning";
+      issue.textContent = notice;
+      container.append(issue);
+    }
+    const options = renderAuditQueueOptions(change);
+    if (options) {
+      container.append(options);
+    }
+    elements.auditQueueList.append(container);
+  });
+
+  renderAuditQueueControls();
+  restoreControlFocus(elements.auditQueueList, focusKey);
+}
+
+function renderAuditQueueControls() {
+  elements.auditQueueClear.disabled = !activeAuditScope?.drafts.length || auditQueueApplying;
+  elements.auditQueueApply.disabled = auditQueueApplying || (!pendingAuditBatch && !auditQueueCanApply());
+  elements.auditQueueApply.textContent = pendingAuditBatch && !auditQueueApplying ? "Retry original batch" : "Apply queue";
 }
 
 export function clearAuditQueue() {
-  state.auditQueue = [];
-  renderRunError("");
-  renderAuditQueueState();
+  if (!activeAuditScope || auditQueueApplying) {
+    return;
+  }
+  activeAuditScope.drafts = [];
+  saveDrafts(activeAuditScope);
+  renderAuditDraftChange();
 }
 
 export function handleAuditQueueListClick(event) {
@@ -753,159 +446,103 @@ export function handleAuditQueueListChange(event) {
 
   const confirmDeleteCheckbox = eventTarget.closest("[data-queue-confirm-delete]");
   if (confirmDeleteCheckbox instanceof HTMLInputElement) {
-    updateAuditQueueBoolean(confirmDeleteCheckbox.dataset.queueConfirmDelete || "", "confirm_delete", confirmDeleteCheckbox.checked);
+    updateAuditQueueOption(confirmDeleteCheckbox.dataset.queueConfirmDelete || "", "confirm_delete", confirmDeleteCheckbox.checked);
     return;
   }
 
   const includeOwnerCheckbox = eventTarget.closest("[data-queue-include-owner]");
   if (includeOwnerCheckbox instanceof HTMLInputElement) {
-    updateAuditQueueBoolean(includeOwnerCheckbox.dataset.queueIncludeOwner || "", "include_owner", includeOwnerCheckbox.checked);
+    updateAuditQueueOption(includeOwnerCheckbox.dataset.queueIncludeOwner || "", "include_owner", includeOwnerCheckbox.checked);
     return;
   }
 
   const requireCleanCheckbox = eventTarget.closest("[data-queue-require-clean]");
   if (requireCleanCheckbox instanceof HTMLInputElement) {
-    updateAuditQueueBoolean(requireCleanCheckbox.dataset.queueRequireClean || "", "require_clean", requireCleanCheckbox.checked);
+    updateAuditQueueOption(requireCleanCheckbox.dataset.queueRequireClean || "", "require_clean", requireCleanCheckbox.checked);
     return;
   }
 
   const syncStrategySelect = eventTarget.closest("[data-queue-sync-strategy]");
   if (syncStrategySelect instanceof HTMLSelectElement) {
-    updateAuditQueueText(syncStrategySelect.dataset.queueSyncStrategy || "", "sync_strategy", syncStrategySelect.value);
+    updateAuditQueueOption(syncStrategySelect.dataset.queueSyncStrategy || "", "sync_strategy", syncStrategySelect.value);
   }
 }
 
-function updateAuditQueueBoolean(changeID, fieldName, fieldValue) {
-  if (!changeID) {
+function updateAuditQueueOption(changeID, fieldName, fieldValue) {
+  const scope = activeAuditScope;
+  if (!changeID || !scope) {
     return;
   }
-
-  state.auditQueue = state.auditQueue.map((change) => {
-    if (change.id !== changeID) {
-      return change;
-    }
-    return {
-      ...change,
-      [fieldName]: fieldValue,
-    };
-  });
-  renderRunError("");
-  renderAuditQueue();
-}
-
-function updateAuditQueueText(changeID, fieldName, fieldValue) {
-  if (!changeID) {
-    return;
+  const previousStorageError = scope.storageError;
+  scope.drafts = scope.drafts.map((draft) => draft.id === changeID
+    ? { ...draft, [fieldName]: fieldValue, revision: draft.revision + 1 }
+    : draft);
+  saveDrafts(scope);
+  if (scope.storageError !== previousStorageError) {
+    renderAuditQueue();
+  } else {
+    renderAuditQueueControls();
   }
-
-  state.auditQueue = state.auditQueue.map((change) => {
-    if (change.id !== changeID) {
-      return change;
-    }
-    return {
-      ...change,
-      [fieldName]: fieldValue,
-    };
-  });
-  renderRunError("");
-  renderAuditQueue();
 }
 
 function removeQueuedAuditChange(changeID) {
-  if (!changeID) {
+  if (!changeID || !activeAuditScope) {
     return;
   }
-
-  state.auditQueue = state.auditQueue.filter((change) => change.id !== changeID);
-  renderRunError("");
-  renderAuditQueueState();
+  activeAuditScope.drafts = activeAuditScope.drafts.filter((draft) => draft.id !== changeID);
+  saveDrafts(activeAuditScope);
+  renderAuditDraftChange();
 }
 
 export async function applyAuditQueue() {
-  if (state.auditQueue.length === 0 || state.auditQueueApplying) {
-    return;
-  }
-  if (!auditQueueCanApply()) {
-    renderRunError("Review the queued actions and complete all required options before applying the queue.");
+  if (auditQueueApplying || (!pendingAuditBatch && !auditQueueCanApply())) {
     return;
   }
 
-  state.auditQueueApplying = true;
-  renderAuditQueue();
+  const batch = pendingAuditBatch ?? captureAuditBatch(activeAuditScope, randomWorkspaceID());
+  pendingAuditBatch = batch;
+  auditQueueApplying = true;
+  renderAuditQueueControls();
   clearRunnerOutput();
   renderRunError("");
   setStatus("loading");
+  const included = batch.scope.request.include_all ? " including non-Git folders" : "";
+  elements.auditApplyScope.textContent = "Submitted for " + summarizeAuditSelectionValues(batch.scope.request.roots) + included + ".";
 
   try {
-    const response = await fetch(auditApplyEndpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        changes: sortAuditQueueForApply(state.auditQueue).map((change) => ({
-          id: change.id,
-          kind: change.kind,
-          path: change.path,
-          confirm_delete: Boolean(change.confirm_delete),
-          include_owner: Boolean(change.include_owner),
-          require_clean: Boolean(change.require_clean),
-          source_protocol: change.source_protocol || "",
-          target_protocol: change.target_protocol || "",
-          sync_strategy: change.sync_strategy || "",
-        })),
-      }),
-    });
-    if (!response.ok) {
-      const payload = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
-      throw new Error(payload.error || `Failed to apply queued audit changes: ${response.status}`);
+    const operation = await applyAuditBatch(batch);
+    settleAuditBatch(batch, operation.results);
+    pendingAuditBatch = null;
+    saveDrafts(batch.scope);
+    renderAuditApplyResults(operation.results);
+    if (operation.results.some((result) => result.status === auditChangeStatusSucceededValue)) {
+      void revalidateRepositoryTree();
     }
 
-    const applyResponse = await response.json();
-    if (applyResponse.error) {
-      throw new Error(applyResponse.error);
+    const inspected = await readAuditScope(batch.scope, true);
+    const messages = operation.results
+      .filter((result) => result.status !== auditChangeStatusSucceededValue)
+      .map(formatAuditApplyIssue);
+    if (inspected) {
+      messages.push("Audit refreshed to match the current workspace state.");
+    } else if (batch.scope.error) {
+      messages.push("Audit refresh failed: " + batch.scope.error);
     }
-
-    const results = applyResponse.results || [];
-    renderAuditApplyResults(results);
-
-    const succeededIDs = new Set(
-      results
-        .filter((result) => result.status === auditChangeStatusSucceededValue)
-        .map((result) => result.id),
-    );
-    state.auditQueue = state.auditQueue.filter((change) => !succeededIDs.has(change.id));
-
-    const failedResults = results.filter((result) => result.status !== auditChangeStatusSucceededValue);
-    const messages = [];
-
-    if (state.auditInspectionRoots.length > 0) {
-      try {
-        const refreshResult = await refreshCurrentAuditInspection(false);
-        if (refreshResult.removedQueuedActions > 0) {
-          messages.push(`Audit refreshed. Cleared ${refreshResult.removedQueuedActions} queued ${refreshResult.removedQueuedActions === 1 ? "action" : "actions"} that no longer match the latest findings.`);
-        } else {
-          messages.push("Audit refreshed to match the current workspace state.");
-        }
-      } catch (refreshError) {
-        messages.push(`Audit refresh failed: ${String(refreshError)}`);
-      }
-    }
-
-    if (failedResults.length > 0) {
-      messages.unshift(failedResults.map(formatAuditApplyIssue).join("\n"));
-    }
-
     renderRunError(messages.join("\n"));
-    if (failedResults.length > 0 || messages.some((message) => message.startsWith("Audit refresh failed:"))) {
+    const failed = operation.results.some((result) => result.status !== auditChangeStatusSucceededValue);
+    setStatus(failed || operation.status !== "succeeded" ? "failed" : "succeeded");
+  } catch (error) {
+    if (error instanceof AuditRequestError && [413, 422].includes(error.status)) {
+      pendingAuditBatch = null;
+      renderRunError(error.message);
       setStatus("failed");
     } else {
-      setStatus("succeeded");
+      renderRunError("Apply outcome is unconfirmed. " + String(error));
+      setStatus("unconfirmed");
     }
-  } catch (error) {
-    renderRunError(String(error));
-    setStatus("failed");
   } finally {
-    state.auditQueueApplying = false;
-    renderAuditQueueState();
+    auditQueueApplying = false;
+    renderAuditWorkspace();
   }
 }
 
@@ -953,33 +590,8 @@ function formatAuditApplyIssue(result) {
   return `${formatAuditChangeKind(result.kind)} failed for ${result.path}`;
 }
 
-function formatAuditChangeKind(kind) {
-  switch (kind) {
-    case auditChangeKindCommitChangesValue:
-      return "Commit changes";
-    case auditChangeKindConvertProtocolValue:
-      return "Switch remote protocol";
-    case auditChangeKindDeleteFolderValue:
-      return "Delete folder";
-    case auditChangeKindUpdateChangelogValue:
-      return "Update changelog";
-    case auditChangeKindRenameFolderValue:
-      return "Rename folder";
-    case auditChangeKindUpdateCanonicalValue:
-      return "Fix canonical remote";
-    case auditChangeKindSyncWithRemoteValue:
-      return "Sync with remote";
-    default:
-      return kind;
-  }
-}
-
-function dequeueAuditActionLabel(label) {
-  return `Remove ${label}`;
-}
-
 function queuedAuditChangeForAction(rowPath, actionKind) {
-  return state.auditQueue.find((change) => change.path === rowPath && change.kind === actionKind);
+  return activeAuditScope?.drafts.find((change) => change.path === rowPath && change.kind === actionKind);
 }
 
 function renderAuditQueueOptions(change) {
@@ -1012,6 +624,7 @@ function renderDeleteQueueOptions(change) {
   checkbox.type = "checkbox";
   checkbox.checked = Boolean(change.confirm_delete);
   checkbox.dataset.queueConfirmDelete = change.id;
+  checkbox.dataset.focusKey = change.id + ":confirm-delete";
 
   const copy = document.createElement("span");
   copy.textContent = "I understand this deletes the folder permanently";
@@ -1036,6 +649,7 @@ function renderRenameQueueOptions(change) {
   includeOwnerCheckbox.type = "checkbox";
   includeOwnerCheckbox.checked = Boolean(change.include_owner);
   includeOwnerCheckbox.dataset.queueIncludeOwner = change.id;
+  includeOwnerCheckbox.dataset.focusKey = change.id + ":include-owner";
 
   const includeOwnerCopy = document.createElement("span");
   includeOwnerCopy.textContent = "Include the owner in the destination folder name";
@@ -1048,6 +662,7 @@ function renderRenameQueueOptions(change) {
   requireCleanCheckbox.type = "checkbox";
   requireCleanCheckbox.checked = Boolean(change.require_clean);
   requireCleanCheckbox.dataset.queueRequireClean = change.id;
+  requireCleanCheckbox.dataset.focusKey = change.id + ":require-clean";
 
   const requireCleanCopy = document.createElement("span");
   requireCleanCopy.textContent = "Require a clean worktree before renaming";
@@ -1084,12 +699,15 @@ function renderSyncQueueOptions(change) {
   const label = document.createElement("label");
   label.className = "audit-queue-option-row";
   label.textContent = "Dirty-worktree policy";
+  label.htmlFor = "sync-policy-" + change.id;
 
   const select = document.createElement("select");
   select.className = "select-input audit-queue-select";
+  select.id = label.htmlFor;
   select.dataset.queueSyncStrategy = change.id;
+  select.dataset.focusKey = change.id + ":sync-strategy";
 
-  syncStrategyOptions().forEach((optionValue) => {
+  syncStrategyOptions.forEach((optionValue) => {
     const option = document.createElement("option");
     option.value = optionValue.value;
     option.textContent = optionValue.label;
@@ -1106,142 +724,16 @@ function renderSyncQueueOptions(change) {
 }
 
 function auditQueueCanApply() {
-  return state.auditQueue.every((change) => {
-    if (change.kind === auditChangeKindDeleteFolderValue) {
-      return Boolean(change.confirm_delete);
-    }
-    if (change.kind === auditChangeKindSyncWithRemoteValue) {
-      return syncStrategyAllowed(String(change.sync_strategy || ""));
-    }
-    return true;
-  });
-}
-
-function sortAuditQueueForApply(changes) {
-  return changes
-    .slice()
-    .sort((left, right) => auditApplyPriority(left.kind) - auditApplyPriority(right.kind));
-}
-
-function auditApplyPriority(kind) {
-  switch (kind) {
-    case auditChangeKindUpdateCanonicalValue:
-      return 10;
-    case auditChangeKindConvertProtocolValue:
-      return 20;
-    case auditChangeKindSyncWithRemoteValue:
-      return 30;
-    case auditChangeKindUpdateChangelogValue:
-      return 35;
-    case auditChangeKindCommitChangesValue:
-      return 36;
-    case auditChangeKindDeleteFolderValue:
-      return 50;
-    case auditChangeKindRenameFolderValue:
-      return 60;
-    default:
-      return 100;
+  const scope = activeAuditScope;
+  if (!scope?.rows || scope.error || scope.read || scope.drafts.length === 0) {
+    return false;
   }
-}
-
-function syncStrategyOptions() {
-  return [
-    { value: auditSyncStrategyRequireCleanValue, label: "Require clean worktree" },
-    { value: auditSyncStrategyStashChangesValue, label: "Stash tracked changes" },
-    { value: auditSyncStrategyCommitChangesValue, label: "Commit tracked changes" },
-  ];
-}
-
-function syncStrategyAllowed(syncStrategy) {
-  return syncStrategyOptions().some((optionValue) => optionValue.value === syncStrategy);
-}
-
-function typedAuditRecord(row) {
-  return typedAuditHeaderColumns.map((headerName) => typedAuditColumnValue(row, headerName));
-}
-
-function auditDirtyFileEntries(row) {
-  const entries = Array.isArray(row.dirty_file_entries) ? row.dirty_file_entries : [];
-  if (entries.length > 0) {
-    return entries
-      .map((entry) => ({
-        status: String(entry?.status || "").trim(),
-        file: String(entry?.file || "").trim(),
-      }))
-      .filter((entry) => entry.status && entry.file);
+  if (inspectionScopeKey(currentAuditInspectionRequest()) !== inspectionScopeKey(scope.request)) {
+    return false;
   }
-
-  return auditDirtyFilesText(row)
-    .split(";")
-    .map((entry) => parseAuditDirtyFileDisplayEntry(entry))
-    .filter(Boolean);
-}
-
-function auditDirtyFilesText(row) {
-  const dirtyFilesValue = String(row.dirty_files || "").trim();
-  if (dirtyFilesValue) {
-    return dirtyFilesValue;
-  }
-
-  const entries = Array.isArray(row.dirty_file_entries) ? row.dirty_file_entries : [];
-  return entries
-    .map((entry) => {
-      const statusValue = String(entry?.status || "").trim();
-      const fileValue = String(entry?.file || "").trim();
-      if (!statusValue || !fileValue) {
-        return "";
-      }
-      return `${statusValue} ${fileValue}`;
-    })
-    .filter(Boolean)
-    .join("; ");
-}
-
-function parseAuditDirtyFileDisplayEntry(rawEntry) {
-  const trimmedEntry = String(rawEntry || "").trim();
-  if (!trimmedEntry) {
-    return null;
-  }
-
-  if (trimmedEntry.length >= 2) {
-    const statusValue = trimmedEntry.slice(0, 2).trim();
-    const fileValue = trimmedEntry.slice(2).trim();
-    if (statusValue && fileValue) {
-      return { status: statusValue, file: fileValue };
-    }
-  }
-
-  const statusValue = trimmedEntry.slice(0, 1).trim();
-  const fileValue = trimmedEntry.slice(1).trim();
-  if (!statusValue || !fileValue) {
-    return null;
-  }
-
-  return { status: statusValue, file: fileValue };
-}
-
-function auditTableColumnClass(headerName) {
-  if (headerName === "path") {
-    return "audit-column-path";
-  }
-  if (headerName === "final_github_repo") {
-    return "audit-column-repository";
-  }
-  if (headerName === "remote_default_branch" || headerName === "local_branch") {
-    return "audit-column-branch";
-  }
-  if (headerName === "origin_remote_status"
-    || headerName === "name_matches"
-    || headerName === "in_sync"
-    || headerName === "remote_protocol"
-    || headerName === "origin_matches_canonical"
-    || headerName === "worktree_dirty") {
-    return "audit-column-status";
-  }
-  if (headerName === "dirty_files") {
-    return "audit-column-dirty-files";
-  }
-  return "";
+  return scope.drafts.every((change) => !auditDraftProblem(change)
+    && (change.kind !== auditChangeKindDeleteFolderValue || Boolean(change.confirm_delete))
+    && (change.kind !== auditChangeKindSyncWithRemoteValue || syncStrategyAllowed(change.sync_strategy ?? "")));
 }
 
 export function handleAuditResultsHeadChange(event) {
@@ -1255,87 +747,12 @@ export function handleAuditResultsHeadChange(event) {
     return;
   }
 
-  const nextFilters = { ...state.auditColumnFilters };
+  const nextFilters = { ...activeAuditScope.filters };
   if (eventTarget.value) {
     nextFilters[headerName] = eventTarget.value;
   } else {
     delete nextFilters[headerName];
   }
-  state.auditColumnFilters = nextFilters;
-  renderTypedAuditTable(state.auditInspectionRows);
-}
-
-function renderAuditColumnFilterControl(headerName, rows) {
-  const optionValues = auditColumnFilterValues(headerName, rows);
-  if (optionValues.length <= 1) {
-    return null;
-  }
-
-  const filterControl = document.createElement("select");
-  filterControl.className = "select-input audit-column-filter";
-  filterControl.dataset.auditColumnFilter = headerName;
-
-  const allOption = document.createElement("option");
-  allOption.value = "";
-  allOption.textContent = "All";
-  filterControl.append(allOption);
-
-  optionValues.forEach((optionValue) => {
-    const option = document.createElement("option");
-    option.value = optionValue;
-    option.textContent = optionValue;
-    filterControl.append(option);
-  });
-
-  filterControl.value = state.auditColumnFilters[headerName] || "";
-  return filterControl;
-}
-
-function auditColumnFilterValues(headerName, rows) {
-  return Array.from(new Set(rows.map((row) => typedAuditColumnValue(row, headerName)).filter(Boolean)))
-    .sort((left, right) => left.localeCompare(right, undefined, { numeric: true, sensitivity: "base" }));
-}
-
-function filterTypedAuditRows(rows) {
-  const activeFilters = Object.entries(state.auditColumnFilters).filter(([, filterValue]) => Boolean(filterValue));
-  if (activeFilters.length === 0) {
-    return rows;
-  }
-  return rows.filter((row) => activeFilters.every(([headerName, filterValue]) => typedAuditColumnValue(row, headerName) === filterValue));
-}
-
-function typedAuditColumnValue(row, headerName) {
-  switch (headerName) {
-    case "path":
-      return row.path;
-    case "final_github_repo":
-      return row.final_github_repo;
-    case "origin_remote_status":
-      return row.origin_remote_status;
-    case "name_matches":
-      return row.name_matches;
-    case "remote_default_branch":
-      return row.remote_default_branch;
-    case "local_branch":
-      return row.local_branch;
-    case "in_sync":
-      return row.in_sync;
-    case "remote_protocol":
-      return row.remote_protocol;
-    case "origin_matches_canonical":
-      return row.origin_matches_canonical;
-    case "worktree_dirty":
-      return row.worktree_dirty;
-    case "dirty_files":
-      return auditDirtyFilesText(row);
-    default:
-      return "";
-  }
-}
-
-function formatAuditResultsSummary(visibleCount, totalCount) {
-  if (visibleCount === totalCount) {
-    return `${totalCount} ${totalCount === 1 ? "row" : "rows"}`;
-  }
-  return `${visibleCount} of ${totalCount} ${totalCount === 1 ? "row" : "rows"}`;
+  activeAuditScope.filters = nextFilters;
+  renderAuditTableBody(activeAuditScope);
 }

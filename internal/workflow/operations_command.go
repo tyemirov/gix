@@ -46,7 +46,7 @@ func buildCommandRunOperation(options map[string]any) (Operation, error) {
 		return nil, errors.New(commandRunMissingCommandMessageConstant)
 	}
 
-	workingDirectory, _, workingDirectoryError := reader.stringValue(commandRunWorkingDirectoryOptionKeyConstant)
+	workingDirectory, _, workingDirectoryError := reader.rawStringValue(commandRunWorkingDirectoryOptionKeyConstant)
 	if workingDirectoryError != nil {
 		return nil, workingDirectoryError
 	}
@@ -60,7 +60,10 @@ func buildCommandRunOperation(options map[string]any) (Operation, error) {
 	if safeguardsError != nil {
 		return nil, safeguardsError
 	}
-	hardSafeguards, softSafeguards := splitSafeguardSets(safeguards, safeguardDefaultSoftSkip)
+	hardSafeguards, softSafeguards, safeguardParseError := splitSafeguardSets(safeguards)
+	if safeguardParseError != nil {
+		return nil, safeguardParseError
+	}
 
 	return &commandRunOperation{
 		commandArguments:         commandArguments,
@@ -112,7 +115,7 @@ func (operation *commandRunOperation) ExecuteForRepository(ctx context.Context, 
 		return errors.New(commandRunEmptyCommandMessageConstant)
 	}
 
-	workingDirectoryTemplate, workingDirectoryError := renderTemplateValue(operation.workingDirectoryTemplate, "", templateData)
+	workingDirectoryTemplate, workingDirectoryError := executeTemplate(operation.workingDirectoryTemplate, templateData)
 	if workingDirectoryError != nil {
 		return workingDirectoryError
 	}
@@ -214,12 +217,11 @@ func renderCommandArguments(arguments []string, templateData TaskTemplateData) (
 }
 
 func resolveCommandWorkingDirectory(repositoryPath string, workingDirectory string) string {
-	trimmedDirectory := strings.TrimSpace(workingDirectory)
-	if trimmedDirectory == "" {
-		return strings.TrimSpace(repositoryPath)
+	if workingDirectory == "" {
+		return repositoryPath
 	}
-	if filepath.IsAbs(trimmedDirectory) || strings.TrimSpace(repositoryPath) == "" {
-		return trimmedDirectory
+	if filepath.IsAbs(workingDirectory) || repositoryPath == "" {
+		return workingDirectory
 	}
-	return filepath.Join(repositoryPath, trimmedDirectory)
+	return filepath.Join(repositoryPath, workingDirectory)
 }

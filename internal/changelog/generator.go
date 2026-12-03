@@ -74,8 +74,8 @@ func (generator Generator) BuildRequest(ctx context.Context, options Options) (l
 		return llm.ChatRequest{}, errors.New("llm client is not configured")
 	}
 
-	repositoryPath := strings.TrimSpace(options.RepositoryPath)
-	if repositoryPath == "" {
+	repositoryPath := options.RepositoryPath
+	if strings.TrimSpace(repositoryPath) == "" {
 		return llm.ChatRequest{}, errors.New("repository path is required")
 	}
 

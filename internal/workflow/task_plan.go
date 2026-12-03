@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -226,12 +224,31 @@ func (planner taskPlanner) buildExplicitWorkflowSteps(plan taskPlan) ([]workflow
 	return steps, nil
 }
 
-func (planner taskPlanner) planFileChanges(environment *Environment, repository *RepositoryState) ([]taskFileChange, error) {
+func (planner taskPlanner) planFileChanges(environment *Environment, repository *RepositoryState) (result []taskFileChange, returnedError error) {
+	if len(planner.task.Files) == 0 {
+		return nil, nil
+	}
+	fileSystem, err := openRepositoryFileSystem(environment, repository.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { returnedError = errors.Join(returnedError, fileSystem.Close()) }()
 	changes := make([]taskFileChange, 0, len(planner.task.Files))
 	seenPaths := map[string]struct{}{}
 
 	for _, fileDefinition := range planner.task.Files {
-		renderedPath, pathError := planner.renderTemplate(fileDefinition.PathTemplate, "")
+		if fileDefinition.ModeTemplate != "" {
+			renderedMode, err := planner.renderTemplate(fileDefinition.ModeTemplate, "")
+			if err != nil {
+				return nil, err
+			}
+			mode, err := ParseTaskFileMode(renderedMode)
+			if err != nil {
+				return nil, err
+			}
+			fileDefinition.Mode = mode
+		}
+		renderedPath, pathError := executeTemplate(fileDefinition.PathTemplate, planner.templateData)
 		if pathError != nil {
 			return nil, pathError
 		}
@@ -240,8 +257,8 @@ func (planner taskPlanner) planFileChanges(environment *Environment, repository 
 		if len(relativePath) == 0 || relativePath == "." || relativePath == ".." {
 			return nil, fmt.Errorf("invalid file path %q after templating", renderedPath)
 		}
-		if filepath.IsAbs(relativePath) {
-			return nil, fmt.Errorf("file path %q must be relative", renderedPath)
+		if !filepath.IsLocal(relativePath) {
+			return nil, fmt.Errorf("file path %q must stay inside the repository", renderedPath)
 		}
 		if _, exists := seenPaths[relativePath]; exists && fileDefinition.Mode != taskFileModeReplace {
 			return nil, fmt.Errorf("duplicate file path %s", relativePath)
@@ -251,7 +268,7 @@ func (planner taskPlanner) planFileChanges(environment *Environment, repository 
 		}
 
 		if fileDefinition.Mode == taskFileModeReplace {
-			replacementChanges, replacementError := planner.buildReplacementChanges(environment, repository, relativePath, fileDefinition)
+			replacementChanges, replacementError := planner.buildReplacementChanges(fileSystem, repository, relativePath, fileDefinition)
 			if replacementError != nil {
 				return nil, replacementError
 			}
@@ -272,8 +289,8 @@ func (planner taskPlanner) planFileChanges(environment *Environment, repository 
 			permissions:  fileDefinition.Permissions,
 		}
 
-		if environment != nil && environment.FileSystem != nil {
-			existingContent, readError := environment.FileSystem.ReadFile(fileChange.absolutePath)
+		{
+			existingContent, readError := fileSystem.ReadFile(relativePath)
 			switch {
 			case readError == nil:
 				switch fileDefinition.Mode {
@@ -300,8 +317,6 @@ func (planner taskPlanner) planFileChanges(environment *Environment, repository 
 			default:
 				return nil, readError
 			}
-		} else {
-			fileChange.apply = true
 		}
 
 		changes = append(changes, fileChange)
@@ -349,10 +364,7 @@ type renderedReplacement struct {
 	to   string
 }
 
-func (planner taskPlanner) buildReplacementChanges(environment *Environment, repository *RepositoryState, relativePath string, definition TaskFileDefinition) ([]taskFileChange, error) {
-	if environment == nil || environment.FileSystem == nil {
-		return nil, errors.New("replace mode requires filesystem access")
-	}
+func (planner taskPlanner) buildReplacementChanges(fileSystem shared.RepositoryFileSystem, repository *RepositoryState, relativePath string, definition TaskFileDefinition) ([]taskFileChange, error) {
 	if len(definition.Replacements) == 0 {
 		return nil, fmt.Errorf("file %s replacement mode requires replacements", relativePath)
 	}
@@ -362,7 +374,7 @@ func (planner taskPlanner) buildReplacementChanges(environment *Environment, rep
 		return nil, renderErr
 	}
 
-	targets, targetErr := planner.resolveReplacementTargets(repository, relativePath)
+	targets, targetErr := collectRepositoryReplacementTargets(fileSystem, []string{relativePath})
 	if targetErr != nil {
 		return nil, targetErr
 	}
@@ -377,7 +389,7 @@ func (planner taskPlanner) buildReplacementChanges(environment *Environment, rep
 		seen[targetRelative] = struct{}{}
 
 		absolutePath := filepath.Join(repository.Path, targetRelative)
-		originalBytes, readErr := environment.FileSystem.ReadFile(absolutePath)
+		originalBytes, readErr := fileSystem.ReadFile(targetRelative)
 		if readErr != nil {
 			if errors.Is(readErr, fs.ErrNotExist) {
 				continue
@@ -391,7 +403,7 @@ func (planner taskPlanner) buildReplacementChanges(environment *Environment, rep
 		}
 
 		permissions := definition.Permissions
-		if info, statErr := environment.FileSystem.Stat(absolutePath); statErr == nil {
+		if info, statErr := fileSystem.Stat(targetRelative); statErr == nil {
 			permissions = info.Mode()
 		}
 
@@ -427,96 +439,6 @@ func (planner taskPlanner) renderReplacements(definitions []TaskReplacementDefin
 	return replacements, nil
 }
 
-func (planner taskPlanner) resolveReplacementTargets(repository *RepositoryState, relativePath string) ([]string, error) {
-	cleaned := filepath.Clean(relativePath)
-	normalized := filepath.ToSlash(cleaned)
-	if !strings.ContainsAny(normalized, "*?[") {
-		return []string{cleaned}, nil
-	}
-
-	matcher, matcherErr := compileReplacementMatcher(normalized)
-	if matcherErr != nil {
-		return nil, matcherErr
-	}
-
-	searchRoot := determineReplacementSearchRoot(repository.Path, normalized)
-	targets, collectErr := collectRecursiveReplacementTargets(repository.Path, searchRoot, matcher)
-	if collectErr != nil {
-		return nil, collectErr
-	}
-	return targets, nil
-}
-
-func determineReplacementSearchRoot(repositoryPath string, pattern string) string {
-	wildcardIndex := strings.IndexAny(pattern, "*?[")
-	if wildcardIndex == -1 {
-		return repositoryPath
-	}
-
-	prefix := pattern[:wildcardIndex]
-	slashIndex := strings.LastIndex(prefix, "/")
-	if slashIndex <= 0 {
-		return repositoryPath
-	}
-
-	directoryPrefix := strings.Trim(prefix[:slashIndex], "/")
-	if len(directoryPrefix) == 0 {
-		return repositoryPath
-	}
-
-	return filepath.Join(repositoryPath, filepath.FromSlash(directoryPrefix))
-}
-
-func collectRecursiveReplacementTargets(repositoryPath string, searchRoot string, matcher func(string) bool) ([]string, error) {
-	info, statErr := os.Stat(searchRoot)
-	if statErr != nil {
-		if errors.Is(statErr, fs.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, statErr
-	}
-
-	if !info.IsDir() {
-		relativePath, relErr := filepath.Rel(repositoryPath, searchRoot)
-		if relErr != nil {
-			return nil, relErr
-		}
-		normalized := filepath.ToSlash(relativePath)
-		if matcher(normalized) {
-			return []string{normalized}, nil
-		}
-		return nil, nil
-	}
-
-	targets := make([]string, 0)
-	walkErr := filepath.WalkDir(searchRoot, func(path string, entry fs.DirEntry, pathErr error) error {
-		if pathErr != nil {
-			if errors.Is(pathErr, fs.ErrNotExist) {
-				return nil
-			}
-			return pathErr
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		relativePath, relErr := filepath.Rel(repositoryPath, path)
-		if relErr != nil {
-			return relErr
-		}
-		normalized := filepath.ToSlash(relativePath)
-		if matcher(normalized) {
-			targets = append(targets, normalized)
-		}
-		return nil
-	})
-	if walkErr != nil {
-		return nil, walkErr
-	}
-
-	sort.Strings(targets)
-	return targets, nil
-}
-
 func applyReplacements(original string, replacements []renderedReplacement) (string, bool) {
 	updated := original
 	replaced := false
@@ -533,66 +455,6 @@ func applyReplacements(original string, replacements []renderedReplacement) (str
 		}
 	}
 	return updated, replaced
-}
-
-func compileReplacementMatcher(pattern string) (func(string) bool, error) {
-	if !strings.Contains(pattern, "**") {
-		return func(candidate string) bool {
-			matched, err := filepath.Match(pattern, candidate)
-			return err == nil && matched
-		}, nil
-	}
-
-	var builder strings.Builder
-	builder.WriteString("^")
-	for index := 0; index < len(pattern); index++ {
-		character := pattern[index]
-		switch character {
-		case '*':
-			if index+1 < len(pattern) && pattern[index+1] == '*' {
-				if index+2 < len(pattern) && pattern[index+2] == '/' {
-					builder.WriteString("(?:.*/)?")
-					index += 2
-					continue
-				}
-				builder.WriteString(".*")
-				index++
-				continue
-			}
-			builder.WriteString("[^/]*")
-		case '?':
-			builder.WriteString(".")
-		case '[':
-			end := index + 1
-			if end < len(pattern) && (pattern[end] == '!' || pattern[end] == '^') {
-				end++
-			}
-			for end < len(pattern) && pattern[end] != ']' {
-				end++
-			}
-			if end >= len(pattern) {
-				builder.WriteString("\\[")
-				continue
-			}
-			class := pattern[index : end+1]
-			if strings.HasPrefix(class, "[!") {
-				class = "[^" + class[2:]
-			}
-			builder.WriteString(class)
-			index = end
-		default:
-			builder.WriteString(regexp.QuoteMeta(string(character)))
-		}
-	}
-	builder.WriteString("$")
-
-	regex, regexErr := regexp.Compile(builder.String())
-	if regexErr != nil {
-		return nil, regexErr
-	}
-	return func(candidate string) bool {
-		return regex.MatchString(candidate)
-	}, nil
 }
 
 func buildEnsureLineSet(content []byte) map[string]struct{} {

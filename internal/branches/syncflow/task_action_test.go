@@ -79,6 +79,8 @@ func (executor *branchCaptureExecutor) ExecuteGit(_ context.Context, details exe
 		return execshell.ExecutionResult{}, nil
 	}
 	switch details.Arguments[0] {
+	case "symbolic-ref":
+		return execshell.ExecutionResult{StandardOutput: "main\n"}, nil
 	case "remote":
 		return execshell.ExecutionResult{StandardOutput: "origin\n"}, nil
 	case "rev-parse":
@@ -109,6 +111,8 @@ func (executor *statefulBranchCaptureExecutor) ExecuteGit(_ context.Context, det
 	switch details.Arguments[0] {
 	case "status":
 		return execshell.ExecutionResult{}, nil
+	case "symbolic-ref":
+		return execshell.ExecutionResult{StandardOutput: executor.currentBranch + "\n"}, nil
 	case "remote":
 		return execshell.ExecutionResult{StandardOutput: "origin\n"}, nil
 	case "rev-parse":
@@ -145,6 +149,7 @@ type strictSyncGitExecutor struct {
 	conflictsResolved bool
 	mergeAttempted    bool
 	configValues      map[string]string
+	remoteURL         string
 	blockedBranch     string
 	blockedWorktree   string
 	worktreeRemoved   bool
@@ -173,7 +178,16 @@ func (executor *strictSyncGitExecutor) ExecuteGit(_ context.Context, details exe
 		}
 	}
 	switch details.Arguments[0] {
+	case "symbolic-ref":
+		currentBranch := executor.currentBranch
+		if currentBranch == "" {
+			currentBranch = strictSyncTestDefaultBranch
+		}
+		return execshell.ExecutionResult{StandardOutput: currentBranch + "\n"}, nil
 	case "remote":
+		if executor.remoteURL != "" {
+			return execshell.ExecutionResult{StandardOutput: executor.remoteURL + "\n"}, nil
+		}
 		return execshell.ExecutionResult{StandardOutput: "https://github.com/owner/project.git\n"}, nil
 	case gitLSRemoteSubcommandConstant:
 		if !commandHasArgument(details.Arguments, "--symref") {
@@ -230,7 +244,11 @@ func (executor *strictSyncGitExecutor) ExecuteGit(_ context.Context, details exe
 			if executor.conflictsResolved || !executor.mergeAttempted {
 				return execshell.ExecutionResult{}, nil
 			}
-			return execshell.ExecutionResult{StandardOutput: executor.unmergedPaths}, nil
+			output := executor.unmergedPaths
+			if commandHasArgument(details.Arguments, gitNullOutputFlagConstant) {
+				output = strings.ReplaceAll(output, "\n", "\x00")
+			}
+			return execshell.ExecutionResult{StandardOutput: output}, nil
 		}
 		if commandHasArgument(details.Arguments, gitDiffCachedFlagConstant) &&
 			commandHasArgument(details.Arguments, gitDiffNameOnlyFlagConstant) &&
@@ -351,7 +369,7 @@ func (executor *strictSyncGitExecutor) ExecuteGit(_ context.Context, details exe
 			if executor.blockedWorktree != "" {
 				output += fmt.Sprintf("\nworktree %s\nHEAD %s\nbranch refs/heads/%s\n", executor.blockedWorktree, strictSyncGitTestCommit, executor.blockedBranch)
 			}
-			return execshell.ExecutionResult{StandardOutput: output}, nil
+			return execshell.ExecutionResult{StandardOutput: strings.ReplaceAll(output, "\n", "\x00")}, nil
 		}
 		if len(details.Arguments) > 2 && details.Arguments[1] == gitWorktreeRemoveSubcommandConstant {
 			executor.worktreeRemoved = true
@@ -524,7 +542,7 @@ func (client *strictSyncChatClient) Chat(_ context.Context, request llm.ChatRequ
 	return client.response, nil
 }
 
-func TestHandleBranchSyncActionUsesRepositoryDefault(t *testing.T) {
+func TestHandleBranchSwitchActionUsesRepositoryDefault(t *testing.T) {
 	executor := &stubGitExecutor{
 		responses: []stubGitResponse{
 			{result: execShellOutput("origin\n")},
@@ -549,7 +567,7 @@ func TestHandleBranchSyncActionUsesRepositoryDefault(t *testing.T) {
 		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 	require.GreaterOrEqual(t, len(executor.recorded), 3)
 	require.Equal(t, []string{"switch", "main"}, executor.recorded[2].Arguments)
 	require.Len(t, reporter.events, 1)
@@ -563,7 +581,6 @@ func TestHandleBranchSyncActionRejectsObsoleteBaseBranchOption(t *testing.T) {
 
 	executionErr := handleBranchSyncAction(context.Background(), environment, repository, map[string]any{
 		taskOptionBranchName:         "feature/review",
-		taskOptionRequirePullRequest: true,
 		taskOptionObsoleteBaseBranch: "develop",
 	})
 
@@ -571,7 +588,7 @@ func TestHandleBranchSyncActionRejectsObsoleteBaseBranchOption(t *testing.T) {
 	require.Empty(t, executor.recorded)
 }
 
-func TestHandleBranchSyncActionUsesConfiguredFallback(t *testing.T) {
+func TestHandleBranchSwitchActionUsesConfiguredFallback(t *testing.T) {
 	executor := &stubGitExecutor{
 		responses: []stubGitResponse{
 			{result: execShellOutput("origin\n")},
@@ -597,14 +614,14 @@ func TestHandleBranchSyncActionUsesConfiguredFallback(t *testing.T) {
 		taskOptionConfiguredDefaultBranch: "develop",
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 	require.GreaterOrEqual(t, len(executor.recorded), 3)
 	require.Equal(t, []string{"switch", "develop"}, executor.recorded[2].Arguments)
 	require.Len(t, reporter.events, 1)
 	require.Equal(t, branchResolutionSourceConfigured, reporter.events[0].Details["source"])
 }
 
-func TestHandleBranchSyncActionErrorsWhenBranchCannotBeResolved(t *testing.T) {
+func TestHandleBranchSwitchActionErrorsWhenBranchCannotBeResolved(t *testing.T) {
 	executor := &stubGitExecutor{
 		responses: []stubGitResponse{
 			{result: execShellOutput("origin\n")},
@@ -625,7 +642,7 @@ func TestHandleBranchSyncActionErrorsWhenBranchCannotBeResolved(t *testing.T) {
 		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
 	}
 
-	require.Error(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.Error(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 }
 
 func execShellOutput(output string) execshell.ExecutionResult {
@@ -660,7 +677,7 @@ func TestResolveStrictSyncRemoteDefaultBranch(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			executor := &stubGitExecutor{responses: []stubGitResponse{testCase.response}}
 
-			branch, branchErr := resolveStrictSyncRemoteDefaultBranch(context.Background(), executor, "/tmp/project", "origin")
+			branch, branchErr := gitrepo.ResolveRemoteDefaultBranch(context.Background(), executor, "/tmp/project", "origin")
 
 			require.Equal(t, testCase.expected, branch)
 			if testCase.expectedError == "" {
@@ -708,7 +725,7 @@ func TestFetchStrictSyncRemoteDefaultBranch(t *testing.T) {
 	}
 }
 
-func TestHandleBranchSyncActionRefreshesBranch(t *testing.T) {
+func TestHandleBranchSwitchActionRefreshesBranch(t *testing.T) {
 	executor := newScriptedGitExecutor("origin\n", "")
 	gitManager, managerError := gitrepo.NewRepositoryManager(executor)
 	require.NoError(t, managerError)
@@ -733,7 +750,7 @@ func TestHandleBranchSyncActionRefreshesBranch(t *testing.T) {
 		taskOptionRequireClean:   true,
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 	require.Len(t, executor.recorded, 10)
 	require.Equal(t, []string{"status", "--porcelain=v1", "-z"}, executor.recorded[0].Arguments)
 	require.Equal(t, []string{"remote"}, executor.recorded[1].Arguments)
@@ -751,7 +768,7 @@ func TestHandleBranchSyncActionRefreshesBranch(t *testing.T) {
 	require.Equal(t, "true", reporter.events[0].Details["require_clean"])
 }
 
-func TestHandleBranchSyncActionStrictPRBranchMergesBaseAndPushes(t *testing.T) {
+func TestBranchSyncAlwaysUsesTransactionalMergeAndPublication(t *testing.T) {
 	gitExecutor := &strictSyncGitExecutor{}
 	gitManager, managerError := gitrepo.NewRepositoryManager(gitExecutor)
 	require.NoError(t, managerError)
@@ -777,16 +794,93 @@ func TestHandleBranchSyncActionStrictPRBranchMergesBaseAndPushes(t *testing.T) {
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
 	}
 
 	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
 	require.Contains(t, recordedGitCommands(gitExecutor.commands), "fetch --prune origin")
 	require.Contains(t, recordedGitCommands(gitExecutor.commands), "switch --no-guess feature/foo")
 	require.Contains(t, recordedGitCommands(gitExecutor.commands), "reset --hard origin/feature/foo")
+	require.Contains(t, recordedGitCommands(gitExecutor.commands), "merge --no-edit origin/master")
+	require.Contains(t, recordedGitCommands(gitExecutor.commands), "push origin feature/foo")
+	require.NotContains(t, recordedGitCommands(gitExecutor.commands), "pull --rebase")
+	require.Contains(t, buffer.String(), "SYNCED: /tmp/project (feature/foo)")
+	require.Len(t, githubExecutor.commands, 1)
+	require.Contains(t, githubExecutor.commands[0].Arguments, "list")
+}
+
+func TestBranchSyncRejectsReviewForNonGitHubRemoteBeforeChangingTarget(t *testing.T) {
+	for _, scenario := range []struct {
+		name   string
+		branch string
+		status string
+		ahead  string
+	}{
+		{name: "explicit review", branch: "feature/review"},
+		{name: "generated review for pending files", status: "?? new.txt\n"},
+		{name: "generated review for unpublished commits", ahead: "1\n"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			gitExecutor := &strictSyncGitExecutor{
+				remoteURL:     "https://git.example.test/owner/project.git",
+				statusOutput:  scenario.status,
+				revListOutput: scenario.ahead,
+			}
+			gitManager, err := gitrepo.NewRepositoryManager(gitExecutor)
+			require.NoError(t, err)
+			environment := &workflow.Environment{GitExecutor: gitExecutor, RepositoryManager: gitManager}
+			repository := &workflow.RepositoryState{Path: "/tmp/project"}
+			parameters := map[string]any{
+				taskOptionBranchName:   scenario.branch,
+				taskOptionBranchRemote: "upstream",
+			}
+
+			err = handleBranchSyncAction(context.Background(), environment, repository, parameters)
+			require.ErrorContains(t, err, strictSyncMissingRepositoryMessage)
+			commands := recordedGitCommands(gitExecutor.commands)
+			require.Contains(t, commands, "ls-remote --symref upstream HEAD")
+			require.Contains(t, commands, "remote get-url upstream")
+			for _, mutation := range []string{"switch ", "stash push --include-untracked --message " + strictSyncInvocationStashMessage, "add --", "commit -m ", "merge --", "push upstream "} {
+				require.NotContains(t, commands, mutation)
+			}
+		})
+	}
+}
+
+func TestBranchSyncSelectsLiveBranchAfterWorkflowCheckout(t *testing.T) {
+	gitExecutor := &strictSyncGitExecutor{currentBranch: "feature/foo"}
+	gitManager, managerError := gitrepo.NewRepositoryManager(gitExecutor)
+	require.NoError(t, managerError)
+	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":7,"title":"Feature","headRefName":"feature/foo","baseRefName":"master"}]`}
+	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
+	require.NoError(t, githubClientError)
+	buffer := &strings.Builder{}
+	environment := &workflow.Environment{
+		GitExecutor:       gitExecutor,
+		RepositoryManager: gitManager,
+		GitHubClient:      githubClient,
+		Logger:            zap.NewNop(),
+		Output:            buffer,
+		Errors:            io.Discard,
+		Reporter:          &recordingReporter{},
+	}
+	repository := &workflow.RepositoryState{
+		Path: "/tmp/project",
+		Inspection: audit.RepositoryInspection{
+			LocalBranch:         "master",
+			FinalOwnerRepo:      "owner/project",
+			RemoteDefaultBranch: strictSyncTestDefaultBranch,
+		},
+	}
+	parameters := map[string]any{
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
+	}
+
+	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.Contains(t, recordedGitCommands(gitExecutor.commands), "fetch --prune origin")
 	require.Contains(t, recordedGitCommands(gitExecutor.commands), "merge --no-edit origin/master")
 	require.Contains(t, recordedGitCommands(gitExecutor.commands), "push origin feature/foo")
 	require.NotContains(t, recordedGitCommands(gitExecutor.commands), "pull --rebase")
@@ -821,10 +915,9 @@ func TestHandleBranchSyncActionStrictPRBranchUsesOpenPullRequestBase(t *testing.
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
 	}
 
 	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
@@ -866,10 +959,9 @@ func TestHandleBranchSyncActionStrictPRBranchPushesLocalAheadOpenPullRequest(t *
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
 	}
 
 	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
@@ -907,10 +999,9 @@ func TestHandleBranchSyncActionStrictPRBranchRejectsOpenPullRequestWithoutBase(t
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
 	}
 
 	syncError := handleBranchSyncAction(context.Background(), environment, repository, parameters)
@@ -949,10 +1040,9 @@ func TestHandleBranchSyncActionStrictPRBranchAutoCommitsDirtySameBranch(t *testi
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       false,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: false,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -1003,10 +1093,9 @@ func TestHandleBranchSyncActionStrictPRBranchStagesTrackedPathsMatchedByIgnoreRu
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       false,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: false,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -1054,10 +1143,9 @@ func TestHandleBranchSyncActionStrictPRBranchTreatsIgnoredOnlyStatusAsClean(t *t
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "master",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       false,
+		taskOptionBranchName:   "master",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: false,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -1106,10 +1194,9 @@ func TestHandleBranchSyncActionStrictPRBranchAdoptsDirtySiblingWorktree(t *testi
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -1117,7 +1204,7 @@ func TestHandleBranchSyncActionStrictPRBranchAdoptsDirtySiblingWorktree(t *testi
 
 	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
 	recordedCommands := recordedGitCommands(gitExecutor.commands)
-	require.Contains(t, recordedCommands, "worktree list --porcelain")
+	require.Contains(t, recordedCommands, "worktree list --porcelain -z")
 	require.Contains(t, recordedCommands, "status --porcelain --branch")
 	require.Contains(t, recordedCommands, "add --all")
 	require.Contains(t, recordedCommands, "commit -m fix: adopt sibling worktree")
@@ -1161,10 +1248,9 @@ func TestHandleBranchSyncActionStrictPRBranchRequireCleanRejectsDirtyWorktree(t 
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -1202,10 +1288,9 @@ func TestHandleBranchSyncActionStrictPRBranchSyncsWithoutPullRequest(t *testing.
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
 	}
 
 	syncError := handleBranchSyncAction(context.Background(), environment, repository, parameters)
@@ -1246,10 +1331,9 @@ func TestHandleBranchSyncActionStrictPRBranchPromptsToSyncMasterWhenPullRequestM
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
 	}
 
 	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
@@ -1298,10 +1382,9 @@ func TestHandleBranchSyncActionStrictPRBranchPromptsToSyncMasterWhenMergedPullRe
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
 	}
 
 	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
@@ -1347,10 +1430,9 @@ func TestHandleBranchSyncActionStrictPRBranchKeepsMissingPullRequestErrorWhenMer
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
 	}
 
 	syncError := handleBranchSyncAction(context.Background(), environment, repository, parameters)
@@ -1391,10 +1473,9 @@ func TestHandleBranchSyncActionStrictPRBranchAssumeYesSyncsMasterForMergedPullRe
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
 	}
 
 	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
@@ -1637,11 +1718,10 @@ func TestHandleBranchSyncActionStrictPRBranchCommitFlagUsesDirtySyncCommitWithRe
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
-		taskOptionCommitChanges:      true,
+		taskOptionBranchName:    "feature/foo",
+		taskOptionBranchRemote:  shared.OriginRemoteNameConstant,
+		taskOptionRequireClean:  true,
+		taskOptionCommitChanges: true,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -1691,11 +1771,10 @@ func TestHandleBranchSyncActionStrictPRBranchCreatesMissingRemoteBranchAndPullRe
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
-		taskOptionCommitChanges:      true,
+		taskOptionBranchName:    "feature/foo",
+		taskOptionBranchRemote:  shared.OriginRemoteNameConstant,
+		taskOptionRequireClean:  true,
+		taskOptionCommitChanges: true,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -1753,10 +1832,9 @@ func TestHandleBranchSyncActionStrictPRBranchPushesLocalAheadMissingRemoteBranch
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -1806,10 +1884,9 @@ func TestHandleBranchSyncActionStrictPRBranchPublishesEmptyLocalMissingRemoteBra
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
 	}
 
 	syncError := handleBranchSyncAction(context.Background(), environment, repository, parameters)
@@ -1855,13 +1932,12 @@ func TestHandleBranchSyncActionStrictPRBranchUsesExplicitPullRequestMetadata(t *
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
-		taskOptionCommitChanges:      true,
-		taskOptionPullRequestTitle:   "docs: explain sync",
-		taskOptionPullRequestBody:    "Explain the reviewer-facing reason.",
+		taskOptionBranchName:       "feature/foo",
+		taskOptionBranchRemote:     shared.OriginRemoteNameConstant,
+		taskOptionRequireClean:     true,
+		taskOptionCommitChanges:    true,
+		taskOptionPullRequestTitle: "docs: explain sync",
+		taskOptionPullRequestBody:  "Explain the reviewer-facing reason.",
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -1916,9 +1992,8 @@ func TestHandleBranchSyncActionStrictPRBranchCreatesGeneratedBranchFromCurrentDi
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       false,
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: false,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -2019,9 +2094,8 @@ func TestHandleBranchSyncActionStrictPRBranchResolvesGeneratedCurrentDirtyMaster
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       false,
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: false,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -2030,7 +2104,7 @@ func TestHandleBranchSyncActionStrictPRBranchResolvesGeneratedCurrentDirtyMaster
 	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
 	recordedCommands := recordedGitCommands(gitExecutor.commands)
 	require.Contains(t, recordedCommands, "merge --no-edit origin/master")
-	require.Contains(t, recordedCommands, "diff --name-only --diff-filter=U")
+	require.Contains(t, recordedCommands, "diff --name-only --diff-filter=U -z")
 	require.Contains(t, recordedCommands, "ls-files -u -- README.md")
 	require.Contains(t, recordedCommands, "show :1:README.md")
 	require.Contains(t, recordedCommands, "show :2:README.md")
@@ -2098,9 +2172,8 @@ func TestHandleBranchSyncActionStrictPRBranchResolvesGeneratedCurrentDirtyMaster
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       false,
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: false,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -2162,9 +2235,8 @@ func TestHandleBranchSyncActionStrictPRBranchCreatesGeneratedBranchFromCurrentDi
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       false,
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: false,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -2222,9 +2294,8 @@ func TestHandleBranchSyncActionStrictPRBranchSkipsStaleGeneratedRemoteBranchForC
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       false,
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: false,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -2271,10 +2342,9 @@ func TestHandleBranchSyncActionStrictPRBranchCommitsDirtyWorkToExplicitMaster(t 
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "master",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       false,
+		taskOptionBranchName:   "master",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: false,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -2347,11 +2417,10 @@ func TestHandleBranchSyncActionStrictPRBranchDoesNotPushWhenPullRequestBodyGener
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
-		taskOptionCommitChanges:      true,
+		taskOptionBranchName:    "feature/foo",
+		taskOptionBranchRemote:  shared.OriginRemoteNameConstant,
+		taskOptionRequireClean:  true,
+		taskOptionCommitChanges: true,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: chatClient,
 		},
@@ -2395,10 +2464,9 @@ func TestHandleBranchSyncActionStrictPRBranchStopsBeforePushOnMergeConflict(t *t
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature/foo",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       true,
+		taskOptionBranchName:   "feature/foo",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: true,
 	}
 
 	syncError := handleBranchSyncAction(context.Background(), environment, repository, parameters)
@@ -2537,7 +2605,7 @@ func TestCreatePullRequestMarksStrictSyncPublished(testInstance *testing.T) {
 	require.Len(testInstance, githubExecutor.commands, 1)
 }
 
-func TestHandleBranchSyncActionConfiguresTrackingRemoteWhenMissing(t *testing.T) {
+func TestHandleBranchSwitchActionConfiguresTrackingRemoteWhenMissing(t *testing.T) {
 	executor := newScriptedGitExecutor("origin\n", "")
 	executor.configError = commandFailedErrorWithExitCode("error: key does not contain a section", 1)
 	gitManager, managerError := gitrepo.NewRepositoryManager(executor)
@@ -2561,7 +2629,7 @@ func TestHandleBranchSyncActionConfiguresTrackingRemoteWhenMissing(t *testing.T)
 		taskOptionRequireClean:   true,
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 	require.Contains(t, buffer.String(), "REFRESHED: /tmp/project (feature/foo)")
 	setUpstreamCommand := []string{"branch", "--set-upstream-to=origin/feature/foo", "feature/foo"}
 	found := false
@@ -2586,7 +2654,7 @@ func TestHandleBranchSyncActionConfiguresTrackingRemoteWhenMissing(t *testing.T)
 	require.Equal(t, shared.EventCodeRepoSwitched, reporter.events[0].Code)
 }
 
-func TestHandleBranchSyncActionWarnsWhenRemoteBranchMissing(t *testing.T) {
+func TestHandleBranchSwitchActionWarnsWhenRemoteBranchMissing(t *testing.T) {
 	executor := newScriptedGitExecutor("origin\n", "")
 	executor.configError = commandFailedErrorWithExitCode("error: key does not contain a section", 1)
 	executor.revParseError = commandFailedError("fatal: ambiguous argument 'origin/feature/foo': unknown revision or path not in the working tree")
@@ -2610,14 +2678,14 @@ func TestHandleBranchSyncActionWarnsWhenRemoteBranchMissing(t *testing.T) {
 		taskOptionRequireClean:   true,
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 	require.Len(t, reporter.events, 2)
 	require.Equal(t, shared.EventCodeTaskSkip, reporter.events[0].Code)
 	require.Equal(t, "origin/feature/foo", reporter.events[0].Details["remote_candidate"])
 	require.Equal(t, shared.EventCodeRepoSwitched, reporter.events[1].Code)
 }
 
-func TestHandleBranchSyncActionSkipsRefreshWhenDirty(t *testing.T) {
+func TestHandleBranchSwitchActionSkipsRefreshWhenDirty(t *testing.T) {
 	executor := newScriptedGitExecutor("origin\n", " M dirty.txt\n")
 	repoManager, managerErr := gitrepo.NewRepositoryManager(executor)
 	require.NoError(t, managerErr)
@@ -2641,7 +2709,7 @@ func TestHandleBranchSyncActionSkipsRefreshWhenDirty(t *testing.T) {
 		taskOptionRequireClean:   true,
 	}
 
-	err := handleBranchSyncAction(context.Background(), environment, repository, parameters)
+	err := handleBranchSwitchAction(context.Background(), environment, repository, parameters)
 	require.NoError(t, err)
 	require.Len(t, executor.recorded, 5)
 	require.Equal(t, []string{"status", "--porcelain=v1", "-z"}, executor.recorded[0].Arguments)
@@ -2656,7 +2724,7 @@ func TestHandleBranchSyncActionSkipsRefreshWhenDirty(t *testing.T) {
 	require.Equal(t, shared.EventCodeRepoSwitched, reporter.events[1].Code)
 }
 
-func TestHandleBranchSyncActionRefreshesWithUntrackedChanges(t *testing.T) {
+func TestHandleBranchSwitchActionRefreshesWithUntrackedChanges(t *testing.T) {
 	executor := newScriptedGitExecutor("origin\n", "?? notes.tmp\n")
 	gitManager, managerErr := gitrepo.NewRepositoryManager(executor)
 	require.NoError(t, managerErr)
@@ -2678,7 +2746,7 @@ func TestHandleBranchSyncActionRefreshesWithUntrackedChanges(t *testing.T) {
 		taskOptionRequireClean:   true,
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 	require.Contains(t, buffer.String(), "REFRESHED: /tmp/project (feature/foo)")
 	require.Len(t, reporter.events, 2)
 	require.Equal(t, shared.EventCodeRepoDirty, reporter.events[0].Code)
@@ -2687,7 +2755,7 @@ func TestHandleBranchSyncActionRefreshesWithUntrackedChanges(t *testing.T) {
 	require.Equal(t, shared.EventCodeRepoSwitched, reporter.events[1].Code)
 }
 
-func TestHandleBranchSyncActionStashesDoesNotPopWhenOnlyUntrackedChangesPresent(t *testing.T) {
+func TestHandleBranchSwitchActionStashesDoesNotPopWhenOnlyUntrackedChangesPresent(t *testing.T) {
 	executor := newScriptedGitExecutor("origin\n", "?? notes.tmp\n")
 	gitManager, managerErr := gitrepo.NewRepositoryManager(executor)
 	require.NoError(t, managerErr)
@@ -2710,13 +2778,13 @@ func TestHandleBranchSyncActionStashesDoesNotPopWhenOnlyUntrackedChangesPresent(
 		taskOptionStashChanges:   true,
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 	for _, recorded := range executor.recorded {
 		require.NotEqual(t, []string{"stash", "pop"}, recorded.Arguments)
 	}
 }
 
-func TestHandleBranchSyncActionStashesTrackedChangesOnceWhenUntrackedPresent(t *testing.T) {
+func TestHandleBranchSwitchActionStashesTrackedChangesOnceWhenUntrackedPresent(t *testing.T) {
 	executor := newScriptedGitExecutor("origin\n", " M tracked.txt\n?? notes.tmp\n")
 	gitManager, managerErr := gitrepo.NewRepositoryManager(executor)
 	require.NoError(t, managerErr)
@@ -2739,7 +2807,7 @@ func TestHandleBranchSyncActionStashesTrackedChangesOnceWhenUntrackedPresent(t *
 		taskOptionStashChanges:   true,
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 	stashPushCount := 0
 	stashPopCount := 0
 	for _, recorded := range executor.recorded {
@@ -2757,7 +2825,7 @@ func TestHandleBranchSyncActionStashesTrackedChangesOnceWhenUntrackedPresent(t *
 	require.Equal(t, 1, stashPopCount)
 }
 
-func TestHandleBranchSyncActionStashesTrackedChangesAroundSwitch(t *testing.T) {
+func TestHandleBranchSwitchActionStashesTrackedChangesAroundSwitch(t *testing.T) {
 	executor := newScriptedGitExecutor("origin\n", " M tracked.txt\n")
 	gitManager, managerError := gitrepo.NewRepositoryManager(executor)
 	require.NoError(t, managerError)
@@ -2782,7 +2850,7 @@ func TestHandleBranchSyncActionStashesTrackedChangesAroundSwitch(t *testing.T) {
 		taskOptionStashChanges:   true,
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 
 	findCommandIndex := func(target ...string) int {
 		for idx, recorded := range executor.recorded {
@@ -2814,7 +2882,7 @@ func TestHandleBranchSyncActionStashesTrackedChangesAroundSwitch(t *testing.T) {
 	require.Less(t, switchIndex, stashPopIndex)
 }
 
-func TestHandleBranchSyncActionCapturesBranch(t *testing.T) {
+func TestHandleBranchSwitchActionCapturesBranch(t *testing.T) {
 	executor := &branchCaptureExecutor{}
 	reporter := &recordingReporter{}
 	variableName, nameErr := workflow.NewVariableName("initial_branch")
@@ -2842,7 +2910,7 @@ func TestHandleBranchSyncActionCapturesBranch(t *testing.T) {
 		},
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 	value, exists := environment.Variables.Get(variableName)
 	require.True(t, exists)
 	require.Equal(t, "main", value)
@@ -2856,7 +2924,7 @@ func TestHandleBranchSyncActionCapturesBranch(t *testing.T) {
 	require.Equal(t, workflow.CaptureKindBranch, kind)
 }
 
-func TestHandleBranchSyncActionCapturesOriginalBranchBeforeSwitch(t *testing.T) {
+func TestHandleBranchSwitchActionCapturesOriginalBranchBeforeSwitch(t *testing.T) {
 	executor := &statefulBranchCaptureExecutor{currentBranch: "feature/local-work"}
 	reporter := &recordingReporter{}
 	variableName, nameErr := workflow.NewVariableName("initial_branch")
@@ -2888,14 +2956,14 @@ func TestHandleBranchSyncActionCapturesOriginalBranchBeforeSwitch(t *testing.T) 
 		},
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 	value, exists := environment.Variables.Get(variableName)
 	require.True(t, exists)
 	require.Equal(t, "feature/local-work", value)
 	require.Equal(t, "master", executor.currentBranch)
 }
 
-func TestHandleBranchSyncActionCapturesCommit(t *testing.T) {
+func TestHandleBranchSwitchActionCapturesCommit(t *testing.T) {
 	executor := &branchCaptureExecutor{}
 	gitManager, managerErr := gitrepo.NewRepositoryManager(executor)
 	require.NoError(t, managerErr)
@@ -2917,7 +2985,7 @@ func TestHandleBranchSyncActionCapturesCommit(t *testing.T) {
 		},
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 	name, _ := workflow.NewVariableName("initial_commit")
 	value, exists := environment.Variables.Get(name)
 	require.True(t, exists)
@@ -2932,7 +3000,7 @@ func TestHandleBranchSyncActionCapturesCommit(t *testing.T) {
 	require.Equal(t, workflow.CaptureKindCommit, kind)
 }
 
-func TestHandleBranchSyncActionCaptureRespectsOverwrite(t *testing.T) {
+func TestHandleBranchSwitchActionCaptureRespectsOverwrite(t *testing.T) {
 	executor := &branchCaptureExecutor{}
 	reporter := &recordingReporter{}
 	variableName, nameErr := workflow.NewVariableName("initial_branch")
@@ -2964,7 +3032,7 @@ func TestHandleBranchSyncActionCaptureRespectsOverwrite(t *testing.T) {
 		},
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 	value, exists := environment.Variables.Get(variableName)
 	require.True(t, exists)
 	require.Equal(t, "preserved", value)
@@ -2973,7 +3041,7 @@ func TestHandleBranchSyncActionCaptureRespectsOverwrite(t *testing.T) {
 	require.Equal(t, "preserved", sharedValue)
 }
 
-func TestHandleBranchSyncActionRestoresBranch(t *testing.T) {
+func TestHandleBranchSwitchActionRestoresBranch(t *testing.T) {
 	executor := &branchCaptureExecutor{}
 	variableName, _ := workflow.NewVariableName("initial_branch")
 	gitManager, managerErr := gitrepo.NewRepositoryManager(executor)
@@ -2995,7 +3063,7 @@ func TestHandleBranchSyncActionRestoresBranch(t *testing.T) {
 		},
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 	require.True(t, len(executor.commands) >= 3)
 	foundSwitch := false
 	for _, command := range executor.commands {
@@ -3007,7 +3075,7 @@ func TestHandleBranchSyncActionRestoresBranch(t *testing.T) {
 	require.True(t, foundSwitch)
 }
 
-func TestHandleBranchSyncActionRestoresCommit(t *testing.T) {
+func TestHandleBranchSwitchActionRestoresCommit(t *testing.T) {
 	executor := &branchCaptureExecutor{}
 	variableName, _ := workflow.NewVariableName("initial_commit")
 	gitManager, managerErr := gitrepo.NewRepositoryManager(executor)
@@ -3030,7 +3098,7 @@ func TestHandleBranchSyncActionRestoresCommit(t *testing.T) {
 		},
 	}
 
-	require.NoError(t, handleBranchSyncAction(context.Background(), environment, repository, parameters))
+	require.NoError(t, handleBranchSwitchAction(context.Background(), environment, repository, parameters))
 	foundCheckout := false
 	for _, command := range executor.commands {
 		if len(command.Arguments) >= 2 && command.Arguments[0] == "checkout" && command.Arguments[1] == "deadbeef" {
@@ -3075,10 +3143,9 @@ func TestHandleBranchSyncAction_RollbackAndSanitizationOnPRDescriptionFailure(t 
 		},
 	}
 	parameters := map[string]any{
-		taskOptionBranchName:         "feature",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       false,
+		taskOptionBranchName:   "feature",
+		taskOptionBranchRemote: shared.OriginRemoteNameConstant,
+		taskOptionRequireClean: false,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: failingChatClient,
 			ConnectionProfiles: llmclient.ConnectionProfiles{

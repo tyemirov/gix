@@ -115,8 +115,8 @@ func NewService(dependencies ServiceDependencies) (*Service, error) {
 
 // Change switches the repository to the requested branch, creating it from the remote if needed.
 func (service *Service) Change(executionContext context.Context, options Options) (Result, error) {
-	trimmedRepositoryPath := strings.TrimSpace(options.RepositoryPath)
-	if len(trimmedRepositoryPath) == 0 {
+	repositoryPath := options.RepositoryPath
+	if len(repositoryPath) == 0 {
 		return Result{}, ErrRepositoryPathRequired
 	}
 
@@ -134,7 +134,7 @@ func (service *Service) Change(executionContext context.Context, options Options
 
 	environment := map[string]string{gitTerminalPromptEnvironmentNameConstant: gitTerminalPromptEnvironmentDisableValue}
 
-	remoteEnumeration, remoteLookupErr := service.enumerateRemotes(executionContext, trimmedRepositoryPath, selectedRemoteName, environment)
+	remoteEnumeration, remoteLookupErr := service.enumerateRemotes(executionContext, repositoryPath, selectedRemoteName, environment)
 	if remoteLookupErr != nil {
 		return Result{}, fmt.Errorf(gitFetchFailureTemplateConstant, fmt.Errorf(gitRemoteListFailureTemplateConstant, remoteLookupErr))
 	}
@@ -161,7 +161,7 @@ func (service *Service) Change(executionContext context.Context, options Options
 			warnings = append(warnings, fallbackMessage)
 			service.logger.Warn(
 				fetchFallbackLogMessageConstant,
-				zap.String(logFieldRepositoryPathConstant, trimmedRepositoryPath),
+				zap.String(logFieldRepositoryPathConstant, repositoryPath),
 				zap.String(logFieldRemoteNameConstant, inputRemoteName),
 			)
 		} else {
@@ -172,7 +172,7 @@ func (service *Service) Change(executionContext context.Context, options Options
 			warnings = append(warnings, skipMessage)
 			service.logger.Warn(
 				missingConfiguredRemoteLogMessageConstant,
-				zap.String(logFieldRepositoryPathConstant, trimmedRepositoryPath),
+				zap.String(logFieldRepositoryPathConstant, repositoryPath),
 				zap.String(logFieldRemoteNameConstant, inputRemoteName),
 			)
 		}
@@ -188,19 +188,19 @@ func (service *Service) Change(executionContext context.Context, options Options
 
 		if _, err := service.executor.ExecuteGit(executionContext, execshell.CommandDetails{
 			Arguments:            fetchArguments,
-			WorkingDirectory:     trimmedRepositoryPath,
+			WorkingDirectory:     repositoryPath,
 			EnvironmentVariables: environment,
 		}); err != nil {
 			summary := summarizeCommandError(err)
 			var warningMessage string
 			if shouldReportMissingRemote(summary) {
-				warningMessage = fmt.Sprintf(missingRemoteWarningTemplateConstant, formatMissingRemoteRepositoryName(trimmedRepositoryPath))
+				warningMessage = fmt.Sprintf(missingRemoteWarningTemplateConstant, formatMissingRemoteRepositoryName(repositoryPath))
 			} else {
 				warningMessage = fmt.Sprintf(fetchWarningTemplateConstant, inputRemoteName, summary)
 			}
 			service.logger.Warn(
 				fetchWarningLogMessageConstant,
-				zap.String(logFieldRepositoryPathConstant, trimmedRepositoryPath),
+				zap.String(logFieldRepositoryPathConstant, repositoryPath),
 				zap.String(logFieldRemoteNameConstant, inputRemoteName),
 				zap.Error(err),
 			)
@@ -211,7 +211,7 @@ func (service *Service) Change(executionContext context.Context, options Options
 
 	branchCreated := false
 	useRemoteTracking := false
-	switchResultErr := service.trySwitch(executionContext, trimmedRepositoryPath, trimmedBranchName, environment)
+	switchResultErr := service.trySwitch(executionContext, repositoryPath, trimmedBranchName, environment)
 	branchMissing := isBranchMissingError(switchResultErr)
 	switchSummary := summarizeCommandError(switchResultErr)
 
@@ -220,7 +220,7 @@ func (service *Service) Change(executionContext context.Context, options Options
 			return Result{}, fmt.Errorf(gitSwitchFailureTemplateConstant, trimmedBranchName, switchSummary, switchResultErr)
 		}
 		if shouldTrackRemote {
-			remoteExists, remoteCheckErr := service.remoteBranchExists(executionContext, trimmedRepositoryPath, selectedRemoteName, trimmedBranchName, environment)
+			remoteExists, remoteCheckErr := service.remoteBranchExists(executionContext, repositoryPath, selectedRemoteName, trimmedBranchName, environment)
 			if remoteCheckErr != nil {
 				return Result{}, fmt.Errorf("failed to verify remote branch %q: %w", trimmedBranchName, remoteCheckErr)
 			}
@@ -234,7 +234,7 @@ func (service *Service) Change(executionContext context.Context, options Options
 		}
 		if _, err := service.executor.ExecuteGit(executionContext, execshell.CommandDetails{
 			Arguments:            switchArguments,
-			WorkingDirectory:     trimmedRepositoryPath,
+			WorkingDirectory:     repositoryPath,
 			EnvironmentVariables: environment,
 		}); err != nil {
 			createSummary := summarizeCommandError(err)
@@ -252,13 +252,13 @@ func (service *Service) Change(executionContext context.Context, options Options
 	if shouldPull {
 		if _, err := service.executor.ExecuteGit(executionContext, execshell.CommandDetails{
 			Arguments:            selectedPullMode.arguments(),
-			WorkingDirectory:     trimmedRepositoryPath,
+			WorkingDirectory:     repositoryPath,
 			EnvironmentVariables: environment,
 		}); err != nil {
 			warningMessage := fmt.Sprintf(pullWarningTemplateConstant, summarizeCommandError(err))
 			service.logger.Warn(
 				pullWarningLogMessageConstant,
-				zap.String(logFieldRepositoryPathConstant, trimmedRepositoryPath),
+				zap.String(logFieldRepositoryPathConstant, repositoryPath),
 				zap.Error(err),
 			)
 			warnings = append(warnings, warningMessage)
@@ -271,7 +271,7 @@ func (service *Service) Change(executionContext context.Context, options Options
 	}
 
 	return Result{
-		RepositoryPath:     trimmedRepositoryPath,
+		RepositoryPath:     repositoryPath,
 		BranchName:         trimmedBranchName,
 		BranchCreated:      branchCreated,
 		Warnings:           warnings,
@@ -435,7 +435,7 @@ func shouldReportMissingRemote(summary string) bool {
 }
 
 func formatMissingRemoteRepositoryName(repositoryPath string) string {
-	base := strings.TrimSpace(filepath.Base(repositoryPath))
+	base := filepath.Base(repositoryPath)
 	if base == "" || base == "." || base == string(filepath.Separator) {
 		return "this repository"
 	}

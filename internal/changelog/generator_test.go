@@ -33,8 +33,9 @@ func TestBuildRequestUsesLatestTagBaseline(t *testing.T) {
 	client := &stubChatClient{}
 	generator := Generator{GitExecutor: executor, Client: client}
 
+	const repositoryPath = "/tmp/repo "
 	request, err := generator.BuildRequest(context.Background(), Options{
-		RepositoryPath: "/tmp/repo",
+		RepositoryPath: repositoryPath,
 		Version:        "v0.3.0",
 		ReleaseDate:    "2025-10-08",
 	})
@@ -61,6 +62,7 @@ func TestBuildRequestUsesLatestTagBaseline(t *testing.T) {
 		{"diff", "--unified=3", "v0.2.0..HEAD"},
 	}
 	require.Equal(t, expectedCommands, executor.calls)
+	require.Equal(t, []string{repositoryPath, repositoryPath, repositoryPath, repositoryPath}, executor.workingDirectories)
 }
 
 func TestBuildRequestSinceDateBaseline(t *testing.T) {
@@ -294,13 +296,15 @@ type stubResponse struct {
 }
 
 type stubGitExecutor struct {
-	responses map[string]stubResponse
-	calls     [][]string
+	responses          map[string]stubResponse
+	calls              [][]string
+	workingDirectories []string
 }
 
 func (executor *stubGitExecutor) ExecuteGit(ctx context.Context, details execshell.CommandDetails) (execshell.ExecutionResult, error) {
 	key := strings.Join(details.Arguments, " ")
 	executor.calls = append(executor.calls, details.Arguments)
+	executor.workingDirectories = append(executor.workingDirectories, details.WorkingDirectory)
 	response, ok := executor.responses[key]
 	if !ok {
 		return execshell.ExecutionResult{}, nil

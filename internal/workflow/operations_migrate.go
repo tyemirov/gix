@@ -9,12 +9,14 @@ import (
 	"github.com/tyemirov/gix/internal/gitrepo"
 	migrate "github.com/tyemirov/gix/internal/migrate"
 	"github.com/tyemirov/gix/internal/repos/identity"
+	"github.com/tyemirov/gix/internal/repos/shared"
 )
 
 const (
 	defaultMigrationRemoteNameConstant                 = "origin"
 	defaultMigrationWorkflowsDirectoryConstant         = ".github/workflows"
 	migrationSuccessMessageTemplateConstant            = "WORKFLOW-DEFAULT: %s (%s → %s) safe_to_delete=%t source_deleted=%t\n"
+	migrationDeletionMessageTemplateConstant           = "WORKFLOW-DEFAULT-DELETION: %s remote_source_deleted=%t local_source_deleted=%t\n"
 	migrationIdentifierMissingMessageConstant          = "repository identifier unavailable for default-branch target"
 	migrationExecutionErrorTemplateConstant            = "default branch update failed: %w"
 	migrationRefreshErrorTemplateConstant              = "failed to refresh repository after default branch update: %w"
@@ -58,9 +60,13 @@ func (operation *BranchMigrationOperation) Execute(executionContext context.Cont
 		return errors.New(migrationDependenciesMissingMessageConstant)
 	}
 
+	migrationManager, ok := environment.RepositoryManager.(migrate.RepositoryManager)
+	if !ok {
+		return errors.New("default migration requires branch checkout and creation capabilities")
+	}
 	serviceDependencies := migrate.ServiceDependencies{
 		Logger:            environment.Logger,
-		RepositoryManager: environment.RepositoryManager,
+		RepositoryManager: migrationManager,
 		GitHubClient:      environment.GitHubClient,
 		GitExecutor:       environment.GitExecutor,
 	}
@@ -91,7 +97,7 @@ func (operation *BranchMigrationOperation) Execute(executionContext context.Cont
 			continue
 		}
 
-		repositoryPath := strings.TrimSpace(repositoryState.Path)
+		repositoryPath := repositoryState.Path
 		if len(repositoryPath) == 0 {
 			continue
 		}
@@ -203,6 +209,7 @@ func (operation *BranchMigrationOperation) Execute(executionContext context.Cont
 
 		if environment.Output != nil {
 			fmt.Fprintf(environment.Output, migrationSuccessMessageTemplateConstant, repositoryState.Path, sourceBranchValue, targetBranchValue, result.SafetyStatus.SafeToDelete, result.SourceBranchDeleted)
+			fmt.Fprintf(environment.Output, migrationDeletionMessageTemplateConstant, repositoryState.Path, result.RemoteSourceBranchDeleted, result.LocalSourceBranchDeleted)
 			for _, warning := range result.Warnings {
 				fmt.Fprintln(environment.Output, warning)
 			}
@@ -218,7 +225,7 @@ func (operation *BranchMigrationOperation) Execute(executionContext context.Cont
 	return nil
 }
 
-func resolveLocalDefaultBranch(executionContext context.Context, manager *gitrepo.RepositoryManager, repositoryState *RepositoryState) (string, error) {
+func resolveLocalDefaultBranch(executionContext context.Context, manager shared.GitRepositoryManager, repositoryState *RepositoryState) (string, error) {
 	if manager == nil {
 		return "", errors.New(migrationDependenciesMissingMessageConstant)
 	}
@@ -228,7 +235,7 @@ func resolveLocalDefaultBranch(executionContext context.Context, manager *gitrep
 	if value := strings.TrimSpace(repositoryState.Inspection.LocalBranch); len(value) > 0 {
 		return value, nil
 	}
-	if len(strings.TrimSpace(repositoryState.Path)) == 0 {
+	if len(repositoryState.Path) == 0 {
 		return "", nil
 	}
 	branchName, branchError := manager.GetCurrentBranch(executionContext, repositoryState.Path)

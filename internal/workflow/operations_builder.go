@@ -98,7 +98,7 @@ func validateBranchCaptureBindings(nodes []*OperationNode) error {
 		definitions := taskOperation.Definitions()
 		for _, task := range definitions {
 			for _, action := range task.Actions {
-				if !strings.EqualFold(strings.TrimSpace(action.Type), "branch.sync") {
+				if !strings.EqualFold(strings.TrimSpace(action.Type), "branch.switch") {
 					continue
 				}
 
@@ -109,7 +109,7 @@ func validateBranchCaptureBindings(nodes []*OperationNode) error {
 				if captureSpec != nil {
 					name := string(captureSpec.Name)
 					if existingKind, exists := captured[name]; exists && existingKind != captureSpec.Kind {
-						return fmt.Errorf("branch.sync capture %q declared with multiple kinds", name)
+						return fmt.Errorf("branch.switch capture %q declared with multiple kinds", name)
 					}
 					captured[name] = captureSpec.Kind
 				}
@@ -122,10 +122,10 @@ func validateBranchCaptureBindings(nodes []*OperationNode) error {
 					name := string(restoreSpec.Name)
 					kind, exists := captured[name]
 					if !exists {
-						return fmt.Errorf("branch.sync restore references unknown capture %q", name)
+						return fmt.Errorf("branch.switch restore references unknown capture %q", name)
 					}
 					if restoreSpec.KindExplicit && restoreSpec.Kind != kind {
-						return fmt.Errorf("branch.sync restore %q expects %s but capture is %s", name, restoreSpec.Kind, kind)
+						return fmt.Errorf("branch.switch restore %q expects %s but capture is %s", name, restoreSpec.Kind, kind)
 					}
 				}
 			}
@@ -136,6 +136,9 @@ func validateBranchCaptureBindings(nodes []*OperationNode) error {
 }
 
 func buildOperationFromStep(step StepConfiguration) (Operation, error) {
+	if err := validateWorkflowSafeguards(step.Options); err != nil {
+		return nil, err
+	}
 	commandKey := CommandPathKey(step.Command)
 	if len(commandKey) == 0 {
 		return nil, errors.New(configurationCommandMissingMessageConstant)
@@ -144,17 +147,17 @@ func buildOperationFromStep(step StepConfiguration) (Operation, error) {
 	normalizedOptions := step.Options
 
 	switch commandKey {
-	case commandRemoteConvertProtocolKey, legacyCommandRepoRemoteConvertProtocolKey:
+	case commandRemoteConvertProtocolKey:
 		return buildProtocolConversionOperation(normalizedOptions)
-	case commandRemoteCanonicalKey, legacyCommandRepoRemoteCanonicalKey:
+	case commandRemoteCanonicalKey:
 		return buildCanonicalRemoteOperation(normalizedOptions)
-	case commandFolderRenameKey, legacyCommandRepoFolderRenameKey:
+	case commandFolderRenameKey:
 		return buildRenameOperation(normalizedOptions)
-	case commandDefaultKey, legacyCommandBranchDefaultHyphenKey, legacyCommandBranchDefaultKey:
+	case commandDefaultKey:
 		return buildBranchMigrationOperation(normalizedOptions)
 	case commandAuditReportKey:
 		return buildAuditReportOperation(normalizedOptions)
-	case commandTasksApplyKey, legacyCommandRepoTasksApplyKey:
+	case commandTasksApplyKey:
 		return buildTaskOperation(normalizedOptions)
 	case commandRunKey:
 		return buildCommandRunOperation(normalizedOptions)

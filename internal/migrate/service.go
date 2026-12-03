@@ -11,7 +11,6 @@ import (
 	"github.com/tyemirov/gix/internal/execshell"
 	"github.com/tyemirov/gix/internal/githubauth"
 	"github.com/tyemirov/gix/internal/githubcli"
-	"github.com/tyemirov/gix/internal/gitrepo"
 	"github.com/tyemirov/gix/internal/utils"
 )
 
@@ -27,8 +26,6 @@ const (
 	gitCommitCommandNameConstant                    = "commit"
 	gitMessageFlagConstant                          = "-m"
 	gitPushCommandNameConstant                      = "push"
-	gitBranchCommandNameConstant                    = "branch"
-	gitDeleteForceFlagConstant                      = "-D"
 	gitPushDeleteFlagConstant                       = "--delete"
 	gitPushForceWithLeaseTemplateConstant           = "--force-with-lease=refs/heads/%s:%s"
 	workflowCommitMessageTemplateConstant           = "CI: switch workflow branch filters to %s"
@@ -66,10 +63,17 @@ func (inputError InvalidInputError) Error() string {
 	return fmt.Sprintf("%s: %s", inputError.FieldName, inputError.Message)
 }
 
+// RepositoryManager supplies the local branch operations used during migration.
+type RepositoryManager interface {
+	CheckCleanWorktree(context.Context, string) (bool, error)
+	CheckoutBranch(context.Context, string, string) error
+	CreateBranch(context.Context, string, string, string) error
+}
+
 // ServiceDependencies describes required collaborators for migration.
 type ServiceDependencies struct {
 	Logger            *zap.Logger
-	RepositoryManager *gitrepo.RepositoryManager
+	RepositoryManager RepositoryManager
 	GitHubClient      GitHubOperations
 	GitExecutor       CommandExecutor
 }
@@ -99,6 +103,8 @@ type MigrationResult struct {
 	PagesConfigurationUpdated bool
 	DefaultBranchUpdated      bool
 	SourceBranchDeleted       bool
+	RemoteSourceBranchDeleted bool
+	LocalSourceBranchDeleted  bool
 	RetargetedPullRequests    []int
 	ClosedPullRequests        []int
 	SafetyStatus              SafetyStatus
@@ -147,7 +153,7 @@ func (updateError DefaultBranchUpdateError) Unwrap() error {
 // Service orchestrates the branch migration workflow.
 type Service struct {
 	logger            *zap.Logger
-	repositoryManager *gitrepo.RepositoryManager
+	repositoryManager RepositoryManager
 	gitHubClient      GitHubOperations
 	gitExecutor       CommandExecutor
 	workflowRewriter  *WorkflowRewriter
@@ -319,6 +325,7 @@ func (service *Service) Execute(executionContext context.Context, options Migrat
 	}
 
 	pullRequests := []githubcli.PullRequest{}
+	pullRequestsVerified := false
 	if remoteOperationsEnabled {
 		var listError error
 		pullRequests, listError = service.gitHubClient.ListPullRequests(executionContext, options.RepositoryIdentifier, githubcli.PullRequestListOptions{
@@ -326,6 +333,7 @@ func (service *Service) Execute(executionContext context.Context, options Migrat
 			BaseBranch:  string(options.SourceBranch),
 			ResultLimit: defaultPullRequestQueryLimit,
 		})
+		pullRequestsVerified = listError == nil
 		if listError != nil {
 			service.logger.Warn(
 				"Pull request listing failed",
@@ -364,10 +372,11 @@ func (service *Service) Execute(executionContext context.Context, options Migrat
 	}
 
 	safetyStatus := service.safetyEvaluator.Evaluate(SafetyInputs{
-		OpenPullRequestCount: len(pullRequests) - len(pullRequestOutcome.closed),
-		BranchProtected:      branchProtected,
-		WorkflowMentions:     workflowOutcome.RemainingMainReferences,
-		SourceChangesMissing: deletionSafety.SourceChangesMissing,
+		OpenPullRequestCount:   len(pullRequests) - len(pullRequestOutcome.closed),
+		UnverifiedPullRequests: !pullRequestsVerified,
+		BranchProtected:        branchProtected,
+		WorkflowMentions:       workflowOutcome.RemainingMainReferences,
+		SourceChangesMissing:   deletionSafety.SourceChangesMissing,
 	})
 
 	result := MigrationResult{
@@ -388,7 +397,10 @@ func (service *Service) Execute(executionContext context.Context, options Migrat
 				zap.String(sourceBranchFieldNameConstant, string(options.SourceBranch)),
 			)
 		} else {
-			if deletionError := service.deleteSourceBranch(executionContext, options, deletionSafety.SourceCommit); deletionError != nil {
+			deletion, deletionError := service.deleteSourceBranch(executionContext, options, deletionSafety)
+			result.RemoteSourceBranchDeleted = deletion.remoteDeleted
+			result.LocalSourceBranchDeleted = deletion.localDeleted
+			if deletionError != nil {
 				service.logger.Warn(
 					"Source branch deletion failed",
 					zap.String(repositoryPathFieldNameConstant, options.RepositoryPath),
@@ -465,10 +477,16 @@ func (service *Service) pushWorkflowChanges(executionContext context.Context, op
 	return nil
 }
 
-func (service *Service) deleteSourceBranch(executionContext context.Context, options MigrationOptions, verifiedSourceCommit commitOID) error {
+type sourceBranchDeletionResult struct{ remoteDeleted, localDeleted bool }
+
+func (service *Service) deleteSourceBranch(executionContext context.Context, options MigrationOptions, verified sourceDeletionSafety) (sourceBranchDeletionResult, error) {
+	result := sourceBranchDeletionResult{}
+	if err := service.verifyLocalSourceDeletion(executionContext, options, verified.LocalSourceCommit); err != nil {
+		return result, err
+	}
 	deleteRemoteArguments := []string{
 		gitPushCommandNameConstant,
-		fmt.Sprintf(gitPushForceWithLeaseTemplateConstant, options.SourceBranch, verifiedSourceCommit),
+		fmt.Sprintf(gitPushForceWithLeaseTemplateConstant, options.SourceBranch, verified.SourceCommit),
 		options.RepositoryRemoteName,
 		gitPushDeleteFlagConstant,
 		string(options.SourceBranch),
@@ -477,17 +495,37 @@ func (service *Service) deleteSourceBranch(executionContext context.Context, opt
 		Arguments:        deleteRemoteArguments,
 		WorkingDirectory: options.RepositoryPath,
 	}); deleteRemoteError != nil {
-		return fmt.Errorf(remoteBranchDeleteErrorTemplateConstant, deleteRemoteError)
+		return result, fmt.Errorf(remoteBranchDeleteErrorTemplateConstant, deleteRemoteError)
 	}
 
-	deleteLocalArguments := []string{gitBranchCommandNameConstant, gitDeleteForceFlagConstant, string(options.SourceBranch)}
+	result.remoteDeleted = true
+	if err := service.verifyLocalSourceDeletion(executionContext, options, verified.LocalSourceCommit); err != nil {
+		return result, err
+	}
+	deleteLocalArguments := []string{"branch", "-d", "--", string(options.SourceBranch)}
 	if _, deleteLocalError := service.gitExecutor.ExecuteGit(executionContext, execshell.CommandDetails{
 		Arguments:        deleteLocalArguments,
 		WorkingDirectory: options.RepositoryPath,
 	}); deleteLocalError != nil {
-		return fmt.Errorf(localBranchDeleteErrorTemplateConstant, deleteLocalError)
+		return result, fmt.Errorf(localBranchDeleteErrorTemplateConstant, deleteLocalError)
 	}
 
+	result.localDeleted = true
+	return result, nil
+}
+
+func (service *Service) verifyLocalSourceDeletion(ctx context.Context, options MigrationOptions, expected commitOID) error {
+	result, err := service.gitExecutor.ExecuteGit(ctx, execshell.CommandDetails{Arguments: []string{"for-each-ref", "--format=%(objectname)%00%(worktreepath)", "refs/heads/" + string(options.SourceBranch)}, WorkingDirectory: options.RepositoryPath})
+	if err != nil {
+		return fmt.Errorf("inspect local source before deletion: %w", err)
+	}
+	fields := strings.SplitN(strings.TrimSuffix(result.StandardOutput, "\n"), "\x00", 2)
+	if len(fields) != 2 || fields[0] != string(expected) {
+		return errors.New("preserve changed local source branch")
+	}
+	if fields[1] != "" {
+		return errors.New("preserve checked-out local source branch")
+	}
 	return nil
 }
 

@@ -120,7 +120,7 @@ func TestHandleFileReplaceActionSafeguardSkips(t *testing.T) {
 		"find":    "token",
 		"replace": "value",
 		"safeguards": map[string]any{
-			"require_clean": true,
+			"soft_skip": map[string]any{"require_clean": true},
 		},
 	}
 
@@ -180,9 +180,12 @@ func TestCollectReplacementTargetsSupportsRecursiveGlobs(t *testing.T) {
 	require.NoError(t, os.WriteFile(nestedFile, []byte("package nested"), 0o644))
 	require.NoError(t, os.WriteFile(ignoredFile, []byte("contents"), 0o644))
 
-	targets, err := collectReplacementTargets(tempDir, []string{"**/*.go"})
+	root, err := (filesystem.OSFileSystem{}).OpenRepository(tempDir)
 	require.NoError(t, err)
-	require.Equal(t, []string{rootFile, nestedFile}, targets)
+	defer root.Close()
+	targets, err := collectRepositoryReplacementTargets(root, []string{"**/*.go"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"main.go", filepath.Join("nested", "lib.go")}, targets)
 }
 
 func TestMatchReplacementPatternHandlesDoubleStarSegments(t *testing.T) {

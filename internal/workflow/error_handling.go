@@ -44,7 +44,7 @@ func logRepositoryOperationError(environment *Environment, err error) bool {
 	details := map[string]string{
 		"operation": string(operationError.Operation()),
 	}
-	subject := strings.TrimSpace(operationError.Subject())
+	subject := operationError.Subject()
 	if len(subject) > 0 {
 		details["subject"] = subject
 	}
@@ -100,7 +100,7 @@ func formatRepositoryOperationError(environment *Environment, operationError rep
 		code = "unknown_error"
 	}
 
-	subjectPath := strings.TrimSpace(operationError.Subject())
+	subjectPath := operationError.Subject()
 	ownerRepository, repositoryPath := resolveRepositoryOwnerAndPath(environment, subjectPath)
 
 	if len(ownerRepository) == 0 {
@@ -108,7 +108,7 @@ func formatRepositoryOperationError(environment *Environment, operationError rep
 	}
 
 	if len(repositoryPath) == 0 {
-		repositoryPath = strings.TrimSpace(subjectPath)
+		repositoryPath = subjectPath
 	}
 	if len(repositoryPath) == 0 {
 		repositoryPath = unknownRepositoryPathIdentifier
@@ -143,10 +143,10 @@ func sanitizeEventDetail(raw string) string {
 
 func resolveRepositoryOwnerAndPath(environment *Environment, subject string) (string, string) {
 	if environment == nil || environment.State == nil {
-		return "", strings.TrimSpace(subject)
+		return "", subject
 	}
 
-	normalizedSubject := filepath.Clean(strings.TrimSpace(subject))
+	normalizedSubject := filepath.Clean(subject)
 	if normalizedSubject == "." {
 		normalizedSubject = ""
 	}
@@ -220,7 +220,7 @@ func selectOwnerRepository(repository *RepositoryState) string {
 		}
 	}
 
-	return strings.TrimSpace(repository.Path)
+	return repository.Path
 }
 
 func deriveOperationErrorMessage(operationError repoerrors.OperationError) string {

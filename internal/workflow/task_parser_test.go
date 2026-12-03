@@ -7,9 +7,13 @@ import (
 )
 
 func TestParseTaskFileModeReplace(t *testing.T) {
-	require.Equal(t, TaskFileModeReplace, parseTaskFileMode("replace"))
-	require.Equal(t, TaskFileModeReplace, parseTaskFileMode("  REPLACE  "))
-	require.Equal(t, TaskFileModeOverwrite, parseTaskFileMode("unknown"))
+	for _, value := range []string{"replace", "  REPLACE  "} {
+		mode, err := ParseTaskFileMode(value)
+		require.NoError(t, err)
+		require.Equal(t, TaskFileModeReplace, mode)
+	}
+	_, err := ParseTaskFileMode("unknown")
+	require.Error(t, err)
 }
 
 func TestBuildTaskFilesPreservesContentBoundary(t *testing.T) {

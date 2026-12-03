@@ -2,6 +2,7 @@ package history_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -12,6 +13,102 @@ import (
 	"github.com/tyemirov/gix/internal/repos/history"
 	"github.com/tyemirov/gix/internal/repos/shared"
 )
+
+func TestHistoryStopsAfterBoundaryFailures(t *testing.T) {
+	for _, scenario := range []struct {
+		name             string
+		arguments        []string
+		forbiddenCommand string
+	}{
+		{name: "ignore commit failed", arguments: []string{"commit", "-m", "chore: ignore purged paths"}, forbiddenCommand: "filter-repo"},
+		{name: "history inspection failed", arguments: []string{"rev-list", "--all", "--", "secrets.txt"}, forbiddenCommand: "filter-repo"},
+		{name: "remote restoration failed", arguments: []string{"remote", "add", "origin", "https://github.com/example/repo.git"}, forbiddenCommand: "push"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			executor := newScriptedGitExecutor()
+			executor.setResponse([]string{"rev-list", "--all", "--", "secrets.txt"}, execshell.ExecutionResult{StandardOutput: "abcd\n"})
+			boundaryError := errors.New(scenario.name)
+			executor.setError(scenario.arguments, func(execshell.CommandDetails) error { return boundaryError })
+			output := &strings.Builder{}
+			service := history.NewExecutor(history.Dependencies{GitExecutor: executor, RepositoryManager: stubRepositoryManager{remoteURL: "https://github.com/example/repo.git"}, FileSystem: filesystem.OSFileSystem{}, Output: output})
+			path, err := shared.NewRepositoryPath(t.TempDir())
+			require.NoError(t, err)
+			remote, err := shared.NewRemoteName("origin")
+			require.NoError(t, err)
+			err = service.Execute(context.Background(), buildHistoryOptions(t, path, []string{"secrets.txt"}, &remote, true, true, false))
+			require.ErrorIs(t, err, boundaryError)
+			for _, command := range executor.commands {
+				require.NotEqual(t, scenario.forbiddenCommand, command.Arguments[0])
+			}
+			require.NotContains(t, output.String(), "HISTORY-PURGE:")
+		})
+	}
+}
+
+func TestHistoryRejectsUnverifiedPublicationDestinationsBeforeMutation(t *testing.T) {
+	for _, scenario := range []struct {
+		name        string
+		fetch, push string
+	}{
+		{name: "distinct push repository", fetch: "https://github.com/example/repo.git\n", push: "https://github.com/other/repo.git\n"},
+		{name: "multiple push URLs", fetch: "https://github.com/example/repo.git\n", push: "https://github.com/example/repo.git\nhttps://github.com/other/repo.git\n"},
+		{name: "multiple fetch URLs", fetch: "https://github.com/example/repo.git\nhttps://github.com/other/repo.git\n", push: "https://github.com/example/repo.git\n"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			executor := newScriptedGitExecutor()
+			executor.setResponse([]string{"remote", "get-url", "--all", "origin"}, execshell.ExecutionResult{StandardOutput: scenario.fetch})
+			executor.setResponse([]string{"remote", "get-url", "--push", "--all", "origin"}, execshell.ExecutionResult{StandardOutput: scenario.push})
+			service := history.NewExecutor(history.Dependencies{GitExecutor: executor, RepositoryManager: stubRepositoryManager{remoteURL: "https://github.com/example/repo.git"}, FileSystem: filesystem.OSFileSystem{}})
+			path, err := shared.NewRepositoryPath(t.TempDir())
+			require.NoError(t, err)
+			remote, err := shared.NewRemoteName("origin")
+			require.NoError(t, err)
+			err = service.Execute(context.Background(), buildHistoryOptions(t, path, []string{"secrets.txt"}, &remote, true, true, false))
+			require.Error(t, err)
+			for _, command := range executor.commands {
+				require.NotContains(t, []string{"fetch", "add", "commit", "filter-repo", "push"}, command.Arguments[0])
+			}
+		})
+	}
+}
+
+func TestHistoryReportsPublishedBranchesWhenTagPublicationFails(t *testing.T) {
+	executor := newScriptedGitExecutor()
+	executor.setResponse([]string{"rev-list", "--all", "--", "secrets.txt"}, execshell.ExecutionResult{StandardOutput: "abcd\n"})
+	publicationError := errors.New("tag publication rejected")
+	executor.setError([]string{"push", "--force", "--tags", "origin"}, func(execshell.CommandDetails) error { return publicationError })
+	service := history.NewExecutor(history.Dependencies{GitExecutor: executor, RepositoryManager: stubRepositoryManager{remoteURL: "https://github.com/example/repo.git"}, FileSystem: filesystem.OSFileSystem{}})
+	path, err := shared.NewRepositoryPath(t.TempDir())
+	require.NoError(t, err)
+	remote, err := shared.NewRemoteName("origin")
+	require.NoError(t, err)
+	err = service.Execute(context.Background(), buildHistoryOptions(t, path, []string{"secrets.txt"}, &remote, true, true, false))
+	require.ErrorIs(t, err, publicationError)
+	require.ErrorContains(t, err, "branches_published=true tags_published=false")
+	var partial history.PublicationError
+	require.ErrorAs(t, err, &partial)
+	require.True(t, partial.BranchesPublished)
+	require.False(t, partial.TagsPublished)
+}
+
+func TestHistoryRevalidatesRestoredEndpointsBeforePublication(t *testing.T) {
+	executor := newScriptedGitExecutor()
+	executor.setResponse([]string{"rev-list", "--all", "--", "secrets.txt"}, execshell.ExecutionResult{StandardOutput: "abcd\n"})
+	executor.setError([]string{"filter-repo", "--path", "secrets.txt", "--invert-paths", "--prune-empty", "always", "--force"}, func(execshell.CommandDetails) error {
+		executor.setResponse([]string{"remote", "get-url", "--push", "--all", "origin"}, execshell.ExecutionResult{StandardOutput: "https://github.com/changed/repository.git\n"})
+		return nil
+	})
+	service := history.NewExecutor(history.Dependencies{GitExecutor: executor, RepositoryManager: stubRepositoryManager{remoteURL: "https://github.com/example/repo.git"}, FileSystem: filesystem.OSFileSystem{}})
+	path, err := shared.NewRepositoryPath(t.TempDir())
+	require.NoError(t, err)
+	remote, err := shared.NewRemoteName("origin")
+	require.NoError(t, err)
+	err = service.Execute(context.Background(), buildHistoryOptions(t, path, []string{"secrets.txt"}, &remote, true, true, false))
+	require.ErrorContains(t, err, "distinct or changed endpoint")
+	for _, command := range executor.commands {
+		require.NotEqual(t, "push", command.Arguments[0])
+	}
+}
 
 func buildHistoryOptions(
 	t *testing.T,
@@ -37,11 +134,16 @@ type scriptedGitExecutor struct {
 	responses      map[string]execshell.ExecutionResult
 	errorFactories map[string]func(execshell.CommandDetails) error
 	commands       []execshell.CommandDetails
+	contexts       []context.Context
+	contextErrors  []error
 }
 
 func newScriptedGitExecutor() *scriptedGitExecutor {
 	return &scriptedGitExecutor{
-		responses:      map[string]execshell.ExecutionResult{},
+		responses: map[string]execshell.ExecutionResult{
+			"remote get-url --all origin":        {StandardOutput: "https://github.com/example/repo.git\n"},
+			"remote get-url --push --all origin": {StandardOutput: "https://github.com/example/repo.git\n"},
+		},
 		errorFactories: map[string]func(execshell.CommandDetails) error{},
 	}
 }
@@ -58,8 +160,10 @@ func (executor *scriptedGitExecutor) setError(arguments []string, factory func(e
 	executor.errorFactories[commandKey(arguments)] = factory
 }
 
-func (executor *scriptedGitExecutor) ExecuteGit(_ context.Context, details execshell.CommandDetails) (execshell.ExecutionResult, error) {
+func (executor *scriptedGitExecutor) ExecuteGit(ctx context.Context, details execshell.CommandDetails) (execshell.ExecutionResult, error) {
 	executor.commands = append(executor.commands, details)
+	executor.contexts = append(executor.contexts, ctx)
+	executor.contextErrors = append(executor.contextErrors, ctx.Err())
 	key := commandKey(details.Arguments)
 	if factory, exists := executor.errorFactories[key]; exists {
 		return execshell.ExecutionResult{}, factory(details)
@@ -68,6 +172,35 @@ func (executor *scriptedGitExecutor) ExecuteGit(_ context.Context, details execs
 		return result, nil
 	}
 	return execshell.ExecutionResult{}, nil
+}
+
+func TestHistoryRestoresRemoteAfterCanceledRewrite(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	executor := newScriptedGitExecutor()
+	executor.setResponse([]string{"rev-list", "--all", "--", "secrets.txt"}, execshell.ExecutionResult{StandardOutput: "abcd\n"})
+	rewriteError := errors.New("rewrite interrupted after removing remote")
+	executor.setError([]string{"filter-repo", "--path", "secrets.txt", "--invert-paths", "--prune-empty", "always", "--force"}, func(execshell.CommandDetails) error {
+		cancel()
+		return rewriteError
+	})
+	service := history.NewExecutor(history.Dependencies{GitExecutor: executor, RepositoryManager: stubRepositoryManager{remoteURL: "https://github.com/example/repo.git"}, FileSystem: filesystem.OSFileSystem{}})
+	path, err := shared.NewRepositoryPath(t.TempDir())
+	require.NoError(t, err)
+	remote, err := shared.NewRemoteName("origin")
+	require.NoError(t, err)
+	err = service.Execute(ctx, buildHistoryOptions(t, path, []string{"secrets.txt"}, &remote, true, true, false))
+	require.ErrorIs(t, err, rewriteError)
+	restored := false
+	for index, command := range executor.commands {
+		if strings.Join(command.Arguments, " ") == "remote add origin https://github.com/example/repo.git" {
+			restored = true
+			require.NoError(t, executor.contextErrors[index])
+			_, bounded := executor.contexts[index].Deadline()
+			require.True(t, bounded)
+		}
+	}
+	require.True(t, restored)
 }
 
 func (executor *scriptedGitExecutor) ExecuteGitHubCLI(context.Context, execshell.CommandDetails) (execshell.ExecutionResult, error) {
@@ -145,6 +278,8 @@ func TestExecutorRunsFilterRepoAndPush(testInstance *testing.T) {
 	executor.setResponse([]string{"for-each-ref", "--format=%(upstream:short)", "refs/heads/main"}, execshell.ExecutionResult{StandardOutput: "origin/main\n"})
 	executor.setResponse([]string{"show-ref", "--quiet", "refs/remotes/origin/main"}, execshell.ExecutionResult{})
 
+	executor.setResponse([]string{"remote", "get-url", "--all", "origin"}, execshell.ExecutionResult{StandardOutput: "git@github.com:example/repo.git\n"})
+	executor.setResponse([]string{"remote", "get-url", "--push", "--all", "origin"}, execshell.ExecutionResult{StandardOutput: "git@github.com:example/repo.git\n"})
 	repoManager := stubRepositoryManager{remoteURL: "git@github.com:example/repo.git"}
 	outputBuffer := &strings.Builder{}
 

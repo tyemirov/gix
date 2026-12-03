@@ -59,6 +59,9 @@ func (operation *gitStageOperation) ExecuteForRepository(ctx context.Context, en
 			continue
 		}
 		cleanPath := strings.TrimSpace(rendered)
+		if !filepath.IsLocal(cleanPath) {
+			return fmt.Errorf("git stage path %q must stay inside the repository", cleanPath)
+		}
 		changes = append(changes, taskFileChange{
 			relativePath: cleanPath,
 			absolutePath: filepath.Join(repository.Path, cleanPath),
@@ -193,7 +196,10 @@ func buildGitStageCommitOperation(options map[string]any) (Operation, error) {
 	if safeguardsErr != nil {
 		return nil, safeguardsErr
 	}
-	hardSafeguards, softSafeguards := splitSafeguardSets(safeguards, safeguardDefaultSoftSkip)
+	hardSafeguards, softSafeguards, safeguardParseError := splitSafeguardSets(safeguards)
+	if safeguardParseError != nil {
+		return nil, safeguardParseError
+	}
 
 	return &gitStageCommitOperation{
 		paths:           pathValues,
@@ -380,7 +386,10 @@ func buildGitPushOperation(options map[string]any) (Operation, error) {
 	if safeguardsErr != nil {
 		return nil, safeguardsErr
 	}
-	hardSafeguards, softSafeguards := splitSafeguardSets(safeguards, safeguardDefaultSoftSkip)
+	hardSafeguards, softSafeguards, safeguardParseError := splitSafeguardSets(safeguards)
+	if safeguardParseError != nil {
+		return nil, safeguardParseError
+	}
 
 	return &gitPushOperation{
 		branchTemplate: branch,
@@ -679,7 +688,10 @@ func buildPullRequestCreateOperation(options map[string]any) (Operation, error) 
 	if safeguardsErr != nil {
 		return nil, safeguardsErr
 	}
-	hardSafeguards, softSafeguards := splitSafeguardSets(safeguards, safeguardDefaultSoftSkip)
+	hardSafeguards, softSafeguards, safeguardParseError := splitSafeguardSets(safeguards)
+	if safeguardParseError != nil {
+		return nil, safeguardParseError
+	}
 
 	return &pullRequestCreateOperation{
 		branchTemplate: branch,
@@ -824,7 +836,10 @@ func buildPullRequestOpenOperation(options map[string]any) (Operation, error) {
 	if safeguardsErr != nil {
 		return nil, safeguardsErr
 	}
-	hardSafeguards, softSafeguards := splitSafeguardSets(safeguards, safeguardDefaultSoftSkip)
+	hardSafeguards, softSafeguards, safeguardParseError := splitSafeguardSets(safeguards)
+	if safeguardParseError != nil {
+		return nil, safeguardParseError
+	}
 
 	return &pullRequestOpenOperation{
 		branchTemplate: branch,
@@ -999,7 +1014,7 @@ func iterateRepositories(state *State, handler func(*RepositoryState) error) err
 		if repository == nil {
 			continue
 		}
-		pathKey := strings.TrimSpace(repository.Path)
+		pathKey := repositoryStateKey(repository)
 		if len(pathKey) > 0 {
 			if _, exists := seen[pathKey]; exists {
 				continue

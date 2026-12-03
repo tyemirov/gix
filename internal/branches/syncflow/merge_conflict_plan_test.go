@@ -21,7 +21,8 @@ func TestMergePlanPreservesExactChangesAndBranchSymmetry(t *testing.T) {
 		return text.String()
 	}
 	render := func(region mergeConflictRegion, action mergeBlockAction) mergePlanCandidate {
-		plan := buildMergeDecisionPlan(region)
+		plan, planErr := buildMergeDecisionPlan(context.Background(), region)
+		require.NoError(t, planErr)
 		var decisions []mergeBlockDecision
 		for _, block := range plan.Blocks {
 			decisions = append(decisions, mergeBlockDecision{ID: block.ID, Action: action, Reason: "Choose the indicated source."})
@@ -51,7 +52,9 @@ func TestMergeLineDiffReconstructsLargeSourceExactly(t *testing.T) {
 	lines := mergeConflictLines(base)
 	var reconstructed strings.Builder
 	cursor := 0
-	for _, edit := range mergeConflictLineEdits(lines, mergeConflictLines(variant)) {
+	edits, diffErr := mergeConflictLineEdits(context.Background(), lines, mergeConflictLines(variant))
+	require.NoError(t, diffErr)
+	for _, edit := range edits {
 		reconstructed.WriteString(strings.Join(lines[cursor:edit.Start], ""))
 		reconstructed.WriteString(edit.Replacement)
 		cursor = edit.End
@@ -61,7 +64,8 @@ func TestMergeLineDiffReconstructsLargeSourceExactly(t *testing.T) {
 }
 
 func TestMergePlanValidatesDecisionBoundary(t *testing.T) {
-	plan := buildMergeDecisionPlan(mergeConflictRegion{Base: "mode 1\nlimit 5\n", BasePresent: true, Ours: "mode 2\nlimit 5\n", Theirs: "mode 3\nlimit 7\n"})
+	plan, planErr := buildMergeDecisionPlan(context.Background(), mergeConflictRegion{Base: "mode 1\nlimit 5\n", BasePresent: true, Ours: "mode 2\nlimit 5\n", Theirs: "mode 3\nlimit 7\n"})
+	require.NoError(t, planErr)
 	require.Len(t, plan.Blocks, 1)
 	for _, response := range []string{
 		`{"status":"resolved","decisions":[]}`,
@@ -128,4 +132,20 @@ func TestMergePlanTerminatesExplicitOutcomesAndRepeatedCandidates(t *testing.T) 
 			require.Len(t, client.requests, fixture.calls)
 		})
 	}
+}
+
+func TestCanceledMergePlanningSkipsProvider(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	service := mergeConflictResolutionService{}
+	client := &strictSyncChatClient{}
+	document := mergeConflictDocument{
+		NonConflictingRegions: []string{"", ""},
+		ConflictRegions: []mergeConflictRegion{{
+			Base: "count=1\n", BasePresent: true, Ours: "count=2\n", Theirs: "count=3\n",
+		}},
+	}
+	_, err := service.resolvePlannedConflictRegion(ctx, client, mergeConflictResolutionOptions{}, mergeConflictFile{Path: "config.txt"}, document, 0, time.Second)
+	require.Zero(t, len(client.requests))
+	require.ErrorIs(t, err, context.Canceled)
 }

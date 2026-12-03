@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"fmt"
 	"io/fs"
 	"path/filepath"
 	"sort"
@@ -29,7 +30,7 @@ func (discoverer *FilesystemRepositoryDiscoverer) DiscoverRepositories(roots []s
 
 		walkError := filepath.WalkDir(normalizedRoot, func(path string, directoryEntry fs.DirEntry, walkError error) error {
 			if walkError != nil {
-				return nil
+				return walkError
 			}
 
 			if directoryEntry.Name() != gitMetadataDirectoryNameConstant {
@@ -53,7 +54,7 @@ func (discoverer *FilesystemRepositoryDiscoverer) DiscoverRepositories(roots []s
 			return nil
 		})
 		if walkError != nil {
-			return nil, walkError
+			return nil, fmt.Errorf("discover repositories under %q: %w", normalizedRoot, walkError)
 		}
 	}
 

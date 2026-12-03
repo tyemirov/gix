@@ -84,27 +84,36 @@ func (action filesApplyAction) Guards() []actionGuard {
 	return []actionGuard{newCleanWorktreeGuard()}
 }
 
-func (action filesApplyAction) Execute(ctx context.Context, execCtx *ExecutionContext) error {
+func (action filesApplyAction) Execute(ctx context.Context, execCtx *ExecutionContext) (returnedError error) {
 	if execCtx == nil || execCtx.Environment == nil || execCtx.Environment.FileSystem == nil {
 		return errors.New("filesystem not configured for file application")
 	}
+	fileSystem, err := openRepositoryFileSystem(execCtx.Environment, execCtx.Repository.Path)
+	if err != nil {
+		return err
+	}
+	defer func() { returnedError = errors.Join(returnedError, fileSystem.Close()) }()
 
 	for _, change := range action.changes {
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
 		if !change.apply {
 			continue
 		}
 		if change.mode == taskFileModeAppendIfMissing {
-			if err := applyAppendIfMissingChange(execCtx.Environment.FileSystem, change); err != nil {
+			change.absolutePath = change.relativePath
+			if err := applyAppendIfMissingChange(fileSystem, change); err != nil {
 				return err
 			}
 			execCtx.Environment.RecordMutatedFile(execCtx.Repository, change.relativePath)
 			continue
 		}
-		directory := filepath.Dir(change.absolutePath)
-		if err := execCtx.Environment.FileSystem.MkdirAll(directory, 0o755); err != nil {
+		directory := filepath.Dir(change.relativePath)
+		if err := fileSystem.MkdirAll(directory, 0o755); err != nil {
 			return err
 		}
-		if err := execCtx.Environment.FileSystem.WriteFile(change.absolutePath, change.content, change.permissions); err != nil {
+		if err := fileSystem.WriteFile(change.relativePath, change.content, change.permissions); err != nil {
 			return err
 		}
 		execCtx.Environment.RecordMutatedFile(execCtx.Repository, change.relativePath)
@@ -136,8 +145,9 @@ func (action gitStageAction) Execute(ctx context.Context, execCtx *ExecutionCont
 			continue
 		}
 		_, err := execCtx.Environment.GitExecutor.ExecuteGit(ctx, execshell.CommandDetails{
-			Arguments:        []string{"add", change.relativePath},
-			WorkingDirectory: execCtx.Repository.Path,
+			Arguments:            []string{"add", "--", change.relativePath},
+			WorkingDirectory:     execCtx.Repository.Path,
+			EnvironmentVariables: map[string]string{"GIT_LITERAL_PATHSPECS": "1"},
 		})
 		if err != nil {
 			return err
@@ -326,7 +336,13 @@ func (action customTaskAction) Execute(ctx context.Context, execCtx *ExecutionCo
 	return nil
 }
 
-func applyAppendIfMissingChange(fileSystem shared.FileSystem, change taskFileChange) error {
+type taskFileWriter interface {
+	MkdirAll(string, fs.FileMode) error
+	ReadFile(string) ([]byte, error)
+	WriteFile(string, []byte, fs.FileMode) error
+}
+
+func applyAppendIfMissingChange(fileSystem taskFileWriter, change taskFileChange) error {
 	if fileSystem == nil {
 		return errors.New("filesystem not configured for append-if-missing change")
 	}

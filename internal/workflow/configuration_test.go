@@ -161,7 +161,7 @@ func TestBuildOperations(testInstance *testing.T) {
 			configuration: workflow.Configuration{
 				Steps: []workflow.StepConfiguration{
 					{
-						Command: []string{"repo", "tasks", "apply"},
+						Command: []string{"tasks", "apply"},
 						Options: map[string]any{
 							"tasks": []any{
 								map[string]any{
@@ -243,7 +243,7 @@ func TestBuildOperationsApplyTasksValidation(testInstance *testing.T) {
 func TestBuildOperationsApplyTasksValidationLegacy(testInstance *testing.T) {
 	configuration := workflow.Configuration{
 		Steps: []workflow.StepConfiguration{
-			{Command: []string{"repo", "tasks", "apply"}},
+			{Command: []string{"tasks", "apply"}},
 		},
 	}
 
@@ -263,7 +263,7 @@ func TestBuildOperationsValidatesBranchCaptureBindings(testInstance *testing.T) 
 							"name": "restore",
 							"actions": []any{
 								map[string]any{
-									"type": "branch.sync",
+									"type": "branch.switch",
 									"options": map[string]any{
 										"restore": map[string]any{
 											"from": "missing_capture",

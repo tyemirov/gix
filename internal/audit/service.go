@@ -100,8 +100,12 @@ func (service *Service) DiscoverInspections(executionContext context.Context, ro
 	}
 
 	inspections := make([]RepositoryInspection, 0, len(candidatePaths))
+	var failures []error
 
 	for _, repositoryPath := range candidatePaths {
+		if err := executionContext.Err(); err != nil {
+			return inspections, errors.Join(append(failures, err)...)
+		}
 		if includeAll && isPathWithinRepository(repositoryPath, repositoryRootSet) {
 			continue
 		}
@@ -111,7 +115,15 @@ func (service *Service) DiscoverInspections(executionContext context.Context, ro
 
 		folderName := relativeFolderName(repositoryPath, normalizedRoots)
 
-		if !service.isGitRepository(executionContext, repositoryPath) {
+		isRepository, repositoryError := service.isGitRepository(executionContext, repositoryPath)
+		if !isRepository {
+			if _, discovered := repositoryRootSet[repositoryPath]; discovered {
+				if repositoryError == nil {
+					repositoryError = errors.New("discovered repository is unavailable")
+				}
+				failures = append(failures, InspectionError{Path: repositoryPath, Operation: "repository probe", Cause: repositoryError})
+				continue
+			}
 			if includeAll {
 				inspections = append(inspections, buildNonRepositoryInspection(repositoryPath, folderName))
 			}
@@ -120,6 +132,7 @@ func (service *Service) DiscoverInspections(executionContext context.Context, ro
 
 		inspection, inspectError := service.inspectRepository(executionContext, repositoryPath, normalizedDepth)
 		if inspectError != nil {
+			failures = append(failures, InspectionError{Path: repositoryPath, Operation: "state", Cause: inspectError})
 			continue
 		}
 
@@ -127,7 +140,7 @@ func (service *Service) DiscoverInspections(executionContext context.Context, ro
 		inspections = append(inspections, inspection)
 	}
 
-	return inspections, nil
+	return inspections, errors.Join(failures...)
 }
 
 func deduplicatePaths(paths []string) []string {
@@ -173,7 +186,7 @@ func normalizeInspectionDepth(depth InspectionDepth) InspectionDepth {
 	}
 }
 
-func (service *Service) isGitRepository(executionContext context.Context, repositoryPath string) bool {
+func (service *Service) isGitRepository(executionContext context.Context, repositoryPath string) (bool, error) {
 	commandDetails := execshell.CommandDetails{
 		Arguments:        []string{gitRevParseSubcommandConstant, gitIsInsideWorkTreeFlagConstant},
 		WorkingDirectory: repositoryPath,
@@ -181,26 +194,42 @@ func (service *Service) isGitRepository(executionContext context.Context, reposi
 
 	executionResult, executionError := service.gitExecutor.ExecuteGit(executionContext, commandDetails)
 	if executionError != nil {
-		return false
+		return false, executionError
 	}
-
-	return strings.TrimSpace(executionResult.StandardOutput) == gitTrueOutputConstant
+	return strings.TrimSpace(executionResult.StandardOutput) == gitTrueOutputConstant, nil
 }
 
 func (service *Service) inspectRepository(executionContext context.Context, repositoryPath string, inspectionDepth InspectionDepth) (RepositoryInspection, error) {
 	folderName := filepath.Base(repositoryPath)
-	worktreeStatus := service.collectWorktreeStatus(executionContext, repositoryPath)
+	worktreeStatus, statusError := service.collectWorktreeStatus(executionContext, repositoryPath)
+	if statusError != nil {
+		return RepositoryInspection{}, fmt.Errorf("read worktree status: %w", statusError)
+	}
 
 	originURL, originError := service.gitManager.GetRemoteURL(executionContext, repositoryPath, shared.OriginRemoteNameConstant)
-	if originError != nil || len(strings.TrimSpace(originURL)) == 0 {
+	if originError != nil {
+		remoteResult, remoteError := service.gitExecutor.ExecuteGit(executionContext, execshell.CommandDetails{
+			Arguments: []string{"remote"}, WorkingDirectory: repositoryPath,
+		})
+		if remoteError != nil {
+			return RepositoryInspection{}, fmt.Errorf("read origin remote: %w", errors.Join(originError, remoteError))
+		}
+		for _, remote := range strings.Fields(remoteResult.StandardOutput) {
+			if remote == shared.OriginRemoteNameConstant {
+				return RepositoryInspection{}, fmt.Errorf("read origin remote: %w", originError)
+			}
+		}
+	}
+	if len(strings.TrimSpace(originURL)) == 0 {
 		localBranch := ""
-		headTagged := false
+		headTagStatus := TernaryValueNotApplicable
 		if inspectionDepth == InspectionDepthFull {
 			branchName, localBranchError := service.gitManager.GetCurrentBranch(executionContext, repositoryPath)
-			if localBranchError == nil {
-				localBranch = sanitizeBranchName(branchName)
+			if localBranchError != nil {
+				return RepositoryInspection{}, fmt.Errorf("read current branch: %w", localBranchError)
 			}
-			headTagged = service.currentHeadTagged(executionContext, repositoryPath)
+			localBranch = sanitizeBranchName(branchName)
+			headTagStatus = service.currentHeadTagStatus(executionContext, repositoryPath)
 		}
 
 		return RepositoryInspection{
@@ -215,7 +244,7 @@ func (service *Service) inspectRepository(executionContext context.Context, repo
 			RemoteProtocol:         RemoteProtocolOther,
 			RemoteDefaultBranch:    "",
 			LocalBranch:            localBranch,
-			HeadTagged:             headTagged,
+			HeadTagStatus:          headTagStatus,
 			InSyncStatus:           TernaryValueNotApplicable,
 			OriginMatchesCanonical: TernaryValueNotApplicable,
 			IsGitRepository:        true,
@@ -229,7 +258,7 @@ func (service *Service) inspectRepository(executionContext context.Context, repo
 
 	originOwnerRepo, ownerError := canonicalizeOwnerRepo(originURL)
 	if ownerError != nil {
-		originOwnerRepo = ""
+		return RepositoryInspection{}, fmt.Errorf("parse origin remote: %w", ownerError)
 	}
 
 	remoteProtocol := detectRemoteProtocol(originURL)
@@ -238,10 +267,11 @@ func (service *Service) inspectRepository(executionContext context.Context, repo
 	remoteDefaultBranch := ""
 	if service.githubClient != nil {
 		metadata, metadataError := service.githubClient.ResolveRepoMetadata(executionContext, originOwnerRepo)
-		if metadataError == nil {
-			canonicalOwnerRepo = strings.TrimSpace(metadata.NameWithOwner)
-			remoteDefaultBranch = strings.TrimSpace(metadata.DefaultBranch)
+		if metadataError != nil {
+			return RepositoryInspection{}, fmt.Errorf("resolve repository metadata: %w", metadataError)
 		}
+		canonicalOwnerRepo = strings.TrimSpace(metadata.NameWithOwner)
+		remoteDefaultBranch = strings.TrimSpace(metadata.DefaultBranch)
 	}
 
 	if len(remoteDefaultBranch) == 0 {
@@ -249,16 +279,16 @@ func (service *Service) inspectRepository(executionContext context.Context, repo
 	}
 
 	localBranch := ""
-	headTagged := false
+	headTagStatus := TernaryValueNotApplicable
 	inSyncStatus := TernaryValueNotApplicable
 	if inspectionDepth == InspectionDepthFull {
 		branchName, localBranchError := service.gitManager.GetCurrentBranch(executionContext, repositoryPath)
-		if localBranchError == nil {
-			sanitizedBranch := sanitizeBranchName(branchName)
-			localBranch = sanitizedBranch
-			inSyncStatus = service.computeInSync(executionContext, repositoryPath, remoteDefaultBranch, sanitizedBranch, remoteProtocol)
+		if localBranchError != nil {
+			return RepositoryInspection{}, fmt.Errorf("read current branch: %w", localBranchError)
 		}
-		headTagged = service.currentHeadTagged(executionContext, repositoryPath)
+		localBranch = sanitizeBranchName(branchName)
+		inSyncStatus = service.computeInSync(executionContext, repositoryPath, remoteDefaultBranch, localBranch, remoteProtocol)
+		headTagStatus = service.currentHeadTagStatus(executionContext, repositoryPath)
 	}
 
 	finalOwnerRepo := originOwnerRepo
@@ -278,7 +308,7 @@ func (service *Service) inspectRepository(executionContext context.Context, repo
 		RemoteProtocol:         remoteProtocol,
 		RemoteDefaultBranch:    remoteDefaultBranch,
 		LocalBranch:            localBranch,
-		HeadTagged:             headTagged,
+		HeadTagStatus:          headTagStatus,
 		InSyncStatus:           inSyncStatus,
 		OriginMatchesCanonical: matchesCanonical(originOwnerRepo, canonicalOwnerRepo),
 		IsGitRepository:        true,
@@ -297,7 +327,8 @@ func matchesCanonical(origin string, canonical string) TernaryValue {
 	return TernaryValueNo
 }
 
-func inspectionReportRow(inspection RepositoryInspection) AuditReportRow {
+// ReportRow projects one inspection into the shared report representation.
+func ReportRow(inspection RepositoryInspection) AuditReportRow {
 	finalRepo := inspection.CanonicalOwnerRepo
 	if len(strings.TrimSpace(finalRepo)) == 0 {
 		finalRepo = inspection.OriginOwnerRepo
@@ -452,6 +483,7 @@ func buildNonRepositoryInspection(path string, folderName string) RepositoryInsp
 		OriginRemoteStatus:     OriginRemoteStatusNotApplicable,
 		RemoteDefaultBranch:    placeholder,
 		LocalBranch:            placeholder,
+		HeadTagStatus:          TernaryValueNotApplicable,
 		InSyncStatus:           TernaryValueNotApplicable,
 		RemoteProtocol:         RemoteProtocolOther,
 		OriginMatchesCanonical: TernaryValueNotApplicable,
@@ -488,23 +520,10 @@ func (service *Service) resolveDefaultBranchFromGit(executionContext context.Con
 		}
 	}
 
-	localHeadReference := execshell.CommandDetails{
-		Arguments:        localHeadSymbolicRefArguments(),
-		WorkingDirectory: repositoryPath,
-	}
-
-	if executionResult, executionError := service.gitExecutor.ExecuteGit(executionContext, localHeadReference); executionError == nil {
-		localReference := strings.TrimSpace(executionResult.StandardOutput)
-		localReference = strings.TrimPrefix(localReference, refsHeadsPrefixConstant)
-		if len(localReference) > 0 {
-			return localReference
-		}
-	}
-
 	return ""
 }
 
-func (service *Service) currentHeadTagged(executionContext context.Context, repositoryPath string) bool {
+func (service *Service) currentHeadTagStatus(executionContext context.Context, repositoryPath string) TernaryValue {
 	tagDetails := execshell.CommandDetails{
 		Arguments:        []string{gitTagSubcommandConstant, gitPointsAtFlagConstant, gitHeadReferenceConstant},
 		WorkingDirectory: repositoryPath,
@@ -512,9 +531,12 @@ func (service *Service) currentHeadTagged(executionContext context.Context, repo
 
 	executionResult, executionError := service.gitExecutor.ExecuteGit(executionContext, tagDetails)
 	if executionError != nil {
-		return false
+		return TernaryValueNotApplicable
 	}
-	return strings.TrimSpace(executionResult.StandardOutput) != ""
+	if strings.TrimSpace(executionResult.StandardOutput) != "" {
+		return TernaryValueYes
+	}
+	return TernaryValueNo
 }
 
 func (service *Service) computeInSync(executionContext context.Context, repositoryPath string, remoteDefaultBranch string, localBranch string, protocol RemoteProtocolType) TernaryValue {
@@ -554,21 +576,19 @@ func (service *Service) computeInSync(executionContext context.Context, reposito
 	return TernaryValueNo
 }
 
-func (service *Service) collectWorktreeStatus(executionContext context.Context, repositoryPath string) []string {
+func (service *Service) collectWorktreeStatus(executionContext context.Context, repositoryPath string) ([]string, error) {
 	if service.gitManager == nil {
-		return nil
+		return nil, errors.New("repository manager is unavailable")
 	}
-
 	statusEntries, statusError := service.gitManager.WorktreeStatus(executionContext, repositoryPath)
-	if statusError != nil || len(statusEntries) == 0 {
-		return nil
+	if statusError != nil {
+		return nil, statusError
 	}
-
 	copied := make([]string, len(statusEntries))
 	for entryIndex := range statusEntries {
 		copied[entryIndex] = worktree.FormatStatusEntry(statusEntries[entryIndex])
 	}
-	return copied
+	return copied, nil
 }
 
 func (service *Service) resolveUpstreamReference(executionContext context.Context, repositoryPath string) string {

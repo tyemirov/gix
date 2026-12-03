@@ -1,6 +1,9 @@
 package syncflow
 
-import "strings"
+import (
+	"context"
+	"strings"
+)
 
 const mergeConflictLineDiffMatrixMaximumCells = 4_000_000
 
@@ -10,22 +13,30 @@ type mergeConflictLineEdit struct {
 }
 type mergeConflictLineMatch struct{ BaseIndex, VariantIndex int }
 
-func mergeConflictLineEdits(baseLines []string, variantLines []string) []mergeConflictLineEdit {
-	rowCount := len(baseLines) + 1
-	columnCount := len(variantLines) + 1
-	if !mergeConflictLineEditsRequireLinearMemory(baseLines, variantLines) {
-		return mergeConflictMatrixLineEdits(baseLines, variantLines, rowCount*columnCount, columnCount)
+func mergeConflictLineEdits(ctx context.Context, baseLines []string, variantLines []string) ([]mergeConflictLineEdit, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return mergeConflictLinearLineEdits(baseLines, variantLines)
+	rows, columns := len(baseLines)+1, len(variantLines)+1
+	var edits []mergeConflictLineEdit
+	if mergeConflictLineEditsRequireLinearMemory(baseLines, variantLines) {
+		edits = mergeConflictLinearLineEdits(ctx, baseLines, variantLines)
+	} else {
+		edits = mergeConflictMatrixLineEdits(ctx, baseLines, variantLines, rows*columns, columns)
+	}
+	return edits, ctx.Err()
 }
 
 func mergeConflictLineEditsRequireLinearMemory(baseLines []string, variantLines []string) bool {
 	return len(baseLines)+1 > mergeConflictLineDiffMatrixMaximumCells/(len(variantLines)+1)
 }
 
-func mergeConflictMatrixLineEdits(baseLines []string, variantLines []string, cellCount int, columnCount int) []mergeConflictLineEdit {
+func mergeConflictMatrixLineEdits(ctx context.Context, baseLines []string, variantLines []string, cellCount int, columnCount int) []mergeConflictLineEdit {
 	longestSubsequences := make([]int, cellCount)
 	for baseIndex := len(baseLines) - 1; baseIndex >= 0; baseIndex-- {
+		if ctx.Err() != nil {
+			return nil
+		}
 		for variantIndex := len(variantLines) - 1; variantIndex >= 0; variantIndex-- {
 			cellIndex := baseIndex*columnCount + variantIndex
 			if baseLines[baseIndex] == variantLines[variantIndex] {
@@ -68,7 +79,7 @@ func mergeConflictMatrixLineEdits(baseLines []string, variantLines []string, cel
 	return edits
 }
 
-func mergeConflictLinearLineEdits(baseLines []string, variantLines []string) []mergeConflictLineEdit {
+func mergeConflictLinearLineEdits(ctx context.Context, baseLines []string, variantLines []string) []mergeConflictLineEdit {
 	commonPrefixLength := 0
 	for commonPrefixLength < len(baseLines) &&
 		commonPrefixLength < len(variantLines) &&
@@ -92,6 +103,7 @@ func mergeConflictLinearLineEdits(baseLines []string, variantLines []string) []m
 	baseMiddleEnd := len(baseLines) - commonSuffixLength
 	variantMiddleEnd := len(variantLines) - commonSuffixLength
 	matches := mergeConflictLineMatches(
+		ctx,
 		baseLines[commonPrefixLength:baseMiddleEnd],
 		variantLines[commonPrefixLength:variantMiddleEnd],
 		commonPrefixLength,
@@ -109,8 +121,8 @@ func mergeConflictLinearLineEdits(baseLines []string, variantLines []string) []m
 	return edits
 }
 
-func mergeConflictLineMatches(baseLines []string, variantLines []string, baseOffset int, variantOffset int) []mergeConflictLineMatch {
-	if len(baseLines) == 0 || len(variantLines) == 0 {
+func mergeConflictLineMatches(ctx context.Context, baseLines []string, variantLines []string, baseOffset int, variantOffset int) []mergeConflictLineMatch {
+	if len(baseLines) == 0 || len(variantLines) == 0 || ctx.Err() != nil {
 		return nil
 	}
 	if len(baseLines) == 1 {
@@ -132,8 +144,14 @@ func mergeConflictLineMatches(baseLines []string, variantLines []string, baseOff
 
 	baseMiddle := len(baseLines) / 2
 	variantMiddle := func() int {
-		prefixLengths := mergeConflictLinePrefixLCSLengths(baseLines[:baseMiddle], variantLines)
-		suffixLengths := mergeConflictLineSuffixLCSLengths(baseLines[baseMiddle:], variantLines)
+		prefixLengths := mergeConflictLinePrefixLCSLengths(ctx, baseLines[:baseMiddle], variantLines)
+		if ctx.Err() != nil {
+			return 0
+		}
+		suffixLengths := mergeConflictLineSuffixLCSLengths(ctx, baseLines[baseMiddle:], variantLines)
+		if ctx.Err() != nil {
+			return 0
+		}
 		selectedMiddle := 0
 		longestLength := -1
 		for variantIndex := 0; variantIndex <= len(variantLines); variantIndex++ {
@@ -146,14 +164,20 @@ func mergeConflictLineMatches(baseLines []string, variantLines []string, baseOff
 		return selectedMiddle
 	}()
 
-	leftMatches := mergeConflictLineMatches(baseLines[:baseMiddle], variantLines[:variantMiddle], baseOffset, variantOffset)
-	rightMatches := mergeConflictLineMatches(baseLines[baseMiddle:], variantLines[variantMiddle:], baseOffset+baseMiddle, variantOffset+variantMiddle)
+	if ctx.Err() != nil {
+		return nil
+	}
+	leftMatches := mergeConflictLineMatches(ctx, baseLines[:baseMiddle], variantLines[:variantMiddle], baseOffset, variantOffset)
+	rightMatches := mergeConflictLineMatches(ctx, baseLines[baseMiddle:], variantLines[variantMiddle:], baseOffset+baseMiddle, variantOffset+variantMiddle)
 	return append(leftMatches, rightMatches...)
 }
 
-func mergeConflictLinePrefixLCSLengths(baseLines []string, variantLines []string) []int {
+func mergeConflictLinePrefixLCSLengths(ctx context.Context, baseLines []string, variantLines []string) []int {
 	lengths := make([]int, len(variantLines)+1)
 	for _, baseLine := range baseLines {
+		if ctx.Err() != nil {
+			return nil
+		}
 		previousDiagonal := 0
 		for variantIndex, variantLine := range variantLines {
 			previousLength := lengths[variantIndex+1]
@@ -168,9 +192,12 @@ func mergeConflictLinePrefixLCSLengths(baseLines []string, variantLines []string
 	return lengths
 }
 
-func mergeConflictLineSuffixLCSLengths(baseLines []string, variantLines []string) []int {
+func mergeConflictLineSuffixLCSLengths(ctx context.Context, baseLines []string, variantLines []string) []int {
 	lengths := make([]int, len(variantLines)+1)
 	for baseIndex := len(baseLines) - 1; baseIndex >= 0; baseIndex-- {
+		if ctx.Err() != nil {
+			return nil
+		}
 		previousDiagonal := 0
 		for variantIndex := len(variantLines) - 1; variantIndex >= 0; variantIndex-- {
 			previousLength := lengths[variantIndex]

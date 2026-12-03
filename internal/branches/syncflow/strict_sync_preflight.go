@@ -26,7 +26,7 @@ const (
 	gitEndOfOptionsFlagConstant             = "--end-of-options"
 	gitCommitPeelSuffixConstant             = "^{commit}"
 	gitDirectoryFileNameConstant            = ".git"
-	gitDirectoryFilePrefixConstant          = "gitdir:"
+	gitDirectoryFilePrefixConstant          = "gitdir: "
 	strictSyncOperationInProgressTemplate   = "strict sync cannot run while an operator-owned Git %s is in progress at %q; %s, then retry"
 	strictSyncOperationInspectionFailure    = "inspect operator-owned Git state before strict sync at %q: %w"
 	strictSyncOperationPathMissingTemplate  = "git returned an empty %s path"
@@ -234,7 +234,7 @@ func resolveStrictSyncCommonDirectory(ctx context.Context, executor shared.GitEx
 	if commonDirectoryErr != nil {
 		return "", commonDirectoryErr
 	}
-	commonDirectory := strings.TrimSpace(result.StandardOutput)
+	commonDirectory := strings.TrimSuffix(result.StandardOutput, "\n")
 	if commonDirectory == "" {
 		return "", fmt.Errorf(strictSyncOperationPathMissingTemplate, gitCommonDirectoryFlagConstant)
 	}
@@ -250,11 +250,11 @@ func readStrictSyncGitDirectoryTarget(worktreePath string) (string, error) {
 	if readErr != nil {
 		return "", readErr
 	}
-	record := strings.TrimSpace(string(contents))
-	if !strings.HasPrefix(record, gitDirectoryFilePrefixConstant) || strings.Contains(record, "\n") {
+	record := strings.TrimSuffix(string(contents), "\n")
+	if !strings.HasPrefix(record, gitDirectoryFilePrefixConstant) || strings.ContainsRune(record, '\x00') {
 		return "", fmt.Errorf(strictSyncWorktreeLinkMissingTemplate, gitDirectoryFile)
 	}
-	target := strings.TrimSpace(strings.TrimPrefix(record, gitDirectoryFilePrefixConstant))
+	target := strings.TrimPrefix(record, gitDirectoryFilePrefixConstant)
 	if target == "" {
 		return "", fmt.Errorf(strictSyncWorktreeLinkMissingTemplate, gitDirectoryFile)
 	}
@@ -343,7 +343,7 @@ func resolveStrictSyncAdministrativePath(ctx context.Context, executor shared.Gi
 	if pathErr != nil {
 		return "", pathErr
 	}
-	resolvedPath := strings.TrimSpace(pathResult.StandardOutput)
+	resolvedPath := strings.TrimSuffix(pathResult.StandardOutput, "\n")
 	if resolvedPath == "" {
 		return "", fmt.Errorf(strictSyncOperationPathMissingTemplate, administrativeName)
 	}

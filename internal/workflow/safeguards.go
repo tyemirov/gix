@@ -19,13 +19,6 @@ var (
 
 const maxStatusReasonEntries = 5
 
-type safeguardFallback int
-
-const (
-	safeguardDefaultHardStop safeguardFallback = iota
-	safeguardDefaultSoftSkip
-)
-
 // EvaluateSafeguards validates whether the current repository satisfies the provided safeguards.
 // It returns false with a human-readable reason when a safeguard fails.
 func EvaluateSafeguards(ctx context.Context, environment *Environment, repository *RepositoryState, raw map[string]any) (bool, string, error) {
@@ -35,9 +28,12 @@ func EvaluateSafeguards(ctx context.Context, environment *Environment, repositor
 	if environment == nil || repository == nil {
 		return false, "", errSafeguardEnvironment
 	}
+	if err := validateSafeguardDirectives(raw); err != nil {
+		return false, "", err
+	}
 
 	reader := newOptionReader(raw)
-	repositoryPath := strings.TrimSpace(repository.Path)
+	repositoryPath := repository.Path
 
 	requireClean, ignoredPatterns, requireCleanExists, requireCleanError := readRequireCleanDirective(raw)
 	if requireCleanError != nil {
@@ -73,10 +69,7 @@ func EvaluateSafeguards(ctx context.Context, environment *Environment, repositor
 	if requireChangesErr != nil {
 		return false, "", requireChangesErr
 	}
-	if requireChangesExists && requireChanges {
-		if environment.WorkflowChangesDetected(repository) {
-			return true, "", nil
-		}
+	if requireChangesExists && requireChanges && !environment.WorkflowChangesDetected(repository) {
 		if environment.RepositoryManager == nil {
 			return false, "", errSafeguardRepoManager
 		}
@@ -166,35 +159,120 @@ pathsCheck:
 	return true, "", nil
 }
 
-func splitSafeguardSets(raw map[string]any, fallback safeguardFallback) (map[string]any, map[string]any) {
+func splitSafeguardSets(raw map[string]any) (map[string]any, map[string]any, error) {
 	if len(raw) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-
-	normalized := make(map[string]any, len(raw))
-	for key, value := range raw {
-		normalized[strings.TrimSpace(strings.ToLower(key))] = value
-	}
-
 	var hard, soft map[string]any
+	for key, value := range raw {
+		if key != "hard_stop" && key != "soft_skip" {
+			return nil, nil, fmt.Errorf("safeguards.%s is unsupported, use hard_stop or soft_skip", key)
+		}
+		directives, ok := value.(map[string]any)
+		if !ok {
+			return nil, nil, fmt.Errorf("safeguards.%s must be a map", key)
+		}
+		if err := validateSafeguardDirectives(directives); err != nil {
+			return nil, nil, fmt.Errorf("safeguards.%s: %w", key, err)
+		}
+		if key == "hard_stop" {
+			hard = cloneSafeguardMap(directives)
+		} else {
+			soft = cloneSafeguardMap(directives)
+		}
+	}
+	return hard, soft, nil
+}
 
-	if hardValue, exists := normalized["hard_stop"]; exists {
-		hard = convertSafeguardMap(hardValue)
+func validateSafeguardDirectives(raw map[string]any) error {
+	reader := newOptionReader(raw)
+	for key := range raw {
+		switch key {
+		case "require_changes":
+			if _, _, err := reader.boolValue(key); err != nil {
+				return err
+			}
+		case "require_clean":
+			if values, ok := raw[key].(map[string]any); ok {
+				for nested := range values {
+					if nested != "enabled" && nested != "ignore_dirty_paths" {
+						return fmt.Errorf("unknown require_clean safeguard %q", nested)
+					}
+				}
+				if _, _, err := newOptionReader(values).boolValue("enabled"); err != nil {
+					return err
+				}
+				if _, _, err := newOptionReader(values).stringSlice("ignore_dirty_paths"); err != nil {
+					return err
+				}
+			} else if _, _, err := reader.boolValue(key); err != nil {
+				return err
+			}
+		case "branch", "branch_not":
+			value, _, err := reader.stringValue(key)
+			if err != nil {
+				return err
+			}
+			if value == "" {
+				return fmt.Errorf("safeguard %s cannot be empty", key)
+			}
+		case "branch_in", "paths", "file_exists", "ignore_dirty_paths":
+			values, _, err := reader.stringSlice(key)
+			if err != nil {
+				return err
+			}
+			if len(values) == 0 {
+				return fmt.Errorf("safeguard %s cannot be empty", key)
+			}
+			for _, value := range values {
+				if value == "" {
+					return fmt.Errorf("safeguard %s entries cannot be empty", key)
+				}
+				if key == "paths" || key == "file_exists" {
+					if !filepath.IsLocal(value) {
+						return fmt.Errorf("safeguard %s path %q must stay inside the repository", key, value)
+					}
+				}
+			}
+		default:
+			return fmt.Errorf("unknown safeguard %q", key)
+		}
 	}
-	if softValue, exists := normalized["soft_skip"]; exists {
-		soft = convertSafeguardMap(softValue)
-	}
+	return nil
+}
 
-	if hard != nil || soft != nil {
-		return trimEmptyMap(hard), trimEmptyMap(soft)
+func validateWorkflowSafeguards(value any) error {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, entry := range typed {
+			if key == optionTaskSafeguardsKeyConstant {
+				values, ok := entry.(map[string]any)
+				if !ok {
+					return errors.New("safeguards must be a map")
+				}
+				if _, _, err := splitSafeguardSets(values); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := validateWorkflowSafeguards(entry); err != nil {
+				return fmt.Errorf("%s: %w", key, err)
+			}
+		}
+	case []any:
+		for index, entry := range typed {
+			if err := validateWorkflowSafeguards(entry); err != nil {
+				return fmt.Errorf("entry %d: %w", index+1, err)
+			}
+		}
+	case []map[string]any:
+		for index, entry := range typed {
+			if err := validateWorkflowSafeguards(entry); err != nil {
+				return fmt.Errorf("entry %d: %w", index+1, err)
+			}
+		}
 	}
-
-	switch fallback {
-	case safeguardDefaultSoftSkip:
-		return nil, cloneSafeguardMap(raw)
-	default:
-		return cloneSafeguardMap(raw), nil
-	}
+	return nil
 }
 
 func convertSafeguardMap(value any) map[string]any {
@@ -221,13 +299,6 @@ func cloneSafeguardMap(raw map[string]any) map[string]any {
 		cloned[key] = value
 	}
 	return cloned
-}
-
-func trimEmptyMap(raw map[string]any) map[string]any {
-	if len(raw) == 0 {
-		return nil
-	}
-	return raw
 }
 
 func readRequireCleanDirective(raw map[string]any) (bool, []worktree.IgnorePattern, bool, error) {

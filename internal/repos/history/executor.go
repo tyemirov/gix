@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/tyemirov/gix/internal/execshell"
 	repoerrors "github.com/tyemirov/gix/internal/repos/errors"
@@ -48,8 +49,6 @@ const (
 	gitQuietFlag                   = "--quiet"
 	gitBranchSubcommand            = "branch"
 	gitSetUpstreamFlag             = "--set-upstream-to"
-	gitLfsSubcommand               = "lfs"
-	gitLfsPruneSubcommand          = "prune"
 	gitRevParseSubcommand          = "rev-parse"
 	gitRevParseUpstreamArg         = "--abbrev-ref"
 	gitRevParseSymbolicArg         = "--symbolic-full-name"
@@ -64,6 +63,22 @@ type Dependencies struct {
 	Output            io.Writer
 }
 
+// PublicationError records the confirmed remote updates before publication stopped.
+type PublicationError struct {
+	RemoteName        string
+	BranchesPublished bool
+	TagsPublished     bool
+	Cause             error
+}
+
+// Error describes the completed publication steps and the remaining failure.
+func (failure PublicationError) Error() string {
+	return fmt.Sprintf("history publication remote=%s branches_published=%t tags_published=%t: %v", failure.RemoteName, failure.BranchesPublished, failure.TagsPublished, failure.Cause)
+}
+
+// Unwrap exposes the failed publication boundary.
+func (failure PublicationError) Unwrap() error { return failure.Cause }
+
 // Executor orchestrates history removal using git-filter-repo.
 type Executor struct {
 	dependencies Dependencies
@@ -75,7 +90,7 @@ func NewExecutor(dependencies Dependencies) Executor {
 }
 
 // Execute rewrites repository history according to the provided options.
-func (executor Executor) Execute(ctx context.Context, options Options) error {
+func (executor Executor) Execute(ctx context.Context, options Options) (resultErr error) {
 	if executor.dependencies.GitExecutor == nil || executor.dependencies.RepositoryManager == nil || executor.dependencies.FileSystem == nil {
 		return repoerrors.Wrap(
 			repoerrors.OperationHistoryPurge,
@@ -91,7 +106,10 @@ func (executor Executor) Execute(ctx context.Context, options Options) error {
 	if options.remoteName != nil {
 		requestedRemote = options.remoteName.String()
 	}
-	remoteName, savedRemoteURL := executor.prepareRemote(ctx, repositoryPath, requestedRemote)
+	remoteName, savedRemoteURL, remoteError := executor.prepareRemote(ctx, repositoryPath, requestedRemote)
+	if remoteError != nil {
+		return repoerrors.Wrap(repoerrors.OperationHistoryPurge, repositoryPath, repoerrors.ErrHistoryRestoreFailed, remoteError)
+	}
 	joinedPaths := strings.Join(paths, ",")
 
 	if len(strings.TrimSpace(remoteName)) > 0 {
@@ -128,6 +146,17 @@ func (executor Executor) Execute(ctx context.Context, options Options) error {
 		return nil
 	}
 
+	remoteRestored := false
+	defer func() {
+		if remoteRestored {
+			return
+		}
+		cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if restoreError := executor.restoreRemote(cleanupContext, repositoryPath, remoteName, savedRemoteURL); restoreError != nil {
+			resultErr = errors.Join(resultErr, repoerrors.Wrap(repoerrors.OperationHistoryPurge, repositoryPath, repoerrors.ErrHistoryRestoreFailed, restoreError))
+		}
+	}()
 	if err := executor.runFilterRepo(ctx, repositoryPath, paths); err != nil {
 		return repoerrors.Wrap(
 			repoerrors.OperationHistoryPurge,
@@ -137,6 +166,10 @@ func (executor Executor) Execute(ctx context.Context, options Options) error {
 		)
 	}
 
+	if err := executor.restoreRemote(ctx, repositoryPath, remoteName, savedRemoteURL); err != nil {
+		return repoerrors.Wrap(repoerrors.OperationHistoryPurge, repositoryPath, repoerrors.ErrHistoryRestoreFailed, err)
+	}
+	remoteRestored = true
 	if err := executor.cleanupFilterRepo(ctx, repositoryPath); err != nil {
 		return repoerrors.Wrap(
 			repoerrors.OperationHistoryPurge,
@@ -146,10 +179,8 @@ func (executor Executor) Execute(ctx context.Context, options Options) error {
 		)
 	}
 
-	executor.restoreRemote(ctx, repositoryPath, remoteName, savedRemoteURL)
-
 	if options.push && len(strings.TrimSpace(remoteName)) > 0 {
-		if err := executor.forcePush(ctx, repositoryPath, remoteName); err != nil {
+		if err := executor.forcePush(ctx, repositoryPath, remoteName, savedRemoteURL); err != nil {
 			return repoerrors.Wrap(
 				repoerrors.OperationHistoryPurge,
 				repositoryPath,
@@ -160,7 +191,7 @@ func (executor Executor) Execute(ctx context.Context, options Options) error {
 	}
 
 	if options.restore && len(strings.TrimSpace(remoteName)) > 0 {
-		if err := executor.restoreUpstreams(ctx, repositoryPath, remoteName, options.pushMissing); err != nil {
+		if err := executor.restoreUpstreams(ctx, repositoryPath, remoteName, savedRemoteURL, options.pushMissing); err != nil {
 			return repoerrors.Wrap(
 				repoerrors.OperationHistoryPurge,
 				repositoryPath,
@@ -221,9 +252,8 @@ func (executor Executor) ensureGitIgnore(ctx context.Context, repositoryPath str
 	if _, err := executor.executeGit(ctx, repositoryPath, "add", gitIgnoreFileName); err != nil {
 		return err
 	}
-	_, _ = executor.executeGit(ctx, repositoryPath, "commit", "-m", gitCommitMessage)
-
-	return nil
+	_, commitError := executor.executeGit(ctx, repositoryPath, "commit", "-m", gitCommitMessage)
+	return commitError
 }
 
 func (executor Executor) pathsInHistory(ctx context.Context, repositoryPath string, paths []string) (bool, error) {
@@ -233,10 +263,6 @@ func (executor Executor) pathsInHistory(ctx context.Context, repositoryPath stri
 			if len(strings.TrimSpace(result.StandardOutput)) > 0 {
 				return true, nil
 			}
-			continue
-		}
-		var commandFailed execshell.CommandFailedError
-		if errors.As(err, &commandFailed) {
 			continue
 		}
 		return false, err
@@ -257,11 +283,6 @@ func (executor Executor) runFilterRepo(ctx context.Context, repositoryPath strin
 func (executor Executor) cleanupFilterRepo(ctx context.Context, repositoryPath string) error {
 	listResult, err := executor.executeGit(ctx, repositoryPath, gitForEachRefSubcommand, gitFormatFlag, "refs/filter-repo/")
 	if err != nil {
-		var commandFailed execshell.CommandFailedError
-		if errors.As(err, &commandFailed) {
-			// treat empty refs as success
-			return executor.postRewriteHousekeeping(ctx, repositoryPath)
-		}
 		return err
 	}
 	refLines := strings.Split(strings.TrimSpace(listResult.StandardOutput), "\n")
@@ -284,7 +305,6 @@ func (executor Executor) postRewriteHousekeeping(ctx context.Context, repository
 	if _, err := executor.executeGit(ctx, repositoryPath, gitGCSubcommand, gitGCPruneNowFlag, gitGCAggressiveFlag); err != nil {
 		return err
 	}
-	_, _ = executor.executeGit(ctx, repositoryPath, gitLfsSubcommand, gitLfsPruneSubcommand)
 	return nil
 }
 
@@ -293,34 +313,69 @@ func (executor Executor) fetchRemoteRefs(ctx context.Context, repositoryPath str
 	return err
 }
 
-func (executor Executor) restoreRemote(ctx context.Context, repositoryPath string, remoteName string, remoteURL string) {
-	if len(strings.TrimSpace(remoteURL)) == 0 || len(strings.TrimSpace(remoteName)) == 0 {
-		return
-	}
-
+func (executor Executor) restoreRemote(ctx context.Context, repositoryPath string, remoteName string, remoteURL string) error {
 	remoteList, err := executor.executeGit(ctx, repositoryPath, gitRemoteSubcommand)
-	if err == nil {
-		for _, existing := range strings.Split(strings.TrimSpace(remoteList.StandardOutput), "\n") {
-			if strings.TrimSpace(existing) == remoteName {
-				return
+	if err != nil {
+		return fmt.Errorf("inspect remotes after history rewrite: %w", err)
+	}
+	for _, existing := range strings.Fields(remoteList.StandardOutput) {
+		if existing == remoteName {
+			currentURL, err := executor.dependencies.RepositoryManager.GetRemoteURL(ctx, repositoryPath, remoteName)
+			if err != nil {
+				return fmt.Errorf("verify restored remote %q: %w", remoteName, err)
 			}
+			if currentURL != remoteURL {
+				return fmt.Errorf("remote %q changed during history rewrite; preserve its current configuration", remoteName)
+			}
+			return executor.verifyRemoteDestinations(ctx, repositoryPath, remoteName, remoteURL)
 		}
 	}
-
-	_, _ = executor.executeGit(ctx, repositoryPath, gitRemoteSubcommand, gitRemoteAddSubcommand, remoteName, remoteURL)
+	if _, err := executor.executeGit(ctx, repositoryPath, gitRemoteSubcommand, gitRemoteAddSubcommand, remoteName, remoteURL); err != nil {
+		return fmt.Errorf("restore remote %q after history rewrite; local rewritten commits remain available: %w", remoteName, err)
+	}
+	return executor.verifyRemoteDestinations(ctx, repositoryPath, remoteName, remoteURL)
 }
 
-func (executor Executor) forcePush(ctx context.Context, repositoryPath string, remoteName string) error {
+func (executor Executor) forcePush(ctx context.Context, repositoryPath string, remoteName string, expectedURL string) error {
+	result := PublicationError{RemoteName: remoteName}
+	if err := executor.verifyRemoteDestinations(ctx, repositoryPath, remoteName, expectedURL); err != nil {
+		result.Cause = err
+		return result
+	}
 	if _, err := executor.executeGit(ctx, repositoryPath, gitPushSubcommand, gitForceFlag, gitAllFlag, remoteName); err != nil {
-		return err
+		result.Cause = err
+		return result
+	}
+	result.BranchesPublished = true
+	if err := executor.verifyRemoteDestinations(ctx, repositoryPath, remoteName, expectedURL); err != nil {
+		result.Cause = err
+		return result
 	}
 	if _, err := executor.executeGit(ctx, repositoryPath, gitPushSubcommand, gitForceFlag, gitTagsFlag, remoteName); err != nil {
-		return err
+		result.Cause = err
+		return result
 	}
 	return nil
 }
 
-func (executor Executor) restoreUpstreams(ctx context.Context, repositoryPath string, remoteName string, pushMissing bool) error {
+func (executor Executor) verifyRemoteDestinations(ctx context.Context, repositoryPath string, remoteName string, expectedURL string) error {
+	for _, arguments := range [][]string{{"remote", "get-url", "--all", remoteName}, {"remote", "get-url", "--push", "--all", remoteName}} {
+		result, err := executor.executeGit(ctx, repositoryPath, arguments...)
+		if err != nil {
+			return fmt.Errorf("inspect history remote %q endpoints: %w", remoteName, err)
+		}
+		endpoints := strings.Split(strings.TrimSuffix(result.StandardOutput, "\n"), "\n")
+		if len(endpoints) != 1 || endpoints[0] == "" {
+			return fmt.Errorf("history remote %q requires exactly one fetch and one push endpoint", remoteName)
+		}
+		if endpoints[0] != expectedURL {
+			return fmt.Errorf("history remote %q has an unsupported distinct or changed endpoint; preserve its configuration", remoteName)
+		}
+	}
+	return nil
+}
+
+func (executor Executor) restoreUpstreams(ctx context.Context, repositoryPath string, remoteName string, expectedURL string, pushMissing bool) error {
 	if _, err := executor.executeGit(ctx, repositoryPath, gitFetchSubcommand, gitPruneFlag, remoteName); err != nil {
 		return err
 	}
@@ -336,14 +391,14 @@ func (executor Executor) restoreUpstreams(ctx context.Context, repositoryPath st
 		if len(branch) == 0 {
 			continue
 		}
-		if err := executor.attachUpstream(ctx, repositoryPath, branch, remoteName, pushMissing); err != nil {
+		if err := executor.attachUpstream(ctx, repositoryPath, branch, remoteName, expectedURL, pushMissing); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (executor Executor) attachUpstream(ctx context.Context, repositoryPath string, branch string, remoteName string, pushMissing bool) error {
+func (executor Executor) attachUpstream(ctx context.Context, repositoryPath string, branch string, remoteName string, expectedURL string, pushMissing bool) error {
 	upstreamResult, err := executor.executeGit(ctx, repositoryPath, gitForEachRefSubcommand, gitUpstreamFormatFlag, gitRefsHeadsPrefix+branch)
 	if err != nil {
 		return err
@@ -351,7 +406,11 @@ func (executor Executor) attachUpstream(ctx context.Context, repositoryPath stri
 	currentUpstream := strings.TrimSpace(upstreamResult.StandardOutput)
 	desiredUpstream := fmt.Sprintf("%s/%s", remoteName, branch)
 
-	if executor.remoteBranchExists(ctx, repositoryPath, remoteName, branch) {
+	remoteExists, remoteError := executor.remoteBranchExists(ctx, repositoryPath, remoteName, branch)
+	if remoteError != nil {
+		return remoteError
+	}
+	if remoteExists {
 		if currentUpstream == desiredUpstream {
 			return nil
 		}
@@ -362,21 +421,27 @@ func (executor Executor) attachUpstream(ctx context.Context, repositoryPath stri
 	if !pushMissing {
 		return nil
 	}
+	if err := executor.verifyRemoteDestinations(ctx, repositoryPath, remoteName, expectedURL); err != nil {
+		return err
+	}
 	_, pushErr := executor.executeGit(ctx, repositoryPath, gitPushSubcommand, "-u", remoteName, fmt.Sprintf("%s:%s", branch, branch))
 	return pushErr
 }
 
-func (executor Executor) remoteBranchExists(ctx context.Context, repositoryPath string, remoteName string, branch string) bool {
+func (executor Executor) remoteBranchExists(ctx context.Context, repositoryPath string, remoteName string, branch string) (bool, error) {
 	ref := fmt.Sprintf("%s%s/%s", gitRefsRemotesPrefix, remoteName, branch)
 	_, err := executor.executeGit(ctx, repositoryPath, gitShowRefSubcommand, gitQuietFlag, ref)
 	var commandFailed execshell.CommandFailedError
-	if errors.As(err, &commandFailed) {
-		return false
+	if errors.As(err, &commandFailed) && commandFailed.Result.ExitCode == 1 {
+		return false, nil
 	}
-	return err == nil
+	if err != nil {
+		return false, fmt.Errorf("inspect restored remote branch %q: %w", ref, err)
+	}
+	return true, nil
 }
 
-func (executor Executor) prepareRemote(ctx context.Context, repositoryPath string, requestedRemote string) (string, string) {
+func (executor Executor) prepareRemote(ctx context.Context, repositoryPath string, requestedRemote string) (string, string, error) {
 	selectedRemote := requestedRemote
 	if len(strings.TrimSpace(selectedRemote)) == 0 {
 		selectedRemote = executor.detectRemote(ctx, repositoryPath)
@@ -387,9 +452,15 @@ func (executor Executor) prepareRemote(ctx context.Context, repositoryPath strin
 
 	remoteURL, err := executor.dependencies.RepositoryManager.GetRemoteURL(ctx, repositoryPath, selectedRemote)
 	if err != nil {
-		return selectedRemote, ""
+		return "", "", fmt.Errorf("resolve history remote %q: %w", selectedRemote, err)
 	}
-	return selectedRemote, remoteURL
+	if remoteURL == "" {
+		return "", "", errors.New("history remote URL is empty")
+	}
+	if err := executor.verifyRemoteDestinations(ctx, repositoryPath, selectedRemote, remoteURL); err != nil {
+		return "", "", err
+	}
+	return selectedRemote, remoteURL, nil
 }
 
 func (executor Executor) detectRemote(ctx context.Context, repositoryPath string) string {

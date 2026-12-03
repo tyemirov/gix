@@ -86,7 +86,9 @@ func encodeTaskDefinition(task TaskDefinition) map[string]any {
 	if len(task.Steps) > 0 {
 		entry[optionTaskStepsKeyConstant] = encodeTaskSteps(task.Steps)
 	}
-	entry[optionTaskCommitMessageKeyConstant] = task.Commit.MessageTemplate
+	if task.Commit.MessageTemplate != "" {
+		entry[optionTaskCommitKeyConstant] = map[string]any{optionTaskCommitNestedMessageKeyConstant: task.Commit.MessageTemplate}
+	}
 	if task.PullRequest != nil {
 		entry[optionTaskPullRequestKeyConstant] = encodeTaskPullRequest(*task.PullRequest)
 	}
@@ -127,6 +129,11 @@ func encodeTaskFiles(files []TaskFileDefinition) []any {
 			optionTaskFileContentKeyConstant:     file.ContentTemplate,
 			optionTaskFileModeKeyConstant:        string(file.Mode),
 			optionTaskFilePermissionsKeyConstant: int(file.Permissions),
+		}
+		if file.ModeTemplate != "" {
+			entry[optionTaskFileModeKeyConstant] = file.ModeTemplate
+		} else if file.Mode == "" {
+			delete(entry, optionTaskFileModeKeyConstant)
 		}
 		if len(file.Replacements) > 0 {
 			entry[optionTaskFileReplacementsKeyConstant] = encodeTaskReplacements(file.Replacements)

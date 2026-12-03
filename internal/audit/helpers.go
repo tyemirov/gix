@@ -22,7 +22,6 @@ const (
 	gitAbbrevRefFlagConstant           = "--abbrev-ref"
 	gitSymbolicFullNameFlagConstant    = "--symbolic-full-name"
 	gitSymbolicRefSubcommandConstant   = "symbolic-ref"
-	gitShortFlagConstant               = "--short"
 	gitTagSubcommandConstant           = "tag"
 	gitPointsAtFlagConstant            = "--points-at"
 	gitHeadReferenceConstant           = "HEAD"
@@ -137,13 +136,5 @@ func remoteHeadSymbolicRefArguments() []string {
 	return []string{
 		gitSymbolicRefSubcommandConstant,
 		fmt.Sprintf("refs/remotes/%s/%s", shared.OriginRemoteNameConstant, gitHeadReferenceConstant),
-	}
-}
-
-func localHeadSymbolicRefArguments() []string {
-	return []string{
-		gitSymbolicRefSubcommandConstant,
-		gitShortFlagConstant,
-		gitHeadReferenceConstant,
 	}
 }

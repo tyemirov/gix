@@ -67,6 +67,14 @@ func (operation *TaskOperation) Execute(executionContext context.Context, enviro
 	if operation == nil || environment == nil || state == nil {
 		return nil
 	}
+	if !operation.repositoryScoped {
+		for _, repository := range state.Repositories {
+			if repository != nil {
+				return operation.ExecuteForRepository(executionContext, environment, repository)
+			}
+		}
+		return nil
+	}
 
 	seen := make(map[string]struct{}, len(state.Repositories))
 	var executionErrors []error
@@ -75,7 +83,7 @@ func (operation *TaskOperation) Execute(executionContext context.Context, enviro
 		if repository == nil {
 			continue
 		}
-		pathKey := strings.TrimSpace(repository.Path)
+		pathKey := repositoryStateKey(repository)
 		if len(pathKey) > 0 {
 			if _, exists := seen[pathKey]; exists {
 				continue
@@ -97,6 +105,11 @@ func (operation *TaskOperation) Execute(executionContext context.Context, enviro
 func (operation *TaskOperation) ExecuteForRepository(executionContext context.Context, environment *Environment, repository *RepositoryState) error {
 	if operation == nil || environment == nil || repository == nil {
 		return nil
+	}
+	for _, task := range operation.tasks {
+		if _, err := buildTaskDefinition(encodeTaskDefinition(task)); err != nil {
+			return err
+		}
 	}
 
 	var executionErrors []error
@@ -135,7 +148,10 @@ func (operation *TaskOperation) executeTask(executionContext context.Context, en
 		}()
 	}
 
-	hardSafeguards, softSafeguards := splitSafeguardSets(task.Safeguards, safeguardDefaultHardStop)
+	hardSafeguards, softSafeguards, safeguardParseError := splitSafeguardSets(task.Safeguards)
+	if safeguardParseError != nil {
+		return safeguardParseError
+	}
 	if len(hardSafeguards) > 0 {
 		pass, reason, evalErr := EvaluateSafeguards(executionContext, environment, repository, hardSafeguards)
 		if evalErr != nil {

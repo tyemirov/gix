@@ -7,6 +7,7 @@ import (
 	"io"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,7 +17,6 @@ import (
 	"github.com/tyemirov/gix/internal/audit"
 	"github.com/tyemirov/gix/internal/execshell"
 	"github.com/tyemirov/gix/internal/githubcli"
-	"github.com/tyemirov/gix/internal/gitrepo"
 	repoerrors "github.com/tyemirov/gix/internal/repos/errors"
 	"github.com/tyemirov/gix/internal/repos/prompt"
 	"github.com/tyemirov/gix/internal/repos/shared"
@@ -37,8 +37,9 @@ type Dependencies struct {
 	Logger                  *zap.Logger
 	RepositoryDiscoverer    shared.RepositoryDiscoverer
 	GitExecutor             shared.GitExecutor
-	RepositoryManager       *gitrepo.RepositoryManager
+	RepositoryManager       shared.GitRepositoryManager
 	GitHubClient            *githubcli.Client
+	GitHubMetadataResolver  shared.GitHubMetadataResolver
 	FileSystem              shared.FileSystem
 	Prompter                shared.ConfirmationPrompter
 	Output                  io.Writer
@@ -158,6 +159,9 @@ func NewExecutor(operations []Operation, dependencies Dependencies) *Executor {
 
 // NewExecutorFromNodes constructs an Executor using pre-built operation nodes.
 func NewExecutorFromNodes(nodes []*OperationNode, dependencies Dependencies) *Executor {
+	if dependencies.GitHubMetadataResolver == nil && dependencies.GitHubClient != nil {
+		dependencies.GitHubMetadataResolver = dependencies.GitHubClient
+	}
 	cloned := make([]*OperationNode, len(nodes))
 	copy(cloned, nodes)
 	return &Executor{nodes: cloned, dependencies: dependencies}
@@ -168,9 +172,13 @@ func (executor *Executor) Execute(executionContext context.Context, roots []stri
 	outcome := ExecutionOutcome{
 		StartTime: time.Now(),
 	}
+	localInspection := !RequiresRepositoryMetadata(executor.nodes)
+	if localInspection {
+		runtimeOptions.SkipRepositoryMetadata = true
+	}
 
 	requireGitHubClient := !runtimeOptions.SkipRepositoryMetadata
-	if executor.dependencies.RepositoryDiscoverer == nil || executor.dependencies.GitExecutor == nil || executor.dependencies.RepositoryManager == nil || (requireGitHubClient && executor.dependencies.GitHubClient == nil) {
+	if executor.dependencies.RepositoryDiscoverer == nil || executor.dependencies.GitExecutor == nil || executor.dependencies.RepositoryManager == nil || (requireGitHubClient && executor.dependencies.GitHubMetadataResolver == nil) {
 		return outcome, errors.New(workflowExecutorDependenciesMessage)
 	}
 
@@ -183,7 +191,7 @@ func (executor *Executor) Execute(executionContext context.Context, roots []stri
 
 	var metadataResolver audit.GitHubMetadataResolver
 	if !runtimeOptions.SkipRepositoryMetadata {
-		metadataResolver = executor.dependencies.GitHubClient
+		metadataResolver = executor.dependencies.GitHubMetadataResolver
 	}
 
 	auditService := audit.NewService(
@@ -195,7 +203,17 @@ func (executor *Executor) Execute(executionContext context.Context, roots []stri
 		executor.dependencies.Errors,
 	)
 
-	inspections, inspectionError := auditService.DiscoverInspections(executionContext, sanitizedRoots, false, false, audit.InspectionDepthFull)
+	var inspections []audit.RepositoryInspection
+	var inspectionError error
+	if localInspection {
+		var repositories []string
+		repositories, inspectionError = executor.dependencies.RepositoryDiscoverer.DiscoverRepositories(sanitizedRoots)
+		for _, path := range repositories {
+			inspections = append(inspections, audit.RepositoryInspection{Path: path, FolderName: filepath.Base(path), IsGitRepository: true})
+		}
+	} else {
+		inspections, inspectionError = auditService.DiscoverInspections(executionContext, sanitizedRoots, false, false, audit.InspectionDepthFull)
+	}
 	if inspectionError != nil {
 		return outcome, fmt.Errorf(workflowRepositoryLoadErrorTemplate, inspectionError)
 	}
@@ -229,6 +247,25 @@ func (executor *Executor) Execute(executionContext context.Context, roots []stri
 		state.PathDepth = repositoryPathDepth(state.Path)
 		repositoryStates = append(repositoryStates, state)
 		existingRepositories[canonicalRoot] = struct{}{}
+	}
+
+	if localInspection {
+		candidates := make([]string, len(repositoryStates))
+		for index, repository := range repositoryStates {
+			candidates[index] = repository.Path
+		}
+		included, filterError := shared.FilterIgnoredRepositories(executionContext, executor.dependencies.GitExecutor, candidates)
+		if filterError != nil {
+			return outcome, fmt.Errorf(workflowRepositoryLoadErrorTemplate, filterError)
+		}
+		includedPaths := make(map[string]struct{}, len(included))
+		for _, path := range included {
+			includedPaths[path] = struct{}{}
+		}
+		repositoryStates = slices.DeleteFunc(repositoryStates, func(repository *RepositoryState) bool {
+			_, include := includedPaths[repository.Path]
+			return !include
+		})
 	}
 
 	if runtimeOptions.IncludeNestedRepositories {
@@ -283,6 +320,7 @@ func (executor *Executor) Execute(executionContext context.Context, roots []stri
 		GitExecutor:                    executor.dependencies.GitExecutor,
 		RepositoryManager:              executor.dependencies.RepositoryManager,
 		GitHubClient:                   executor.dependencies.GitHubClient,
+		GitHubMetadataResolver:         executor.dependencies.GitHubMetadataResolver,
 		FileSystem:                     executor.dependencies.FileSystem,
 		Prompter:                       dispatchingPrompter,
 		PromptState:                    promptState,
@@ -294,6 +332,9 @@ func (executor *Executor) Execute(executionContext context.Context, roots []stri
 		sharedState:                    &environmentSharedState{},
 		suppressHeaders:                executor.dependencies.DisableHeaderDecoration,
 		suppressOperationFailureOutput: executor.dependencies.SuppressOperationFailureOutput,
+	}
+	if localInspection {
+		environment.AuditService = nil
 	}
 	environment.State = state
 	if environment.Variables != nil {
@@ -316,10 +357,7 @@ func (executor *Executor) Execute(executionContext context.Context, roots []stri
 		if repository == nil {
 			continue
 		}
-		identifier := strings.TrimSpace(repository.Inspection.FinalOwnerRepo)
-		if identifier == "" {
-			identifier = strings.TrimSpace(repository.Inspection.CanonicalOwnerRepo)
-		}
+		identifier := selectOwnerRepository(repository)
 		if reporter != nil {
 			reporter.RecordRepository(identifier, repository.Path)
 		}
@@ -459,7 +497,7 @@ func isAncestorPath(potentialAncestor string, potentialDescendant string) bool {
 	return !strings.HasPrefix(relativePath, "..")
 }
 
-func captureInitialCleanStatuses(executionContext context.Context, manager *gitrepo.RepositoryManager, repositories []*RepositoryState) {
+func captureInitialCleanStatuses(executionContext context.Context, manager shared.GitRepositoryManager, repositories []*RepositoryState) {
 	if manager == nil {
 		return
 	}

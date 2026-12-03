@@ -40,8 +40,8 @@ func (executor *strictSyncPreflightExecutor) ExecuteGit(_ context.Context, detai
 	switch {
 	case strings.HasPrefix(command, "worktree repair "):
 		return execshell.ExecutionResult{}, executor.worktreeRepairErr
-	case command == "worktree list --porcelain":
-		return execshell.ExecutionResult{StandardOutput: executor.worktreeOutput}, executor.worktreeErr
+	case command == "worktree list --porcelain -z":
+		return execshell.ExecutionResult{StandardOutput: strings.ReplaceAll(executor.worktreeOutput, "\n", "\x00")}, executor.worktreeErr
 	case command == "rev-parse --git-common-dir":
 		responses := executor.commonDirectoryResponses[details.WorkingDirectory]
 		if len(responses) == 0 {
@@ -249,7 +249,7 @@ func TestStrictSyncRevertPreflightInspectsEveryRegisteredWorktree(testInstance *
 	require.Error(testInstance, preflightErr)
 	require.Contains(testInstance, preflightErr.Error(), siblingPath)
 	require.Contains(testInstance, preflightErr.Error(), "operator-owned Git revert is in progress")
-	require.Equal(testInstance, []string{"worktree", "list", "--porcelain"}, executor.commands[0].Arguments)
+	require.Equal(testInstance, []string{"worktree", "list", "--porcelain", "-z"}, executor.commands[0].Arguments)
 	require.Equal(testInstance, repositoryPath, executor.commands[0].WorkingDirectory)
 	require.Equal(testInstance, []string{"rev-parse", "--git-common-dir"}, executor.commands[1].Arguments)
 	require.Equal(testInstance, repositoryPath, executor.commands[1].WorkingDirectory)
@@ -346,7 +346,7 @@ func TestStrictSyncPreflightRejectsWorktreeOwnedByLiveCommonRepository(testInsta
 	require.Contains(testInstance, preflightErr.Error(), filepath.Join(repositoryPath, ".git"))
 	require.Contains(testInstance, preflightErr.Error(), "remove the conflicting registration explicitly")
 	require.Len(testInstance, executor.commands, 3)
-	require.Equal(testInstance, []string{"worktree", "list", "--porcelain"}, executor.commands[0].Arguments)
+	require.Equal(testInstance, []string{"worktree", "list", "--porcelain", "-z"}, executor.commands[0].Arguments)
 	require.Equal(testInstance, []string{"rev-parse", "--git-common-dir"}, executor.commands[1].Arguments)
 	require.Equal(testInstance, []string{"rev-parse", "--git-common-dir"}, executor.commands[2].Arguments)
 }

@@ -3,7 +3,6 @@ package roots_test
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -17,8 +16,8 @@ func TestResolveRootSelectionScenarios(testInstance *testing.T) {
 	homeDirectory, homeDirectoryError := os.UserHomeDir()
 	require.NoError(testInstance, homeDirectoryError)
 
-	tildeInput := "~/integration"
-	expectedTilde := filepath.Join(homeDirectory, "integration")
+	tildeInput := "~/integration "
+	expectedTilde := filepath.Join(homeDirectory, "integration ")
 
 	testCases := []struct {
 		name          string
@@ -30,15 +29,15 @@ func TestResolveRootSelectionScenarios(testInstance *testing.T) {
 	}{
 		{
 			name:          "returns_flag_roots_when_provided",
-			flagArguments: []string{"--" + flagutils.DefaultRootFlagName, strings.TrimSpace("  " + tildeInput + "  ")},
+			flagArguments: []string{"--" + flagutils.DefaultRootFlagName, tildeInput},
 			configured:    []string{"/configured/root"},
 			expectedRoots: []string{expectedTilde},
 		},
 		{
 			name:          "falls_back_to_configured_roots",
 			flagArguments: nil,
-			configured:    []string{"  ~/configured  "},
-			expectedRoots: []string{filepath.Join(homeDirectory, "configured")},
+			configured:    []string{"~/configured  "},
+			expectedRoots: []string{filepath.Join(homeDirectory, "configured  ")},
 		},
 		{
 			name:          "errors_when_positional_roots_provided",
@@ -78,11 +77,9 @@ func TestResolveRootSelectionScenarios(testInstance *testing.T) {
 	}
 }
 
-func TestSanitizeConfiguredRemovesEmptyValues(testInstance *testing.T) {
-	sanitized := rootutils.SanitizeConfigured([]string{"  ", "~/configured"})
-	require.Len(testInstance, sanitized, 1)
-
+func TestSanitizeConfiguredDiscardsEmptyStringsAndPreservesSpaces(testInstance *testing.T) {
 	homeDirectory, homeDirectoryError := os.UserHomeDir()
 	require.NoError(testInstance, homeDirectoryError)
-	require.Equal(testInstance, filepath.Join(homeDirectory, "configured"), sanitized[0])
+	sanitized := rootutils.SanitizeConfigured([]string{"", "  ", "~/configured"})
+	require.Equal(testInstance, []string{"  ", filepath.Join(homeDirectory, "configured")}, sanitized)
 }

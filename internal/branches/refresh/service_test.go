@@ -153,6 +153,20 @@ func TestRefreshExecutesGitCommandsInOrder(t *testing.T) {
 	}
 }
 
+func TestRefreshUsesLiteralRepositoryPath(t *testing.T) {
+	path := t.TempDir() + "/repository "
+	executor := &stubGitExecutor{}
+	service, err := NewService(Dependencies{GitExecutor: executor, RepositoryManager: &stubRepositoryManager{}})
+	require.NoError(t, err)
+	result, err := service.Refresh(context.Background(), Options{RepositoryPath: path, BranchName: " main ", RequireClean: true})
+	require.NoError(t, err)
+	require.Equal(t, path, result.RepositoryPath)
+	require.Equal(t, "main", result.BranchName)
+	for _, command := range executor.recordedCommands {
+		require.Equal(t, path, command.WorkingDirectory)
+	}
+}
+
 func TestRefreshSurfacesGitFailures(t *testing.T) {
 	testError := errors.New("execution failed")
 	testCases := []struct {

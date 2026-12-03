@@ -65,11 +65,11 @@ func main() { dep.Do() }
 		},
 	}
 	parameters := map[string]any{
-		"old":                          "github.com/old/org",
-		"new":                          "github.com/new/org",
-		"branch_prefix":                "rewrite",
-		"remote":                       "origin",
-		namespaceCommitMessageFlagName: namespaceTestCommitMessage,
+		"old":                           "github.com/old/org",
+		"new":                           "github.com/new/org",
+		"branch_prefix":                 "rewrite",
+		"remote":                        "origin",
+		namespaceCommitMessageOptionKey: namespaceTestCommitMessage,
 	}
 
 	err = handleNamespaceRewriteAction(context.Background(), environment, repository, parameters)
@@ -156,11 +156,11 @@ func TestHandleNamespaceRewriteActionPushFailure(t *testing.T) {
 
 	repository := &RepositoryState{Path: tempDir, Inspection: audit.RepositoryInspection{FinalOwnerRepo: "owner/repo"}}
 	parameters := map[string]any{
-		"old":                          "github.com/old/org",
-		"new":                          "github.com/new/org",
-		"remote":                       "origin",
-		"branch_prefix":                "rewrite",
-		namespaceCommitMessageFlagName: namespaceTestCommitMessage,
+		"old":                           "github.com/old/org",
+		"new":                           "github.com/new/org",
+		"remote":                        "origin",
+		"branch_prefix":                 "rewrite",
+		namespaceCommitMessageOptionKey: namespaceTestCommitMessage,
 	}
 
 	err = handleNamespaceRewriteAction(context.Background(), environment, repository, parameters)
@@ -220,10 +220,10 @@ func TestHandleNamespaceRewriteActionSkipsWhenRemoteUpToDate(t *testing.T) {
 		},
 	}
 	parameters := map[string]any{
-		"old":                          "github.com/old/org",
-		"new":                          "github.com/new/org",
-		"remote":                       "origin",
-		namespaceCommitMessageFlagName: namespaceTestCommitMessage,
+		"old":                           "github.com/old/org",
+		"new":                           "github.com/new/org",
+		"remote":                        "origin",
+		namespaceCommitMessageOptionKey: namespaceTestCommitMessage,
 	}
 
 	err = handleNamespaceRewriteAction(context.Background(), environment, repository, parameters)
@@ -274,7 +274,7 @@ func main() { dep.Do() }
 	parameters := map[string]any{
 		"old":        "github.com/old/org",
 		"new":        "github.com/new/org",
-		"safeguards": map[string]any{"require_clean": true},
+		"safeguards": map[string]any{"soft_skip": map[string]any{"require_clean": true}},
 	}
 
 	err = handleNamespaceRewriteAction(context.Background(), environment, repository, parameters)

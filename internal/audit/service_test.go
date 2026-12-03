@@ -3,6 +3,7 @@ package audit_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -56,6 +57,8 @@ type stubGitManager struct {
 	remoteURL           string
 	panicOnBranchLookup bool
 	worktreeEntries     []string
+	statusError         error
+	remoteError         error
 }
 
 func (manager stubGitManager) CheckCleanWorktree(ctx context.Context, repositoryPath string) (bool, error) {
@@ -63,6 +66,9 @@ func (manager stubGitManager) CheckCleanWorktree(ctx context.Context, repository
 }
 
 func (manager stubGitManager) WorktreeStatus(ctx context.Context, repositoryPath string) ([]string, error) {
+	if manager.statusError != nil {
+		return nil, manager.statusError
+	}
 	if manager.cleanWorktree {
 		return nil, nil
 	}
@@ -80,7 +86,7 @@ func (manager stubGitManager) GetCurrentBranch(ctx context.Context, repositoryPa
 }
 
 func (manager stubGitManager) GetRemoteURL(ctx context.Context, repositoryPath string, remoteName string) (string, error) {
-	return manager.remoteURL, nil
+	return manager.remoteURL, manager.remoteError
 }
 
 func (manager stubGitManager) SetRemoteURL(ctx context.Context, repositoryPath string, remoteName string, remoteURL string) error {
@@ -485,4 +491,68 @@ func TestServiceRunUsesRelativeFolderNames(testInstance *testing.T) {
 		filepath.ToSlash(relativeFolderPath),
 	)
 	require.Equal(testInstance, expectedOutput, outputBuffer.String())
+}
+
+func TestAuditReportsUnavailableInspectionEvidence(t *testing.T) {
+	for _, scenario := range []struct {
+		name     string
+		manager  stubGitManager
+		resolver audit.GitHubMetadataResolver
+	}{
+		{name: "status failed", manager: stubGitManager{statusError: errors.New("index unavailable")}},
+		{name: "remote failed", manager: stubGitManager{cleanWorktree: true, remoteError: errors.New("config unreadable")}},
+		{name: "metadata failed", manager: stubGitManager{cleanWorktree: true, remoteURL: "https://github.com/owner/project.git"}, resolver: stubGitHubResolver{err: errors.New("metadata unavailable")}},
+		{name: "unsupported remote", manager: stubGitManager{cleanWorktree: true, remoteURL: "https://gitlab.com/owner/project.git"}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			service := audit.NewService(stubDiscoverer{repositories: []string{"/repo"}}, scenario.manager,
+				stubGitExecutor{outputs: map[string]execshell.ExecutionResult{"rev-parse --is-inside-work-tree": {StandardOutput: "true"}}},
+				scenario.resolver, &bytes.Buffer{}, &bytes.Buffer{})
+			inspections, err := service.DiscoverInspections(context.Background(), []string{"/repo"}, false, false, audit.InspectionDepthMinimal)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "/repo")
+			require.Empty(t, inspections)
+		})
+	}
+}
+
+func TestAuditReportsKnownRepositoryProbeFailure(t *testing.T) {
+	service := audit.NewService(
+		stubDiscoverer{repositories: []string{"/repo"}},
+		stubGitManager{cleanWorktree: true},
+		stubGitExecutor{outputs: map[string]execshell.ExecutionResult{}},
+		nil, &bytes.Buffer{}, &bytes.Buffer{},
+	)
+	inspections, err := service.DiscoverInspections(context.Background(), []string{"/repo"}, false, false, audit.InspectionDepthMinimal)
+	require.ErrorContains(t, err, "/repo")
+	require.Empty(t, inspections)
+}
+
+func TestAuditPreservesHeadTagCertainty(t *testing.T) {
+	for _, scenario := range []struct {
+		name       string
+		tagOutput  string
+		probeFails bool
+		want       audit.TernaryValue
+	}{
+		{name: "tagged", tagOutput: "v1.2.3\n", want: audit.TernaryValueYes},
+		{name: "untagged", want: audit.TernaryValueNo},
+		{name: "unverified or unborn", probeFails: true, want: audit.TernaryValueNotApplicable},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			path := t.TempDir()
+			outputs := map[string]execshell.ExecutionResult{"rev-parse --is-inside-work-tree": {StandardOutput: "true"}}
+			if !scenario.probeFails {
+				outputs["tag --points-at HEAD"] = execshell.ExecutionResult{StandardOutput: scenario.tagOutput}
+			}
+			service := audit.NewService(stubDiscoverer{repositories: []string{path}},
+				stubGitManager{cleanWorktree: true, branchName: "main"}, stubGitExecutor{outputs: outputs},
+				nil, &bytes.Buffer{}, &bytes.Buffer{})
+
+			inspections, err := service.DiscoverInspections(context.Background(), []string{path}, false, false, audit.InspectionDepthFull)
+			require.NoError(t, err)
+			require.Len(t, inspections, 1)
+			require.Equal(t, scenario.want, inspections[0].HeadTagStatus)
+		})
+	}
 }

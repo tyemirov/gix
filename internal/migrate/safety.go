@@ -9,10 +9,11 @@ const (
 
 // SafetyInputs captures conditions that influence branch deletion safety.
 type SafetyInputs struct {
-	OpenPullRequestCount int
-	BranchProtected      bool
-	WorkflowMentions     bool
-	SourceChangesMissing bool
+	OpenPullRequestCount   int
+	UnverifiedPullRequests bool
+	BranchProtected        bool
+	WorkflowMentions       bool
+	SourceChangesMissing   bool
 }
 
 // SafetyStatus conveys whether it is safe to delete the source branch.
@@ -27,6 +28,9 @@ type SafetyEvaluator struct{}
 // Evaluate determines whether it is safe to delete the source branch.
 func (SafetyEvaluator) Evaluate(inputs SafetyInputs) SafetyStatus {
 	blockingReasons := make([]string, 0, 3)
+	if inputs.UnverifiedPullRequests {
+		blockingReasons = append(blockingReasons, "pull request state could not be verified")
+	}
 	if inputs.OpenPullRequestCount > 0 {
 		blockingReasons = append(blockingReasons, safetyReasonOpenPullRequestsConstant)
 	}

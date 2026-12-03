@@ -59,28 +59,6 @@ func (operation *ProtocolConversionOperation) ExecuteForRepository(
 		Reporter:   environment.stepScopedReporter(),
 	}
 
-	actualProtocol, actualProtocolError := shared.ParseRemoteProtocol(string(repository.Inspection.RemoteProtocol))
-	if actualProtocolError != nil {
-		return fmt.Errorf("protocol conversion: %w", actualProtocolError)
-	}
-
-	if actualProtocol != operation.FromProtocol {
-		message := fmt.Sprintf("Protocol Conversion (no-op: current protocol %s does not match from %s)", actualProtocol, operation.FromProtocol)
-		environment.ReportRepositoryEvent(
-			repository,
-			shared.EventLevelInfo,
-			shared.EventCodeProtocolSkip,
-			message,
-			map[string]string{
-				"reason":           "protocol_mismatch",
-				"current_protocol": string(actualProtocol),
-				"from_protocol":    string(operation.FromProtocol),
-				"target_protocol":  string(operation.ToProtocol),
-			},
-		)
-		return nil
-	}
-
 	assumeYes := false
 	if environment.PromptState != nil {
 		assumeYes = environment.PromptState.IsAssumeYesEnabled()
@@ -91,22 +69,11 @@ func (operation *ProtocolConversionOperation) ExecuteForRepository(
 		return fmt.Errorf("protocol conversion: %w", repositoryPathError)
 	}
 
-	originOwnerRepository, originOwnerError := shared.ParseOwnerRepositoryOptional(repository.Inspection.OriginOwnerRepo)
-	if originOwnerError != nil {
-		return fmt.Errorf("protocol conversion: %w", originOwnerError)
-	}
-
-	canonicalOwnerRepository, canonicalOwnerError := shared.ParseOwnerRepositoryOptional(repository.Inspection.CanonicalOwnerRepo)
-	if canonicalOwnerError != nil {
-		return fmt.Errorf("protocol conversion: %w", canonicalOwnerError)
-	}
-
 	remoteResolution, remoteResolutionError := identity.ResolveRemoteIdentity(
 		executionContext,
 		identity.RemoteResolutionDependencies{
 			RepositoryManager: environment.RepositoryManager,
 			GitExecutor:       environment.GitExecutor,
-			MetadataResolver:  environment.GitHubClient,
 		},
 		identity.RemoteResolutionOptions{
 			RepositoryPath:            repository.Path,
@@ -143,20 +110,12 @@ func (operation *ProtocolConversionOperation) ExecuteForRepository(
 		return nil
 	}
 
-	if canonicalOwnerRepository == nil && remoteResolution.OwnerRepository != nil {
-		canonicalOwnerRepository = remoteResolution.OwnerRepository
-	}
-	if originOwnerRepository == nil && remoteResolution.OwnerRepository != nil {
-		originOwnerRepository = remoteResolution.OwnerRepository
-	}
-
 	options := conversion.Options{
-		RepositoryPath:           repositoryPath,
-		OriginOwnerRepository:    originOwnerRepository,
-		CanonicalOwnerRepository: canonicalOwnerRepository,
-		CurrentProtocol:          operation.FromProtocol,
-		TargetProtocol:           operation.ToProtocol,
-		ConfirmationPolicy:       shared.ConfirmationPolicyFromBool(assumeYes),
+		RepositoryPath:        repositoryPath,
+		OriginOwnerRepository: remoteResolution.OwnerRepository,
+		CurrentProtocol:       operation.FromProtocol,
+		TargetProtocol:        operation.ToProtocol,
+		ConfirmationPolicy:    shared.ConfirmationPolicyFromBool(assumeYes),
 	}
 
 	if executionError := conversion.Execute(executionContext, dependencies, options); executionError != nil {

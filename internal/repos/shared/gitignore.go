@@ -64,11 +64,10 @@ func CheckIgnoredPaths(ctx context.Context, executor GitExecutor, worktreeRoot s
 
 func markIgnoredPathOutput(ignored map[string]struct{}, indexMap map[string]string, output string, includeAncestorMatches bool) {
 	for _, line := range strings.Split(output, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if len(trimmed) == 0 {
+		if line == "" {
 			continue
 		}
-		markIgnoredPath(ignored, indexMap, trimmed, includeAncestorMatches)
+		markIgnoredPath(ignored, indexMap, line, includeAncestorMatches)
 	}
 }
 
@@ -90,7 +89,7 @@ func ignoredPathMatchesCandidate(ignoredPath string, candidatePath string, inclu
 }
 
 func normalizeIgnoredGitPath(gitPath string) string {
-	return strings.Trim(strings.ReplaceAll(strings.TrimSpace(gitPath), "\\", "/"), "/")
+	return strings.Trim(strings.ReplaceAll(gitPath, "\\", "/"), "/")
 }
 
 // FilterIgnoredRepositories removes repositories ignored by ancestor worktrees according to gitignore rules.

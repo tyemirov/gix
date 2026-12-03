@@ -1,22 +1,22 @@
 // @ts-check
 
 import { Wunderbaum } from "./vendor/wunderbaum/wunderbaum.esm.min.js";
+import { loadDirectoryListing, loadRepositoryCatalog } from "./workspace_api.js";
 
 import {
   currentRepositoryLaunchMode,
   elements,
-  foldersEndpoint,
   repositoryTreeIconMap,
-  repositoriesEndpoint,
   state,
   appendEmptyState,
   checkedRepositories,
   compareRepositories,
   findRepository,
+  joinRepositoryTreePath,
   mergeKnownRepositories,
-  normalizeDiscoveredRepository,
   normalizeRepositoryTreePath,
   parentDirectoryPath,
+  relativeRepositoryTreeSegments,
   repositoryForFolderPath,
   repositoryTreePathWithin,
   selectedRepository,
@@ -26,6 +26,8 @@ import {
 /** @type {any | null} */
 let repositoryTreeControl = null;
 const pendingDirectoryLoads = new Map();
+const directoryErrors = new Map();
+let treeRenderSequence = 0;
 let repositoryTreeScopeChangeHandler = () => {};
 let repositoryTreeSelectionSequence = 0;
 
@@ -34,21 +36,10 @@ export function setRepositoryTreeScopeChangeHandler(handler) {
 }
 
 export async function loadInitialState() {
-  const response = await fetch(repositoriesEndpoint);
-  if (!response.ok) {
-    throw new Error(`Failed to load repositories: ${response.status}`);
-  }
-
-  const repositoryCatalog = await response.json();
-  if (repositoryCatalog.error) {
-    throw new Error(repositoryCatalog.error);
-  }
+  const repositoryCatalog = await loadRepositoryCatalog();
 
   state.repositoryCatalog = repositoryCatalog;
-  state.repositories = (repositoryCatalog.repositories || [])
-    .map((repository) => normalizeDiscoveredRepository(repository))
-    .filter(Boolean)
-    .sort(compareRepositories);
+  state.repositories = repositoryCatalog.repositories.slice().sort(compareRepositories);
   elements.repoCount.textContent = String(state.repositories.length);
 
   const initialRepositoryID = state.repositories.some((repository) => repository.id === repositoryCatalog.selected_repository_id)
@@ -59,14 +50,19 @@ export async function loadInitialState() {
   state.activeRepositoryTreeKey = state.selectedFolderPath ? repositoryTreeFolderKey(state.selectedFolderPath) : "";
 }
 
-export async function renderRepositoryTree(query, options = {}) {
+export async function renderRepositoryTree({ awaitDirectoryData = true } = {}) {
   if (!(elements.repoTree instanceof HTMLElement)) {
     return;
   }
 
+  const renderSequence = ++treeRenderSequence;
   elements.repoTree.classList.remove("wb-skeleton", "wb-initializing");
-  if (options.awaitDirectoryData !== false) {
+  if (awaitDirectoryData) {
     await ensureRepositoryTreeDirectoryDataLoaded();
+  }
+
+  if (renderSequence !== treeRenderSequence) {
+    return;
   }
 
   const treeModel = buildRepositoryTreeModel(state.repositories);
@@ -84,34 +80,34 @@ export async function renderRepositoryTree(query, options = {}) {
   const expandedKeys = new Set(repositoryTreeExpandedKeys());
   repositoryTreeControl = ensureRepositoryTreeControl();
   await repositoryTreeControl.load(buildRepositoryTreeSource(treeModel, expandedKeys));
-  applyRepositoryTreeFilter(query);
-  await focusActiveRepositoryTreeNode();
+  if (renderSequence === treeRenderSequence) {
+    filterRepositoryTree();
+    renderDirectoryErrors();
+    await focusActiveRepositoryTreeNode();
+  }
 }
 
-export function handleRepositoryTreeCheckboxClick(event) {
-  const eventTarget = event.target;
-  if (!(eventTarget instanceof HTMLElement)) {
-    return;
-  }
+export function filterRepositoryTree() {
+  applyRepositoryTreeFilter(currentRepositoryTreeQuery());
+}
 
-  const checkboxElement = eventTarget.closest(".wb-checkbox");
-  if (!(checkboxElement instanceof HTMLElement)) {
-    return;
+export function cancelRepositoryTreeReads() {
+  for (const { controller } of pendingDirectoryLoads.values()) {
+    controller.abort();
   }
+  pendingDirectoryLoads.clear();
+}
 
-  const rowElement = checkboxElement.closest(".wb-row");
-  if (!(rowElement instanceof HTMLElement)) {
-    return;
-  }
+export async function revalidateRepositoryTree() {
+  cancelRepositoryTreeReads();
+  state.directoryFolders.clear();
+  directoryErrors.clear();
+  renderDirectoryErrors();
+  await renderRepositoryTree();
+}
 
-  const repositoryID = String(rowElement.dataset.repoTreeRepositoryId || "").trim();
-  if (!repositoryID) {
-    return;
-  }
-
-  event.preventDefault();
-  event.stopPropagation();
-  toggleCheckedRepository(repositoryID, !state.checkedRepositoryIDs.includes(repositoryID));
+function renderDirectoryErrors() {
+  elements.repoTreeStatus.textContent = [...directoryErrors.values()].join("\n");
 }
 
 export function configuredLaunchRoots() {
@@ -170,6 +166,8 @@ function ensureRepositoryTreeControl() {
     element: elements.repoTree,
     source: [],
     selectMode: "multi",
+    debugLevel: 0,
+    emptyChildListExpandable: true,
     checkbox: (event) => Boolean(String(event.node?.data?.repository_id || "")),
     iconMap: repositoryTreeIconMap,
     filter: {
@@ -178,7 +176,16 @@ function ensureRepositoryTreeControl() {
       mode: "hide",
       noData: "No repositories match the current filter.",
     },
+    select: (event) => {
+      const repositoryID = event.node.data.repository_id;
+      if (repositoryID) {
+        toggleCheckedRepository(repositoryID, event.flag);
+      }
+    },
     click: (event) => {
+      if (event.info?.region === "checkbox") {
+        return;
+      }
       const previousActiveRepositoryTreeKey = state.activeRepositoryTreeKey;
       const nodeKey = String(event.node?.key || "");
       if (nodeKey) {
@@ -220,6 +227,14 @@ function ensureRepositoryTreeControl() {
         const repository = repositoryForFolderPath(folderPath);
         state.selectedRepositoryID = repository?.id || state.selectedRepositoryID;
         repositoryTreeScopeChangeHandler();
+      }
+    },
+    expand: (event) => {
+      if (event.flag && event.node.data?.kind === "folder") {
+        const path = repositoryTreeNodeFolderPath(event.node.data);
+        if (!state.directoryFolders.has(path)) {
+          void ensureDirectoryFoldersLoaded(path).then(() => renderRepositoryTree({ awaitDirectoryData: false }));
+        }
       }
     },
     render: annotateRepositoryTreeNode,
@@ -318,12 +333,12 @@ async function selectFolderPath(folderPath) {
   state.selectedRepositoryID = repository?.id || state.selectedRepositoryID;
 
   repositoryTreeScopeChangeHandler();
-  await renderRepositoryTree(currentRepositoryTreeQuery(), { awaitDirectoryData: false });
+  await renderRepositoryTree({ awaitDirectoryData: false });
   await ensureRepositoryTreeDirectoryDataLoaded();
   if (selectionSequence !== repositoryTreeSelectionSequence) {
     return;
   }
-  await renderRepositoryTree(currentRepositoryTreeQuery(), { awaitDirectoryData: false });
+  await renderRepositoryTree({ awaitDirectoryData: false });
 }
 
 function buildRepositoryTreeSource(treeModel, expandedKeys) {
@@ -331,7 +346,7 @@ function buildRepositoryTreeSource(treeModel, expandedKeys) {
     key: node.key,
     title: node.title,
     expanded: repositoryTreeShouldExpandFolder(node, expandedKeys),
-    unselectable: true,
+    unselectable: !node.repository,
     selected: state.checkedRepositoryIDs.includes(node.repository?.id || ""),
     checkbox: Boolean(node.repository),
     configured_root: Boolean(node.configured_root),
@@ -468,13 +483,10 @@ function appendFolderExplorerRepository(treeModel, nodeIndex, rootPath, reposito
     return;
   }
 
-  const relativePath = repositoryPath.startsWith(`${normalizedRootPath}/`)
-    ? repositoryPath.slice(normalizedRootPath.length + 1)
-    : "";
-  const relativeSegments = splitRepositoryTreePath(relativePath);
+  const relativeSegments = relativeRepositoryTreeSegments(normalizedRootPath, repositoryPath);
   let currentPath = normalizedRootPath;
   relativeSegments.forEach((segment) => {
-    currentPath = `${currentPath}/${segment}`;
+    currentPath = joinRepositoryTreePath(currentPath, segment);
     currentNode = ensureFolderExplorerChildNode(currentNode, nodeIndex, currentPath);
   });
 
@@ -523,7 +535,7 @@ function setRepositoryTreeFolderCollapsed(folderPath, collapsed) {
 }
 
 function configuredLaunchRootForRepository(repositoryPath, launchRoots) {
-  const matchingRoots = launchRoots.filter((launchRoot) => repositoryPath === launchRoot || repositoryPath.startsWith(`${launchRoot}/`));
+  const matchingRoots = launchRoots.filter((launchRoot) => repositoryTreePathWithin(launchRoot, repositoryPath));
   matchingRoots.sort((left, right) => right.length - left.length);
   return matchingRoots[0] || "";
 }
@@ -626,7 +638,9 @@ function annotateRepositoryTreeNode(event) {
   }
   if (checkboxElement instanceof HTMLElement && label && String(event.node.data?.repository_id || "")) {
     checkboxElement.dataset.repoTreeCheckbox = label;
+    checkboxElement.setAttribute("role", "checkbox");
     checkboxElement.setAttribute("aria-label", `Include ${label} in checked repositories`);
+    checkboxElement.setAttribute("aria-checked", String(event.node.isSelected()));
   }
   if (expanderElement instanceof HTMLElement && label && kind === "folder") {
     expanderElement.dataset.repoTreeExpander = label;
@@ -656,14 +670,13 @@ function toggleCheckedRepository(repositoryID, checked) {
   }
   state.checkedRepositoryIDs = Array.from(checkedRepositoryIDs);
 
-  void renderRepositoryTree((elements.repoFilter?.value || "").trim().toLowerCase());
   repositoryTreeScopeChangeHandler();
 }
 
 function preferredInitialRepositoryTreeFolderPath() {
   const launchRoots = configuredLaunchRoots();
   if (launchRoots.length > 0) {
-    return launchRoots[0];
+    return launchRoots.length === 1 ? launchRoots[0] : "";
   }
 
   const selectedRepositoryDescriptor = findRepository(state.repositoryCatalog?.selected_repository_id || "");
@@ -711,53 +724,58 @@ async function ensureDirectoryFoldersLoaded(folderPath) {
     return;
   }
 
-  if (Object.prototype.hasOwnProperty.call(state.directoryFolders, normalizedFolderPath)) {
+  if (state.directoryFolders.has(normalizedFolderPath)) {
     return;
   }
 
   const pendingLoad = pendingDirectoryLoads.get(normalizedFolderPath);
   if (pendingLoad) {
-    await pendingLoad;
+    await pendingLoad.promise;
     return;
   }
 
-  const loadPromise = (async () => {
-    const response = await fetch(`${foldersEndpoint}?path=${encodeURIComponent(normalizedFolderPath)}`);
-    if (!response.ok) {
-      throw new Error(`Failed to browse folder ${normalizedFolderPath}: ${response.status}`);
+  const controller = new AbortController();
+  const promise = (async () => {
+    try {
+      const folders = await loadDirectoryListing(normalizedFolderPath, controller.signal);
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      const childRepositories = folders.flatMap((folder) => folder.repository ? [folder.repository] : []);
+      const childrenByPath = new Map(folders.map((folder) => [folder.path, folder]));
+      const removed = state.repositories.filter((repository) => {
+        const segments = relativeRepositoryTreeSegments(normalizedFolderPath, repository.path);
+        if (segments.length === 0) {
+          return false;
+        }
+        const child = childrenByPath.get(joinRepositoryTreePath(normalizedFolderPath, segments[0]));
+        return !child || (segments.length === 1 && !child.repository);
+      });
+      const removedIDs = new Set(removed.map((repo) => repo.id));
+      state.repositories = state.repositories.filter((repo) => !removedIDs.has(repo.id));
+      state.checkedRepositoryIDs = state.checkedRepositoryIDs.filter((id) => !removedIDs.has(id));
+      mergeKnownRepositories(childRepositories);
+      elements.repoCount.textContent = String(state.repositories.filter(repositoryVisibleInTree).length);
+      state.directoryFolders.set(normalizedFolderPath, folders);
+      directoryErrors.delete(normalizedFolderPath);
+      if (removedIDs.size > 0) {
+        repositoryTreeScopeChangeHandler();
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        directoryErrors.set(normalizedFolderPath, `Could not browse ${normalizedFolderPath}. ${error.message}`);
+      }
+    } finally {
+      if (pendingDirectoryLoads.get(normalizedFolderPath)?.controller === controller) {
+        pendingDirectoryLoads.delete(normalizedFolderPath);
+      }
+      renderDirectoryErrors();
     }
+  })();
 
-    const listing = await response.json();
-    if (listing.error) {
-      throw new Error(listing.error);
-    }
-
-    const discoveredRepositories = (listing.folders || [])
-      .map((folder) => normalizeDiscoveredRepository(folder.repository))
-      .filter(Boolean);
-    mergeKnownRepositories(discoveredRepositories);
-
-    state.directoryFolders[normalizedFolderPath] = (listing.folders || [])
-      .map((folder) => ({
-        name: String(folder.name || "").trim(),
-        path: normalizeRepositoryTreePath(folder.path),
-        repository: normalizeDiscoveredRepository(folder.repository),
-      }))
-      .filter((folder) => folder.name && folder.path)
-      .map((folder) => ({
-        ...folder,
-        repository: folder.repository ? (repositoryForFolderPath(folder.repository.path) || folder.repository) : undefined,
-      }));
-  })().catch(() => {
-    state.directoryFolders[normalizedFolderPath] = [];
-  });
-
-  pendingDirectoryLoads.set(normalizedFolderPath, loadPromise);
-  try {
-    await loadPromise;
-  } finally {
-    pendingDirectoryLoads.delete(normalizedFolderPath);
-  }
+  pendingDirectoryLoads.set(normalizedFolderPath, { controller, promise });
+  await promise;
 }
 
 function collectDirectoryPathChain(basePath, targetPath) {
@@ -772,10 +790,10 @@ function collectDirectoryPathChain(basePath, targetPath) {
     return chain;
   }
 
-  const relativeSegments = splitRepositoryTreePath(normalizedTargetPath.slice(normalizedBasePath.length + 1));
+  const relativeSegments = relativeRepositoryTreeSegments(normalizedBasePath, normalizedTargetPath);
   let currentPath = normalizedBasePath;
   relativeSegments.forEach((segment) => {
-    currentPath = `${currentPath}/${segment}`;
+    currentPath = joinRepositoryTreePath(currentPath, segment);
     chain.push(currentPath);
   });
 
@@ -787,7 +805,7 @@ function directoryFoldersForPath(folderPath) {
   if (!normalizedFolderPath) {
     return [];
   }
-  return state.directoryFolders[normalizedFolderPath] || [];
+  return state.directoryFolders.get(normalizedFolderPath) ?? [];
 }
 
 function currentRepositoryTreeQuery() {

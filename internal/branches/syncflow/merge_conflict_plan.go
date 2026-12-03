@@ -1,6 +1,7 @@
 package syncflow
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -208,15 +209,22 @@ func (plan *mergeDecisionPlan) appendGroup(base, ours, theirs string, changes []
 	plan.Pieces = append(plan.Pieces, mergePlanPiece{Block: id})
 }
 
-func buildMergeDecisionPlan(region mergeConflictRegion) mergeDecisionPlan {
+func buildMergeDecisionPlan(ctx context.Context, region mergeConflictRegion) (mergeDecisionPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return mergeDecisionPlan{}, err
+	}
 	if plan, recognized := buildMergeIssueDecisionPlan(region); recognized {
-		return plan
+		return plan, ctx.Err()
 	}
 	base := mergeConflictLines(region.Base)
 	var changes []mergeChange
 	for _, side := range []struct{ name, content string }{{mergeSideOurs, region.Ours}, {mergeSideTheirs, region.Theirs}} {
+		edits, err := mergeConflictLineEdits(ctx, base, mergeConflictLines(side.content))
+		if err != nil {
+			return mergeDecisionPlan{}, err
+		}
 		var split []mergeConflictLineEdit
-		for _, edit := range mergeConflictLineEdits(base, mergeConflictLines(side.content)) {
+		for _, edit := range edits {
 			replacements := mergeConflictLines(edit.Replacement)
 			if edit.End-edit.Start == len(replacements) && len(replacements) > 1 {
 				for offset, replacement := range replacements {
@@ -283,7 +291,7 @@ func buildMergeDecisionPlan(region mergeConflictRegion) mergeDecisionPlan {
 		cursor = end
 	}
 	plan.Pieces = append(plan.Pieces, mergePlanPiece{Text: strings.Join(base[cursor:], "")})
-	return plan
+	return plan, ctx.Err()
 }
 
 func mergeChangesOverlap(left, right mergeChange) bool {
