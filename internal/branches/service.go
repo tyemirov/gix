@@ -295,33 +295,42 @@ func (service *Service) cleanupDefaultBranch(ctx context.Context, remote string,
 		return "", fmt.Errorf("resolve cleanup default branch: %w", err)
 	}
 	for _, line := range strings.Split(result.StandardOutput, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 3 && fields[0] == "ref:" && fields[2] == "HEAD" && strings.HasPrefix(fields[1], branchReferencePrefixConstant) {
-			return strings.TrimPrefix(fields[1], branchReferencePrefixConstant), nil
+		symbolic, name, found := strings.Cut(line, "\t")
+		if found && name == "HEAD" {
+			if branch, found := strings.CutPrefix(symbolic, "ref: "+branchReferencePrefixConstant); found && branch != "" {
+				return branch, nil
+			}
 		}
 	}
 	return "", errors.New("cleanup remote has no symbolic default branch")
 }
 
 func (service *Service) cleanupLocalBranch(ctx context.Context, path string, branch string, expectedOID string) (string, error) {
-	result, err := service.executor.ExecuteGit(ctx, execshell.CommandDetails{Arguments: []string{"for-each-ref", "--format=%(objectname)%00%(worktreepath)", branchReferencePrefixConstant + branch}, WorkingDirectory: path})
+	reference := branchReferencePrefixConstant + branch
+	result, err := service.executor.ExecuteGit(ctx, execshell.CommandDetails{
+		Arguments:        []string{"for-each-ref", "--sort=refname", "--count=1", "--format=%(refname)%00%(objectname)%00%(worktreepath)", reference},
+		WorkingDirectory: path,
+	})
 	if err != nil {
 		return "", fmt.Errorf("inspect local branch %q: %w", branch, err)
 	}
 	if result.StandardOutput == "" {
 		return "", nil
 	}
-	fields := strings.SplitN(strings.TrimSuffix(result.StandardOutput, "\n"), "\x00", 2)
-	if len(fields) != 2 || fields[0] == "" {
+	fields := strings.SplitN(strings.TrimSuffix(result.StandardOutput, "\n"), "\x00", 3)
+	if len(fields) != 3 || fields[0] == "" || fields[1] == "" {
 		return "", fmt.Errorf("invalid local branch state for %q", branch)
 	}
-	if fields[1] != "" {
+	if fields[0] != reference {
+		return "", nil
+	}
+	if fields[2] != "" {
 		return "", fmt.Errorf("preserve checked-out local branch %q", branch)
 	}
-	if fields[0] != expectedOID {
+	if fields[1] != expectedOID {
 		return "", fmt.Errorf("preserve local branch %q whose tip differs from the reviewed remote tip", branch)
 	}
-	return fields[0], nil
+	return fields[1], nil
 }
 
 type branchDeletionOutcome struct {
@@ -359,13 +368,14 @@ func (service *Service) deleteRemoteAndLocalBranch(executionContext context.Cont
 	}
 
 	service.logger.Info(logMessageDeletingRemoteBranchConstant, baseFields...)
+	remoteReference := branchReferencePrefixConstant + branchName
 	pushCommandDetails := execshell.CommandDetails{
 		Arguments: []string{
 			pushSubcommandConstant,
-			"--force-with-lease=" + branchReferencePrefixConstant + branchName + ":" + remoteOID,
+			"--force-with-lease=" + remoteReference + ":" + remoteOID,
 			remoteName,
 			deleteFlagConstant,
-			branchName,
+			remoteReference,
 		},
 		WorkingDirectory: options.WorkingDirectory,
 	}
@@ -402,18 +412,12 @@ func parseRemoteBranches(commandOutput string) (map[string]string, error) {
 	branchSet := make(map[string]string)
 	scanner := bufio.NewScanner(strings.NewReader(commandOutput))
 	for scanner.Scan() {
-		lineText := scanner.Text()
-		lineParts := strings.Fields(lineText)
-		if len(lineParts) != 2 || !validCleanupOID(lineParts[0]) || !strings.HasPrefix(lineParts[1], branchReferencePrefixConstant) {
+		objectID, reference, separated := strings.Cut(scanner.Text(), "\t")
+		branchName, isBranch := strings.CutPrefix(reference, branchReferencePrefixConstant)
+		if !separated || !validCleanupOID(objectID) || !isBranch || branchName == "" || strings.ContainsAny(branchName, "\t\x00") {
 			return nil, errors.New("invalid remote branch record")
 		}
-		referenceName := lineParts[1]
-		branchName := strings.TrimPrefix(referenceName, branchReferencePrefixConstant)
-		branchName = strings.TrimSpace(branchName)
-		if len(branchName) == 0 {
-			continue
-		}
-		branchSet[branchName] = lineParts[0]
+		branchSet[branchName] = objectID
 	}
 
 	if scanError := scanner.Err(); scanError != nil {

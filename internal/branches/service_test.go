@@ -126,7 +126,8 @@ func (executor *fakeCommandExecutor) executeCommand(toolName string, details exe
 			if executor.localAbsent {
 				return execshell.ExecutionResult{}, nil
 			}
-			return execshell.ExecutionResult{StandardOutput: remoteCommitPlaceholderConstant + "\x00\n"}, nil
+			reference := details.Arguments[len(details.Arguments)-1]
+			return execshell.ExecutionResult{StandardOutput: reference + "\x00" + remoteCommitPlaceholderConstant + "\x00\n"}, nil
 		}
 	}
 	commandKey := buildCommandKey(toolName, details.Arguments)
@@ -160,7 +161,8 @@ func (executor *fakeCommandExecutor) executeCommand(toolName string, details exe
 
 func buildCommandKey(toolName string, arguments []string) string {
 	if toolName == gitCommandLabelConstant && len(arguments) == 4 && arguments[0] == "push" && arguments[2] == "--delete" {
-		arguments = append([]string{"push", "--force-with-lease=refs/heads/" + arguments[3] + ":" + remoteCommitPlaceholderConstant}, arguments[1:]...)
+		reference := "refs/heads/" + arguments[3]
+		arguments = []string{"push", "--force-with-lease=" + reference + ":" + remoteCommitPlaceholderConstant, arguments[1], arguments[2], reference}
 	}
 	return fmt.Sprintf(commandKeyTemplateConstant, toolName, commandKeySeparatorConstant, strings.Join(arguments, commandKeySeparatorConstant))
 }

@@ -3,6 +3,7 @@ package history_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -75,8 +76,17 @@ func TestHistoryRejectsUnverifiedPublicationDestinationsBeforeMutation(t *testin
 func TestHistoryReportsPublishedBranchesWhenTagPublicationFails(t *testing.T) {
 	executor := newScriptedGitExecutor()
 	executor.setResponse([]string{"rev-list", "--all", "--", "secrets.txt"}, execshell.ExecutionResult{StandardOutput: "abcd\n"})
-	publicationError := errors.New("tag publication rejected")
-	executor.setError([]string{"push", "--force", "--tags", "origin"}, func(execshell.CommandDetails) error { return publicationError })
+	executor.setResponse([]string{"push", "--force", "--atomic", "--no-follow-tags", "--porcelain", "--all", "origin"}, execshell.ExecutionResult{
+		StandardOutput: " \trefs/heads/source:refs/heads/main\t1111111..2222222\n=\trefs/heads/current:refs/heads/current\t[up to date]\nDone\n",
+	})
+	publicationError := fmt.Errorf("tag publication rejected: %w", execshell.CommandFailedError{Result: execshell.ExecutionResult{
+		ExitCode: 1,
+		StandardOutput: "To origin\n+\trefs/tags/source:refs/tags/accepted\t1111111...2222222 (forced update)\n" +
+			"!\trefs/tags/review:refs/tags/review\t[remote rejected]\n=\trefs/tags/current:refs/tags/current\t[up to date]\n" +
+			"malformed record\n*\trefs/tags/new:refs/tags/new\t[new tag]\n*\trefs/tags/short:refs/tags/truncated",
+		StandardError: "error: failed to push some refs\n",
+	}})
+	executor.setError([]string{"push", "--force", "--atomic", "--no-follow-tags", "--porcelain", "--tags", "origin"}, func(execshell.CommandDetails) error { return publicationError })
 	service := history.NewExecutor(history.Dependencies{GitExecutor: executor, RepositoryManager: stubRepositoryManager{remoteURL: "https://github.com/example/repo.git"}, FileSystem: filesystem.OSFileSystem{}})
 	path, err := shared.NewRepositoryPath(t.TempDir())
 	require.NoError(t, err)
@@ -85,10 +95,65 @@ func TestHistoryReportsPublishedBranchesWhenTagPublicationFails(t *testing.T) {
 	err = service.Execute(context.Background(), buildHistoryOptions(t, path, []string{"secrets.txt"}, &remote, true, true, false))
 	require.ErrorIs(t, err, publicationError)
 	require.ErrorContains(t, err, "branches_published=true tags_published=false")
+	require.ErrorContains(t, err, `confirmed_changed_refs=["refs/heads/main" "refs/tags/accepted" "refs/tags/new"]`)
+	require.ErrorContains(t, err, "Git did not confirm the remote outcome for the tag group")
 	var partial history.PublicationError
 	require.ErrorAs(t, err, &partial)
 	require.True(t, partial.BranchesPublished)
 	require.False(t, partial.TagsPublished)
+	require.Equal(t, []string{"refs/heads/main", "refs/tags/accepted", "refs/tags/new"}, partial.ConfirmedChangedRefs)
+}
+
+func TestHistoryReportsBranchOutcomeAfterFailedPush(t *testing.T) {
+	for _, scenario := range []struct {
+		name        string
+		output      string
+		stderr      string
+		unconfirmed bool
+		changedRefs []string
+	}{
+		{name: "remote lacks atomic support", stderr: "fatal: the receiving end does not support --atomic push", unconfirmed: true},
+		{name: "truncated status", output: "To origin\n \trefs/heads/main:refs/heads/main", stderr: "fatal: the remote end hung up unexpectedly", unconfirmed: true},
+		{name: "unchanged and rejected refs", output: "To origin\n=\trefs/heads/main:refs/heads/main\t[up to date]\n!\trefs/heads/review:refs/heads/review\t[remote rejected]\nDone\n", stderr: "error: failed to push some refs"},
+		{name: "acknowledged update followed by remote failure", output: "To origin\n+\trefs/heads/main:refs/heads/main\t1111111...2222222 (forced update)\n!\trefs/heads/review:refs/heads/review\t[remote failure] (remote failed to report status)\nDone\n", stderr: "error: failed to push some refs", unconfirmed: true, changedRefs: []string{"refs/heads/main"}},
+		{name: "unchanged ref alone", output: "To origin\n=\trefs/heads/main:refs/heads/main\t[up to date]\nDone\n", stderr: "error: failed to push some refs", unconfirmed: true},
+		{name: "unterminated accepted-looking status", output: "To origin\n!\trefs/heads/review:refs/heads/review\t[rejected] (stale info)\n*\trefs/heads/main:refs/heads/main\t[new branch]", stderr: "fatal: the remote end hung up unexpectedly", unconfirmed: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			executor := newScriptedGitExecutor()
+			executor.setResponse([]string{"rev-list", "--all", "--", "secrets.txt"}, execshell.ExecutionResult{StandardOutput: "abcd\n"})
+			command := []string{"push", "--force", "--atomic", "--no-follow-tags", "--porcelain", "--all", "origin"}
+			executor.setError(command, func(details execshell.CommandDetails) error {
+				return execshell.CommandFailedError{
+					Command: execshell.ShellCommand{Name: execshell.CommandGit, Details: details},
+					Result:  execshell.ExecutionResult{ExitCode: 128, StandardOutput: scenario.output, StandardError: scenario.stderr},
+				}
+			})
+			service := history.NewExecutor(history.Dependencies{GitExecutor: executor, RepositoryManager: stubRepositoryManager{remoteURL: "https://github.com/example/repo.git"}, FileSystem: filesystem.OSFileSystem{}})
+			path, err := shared.NewRepositoryPath(t.TempDir())
+			require.NoError(t, err)
+			remote, err := shared.NewRemoteName("origin")
+			require.NoError(t, err)
+			err = service.Execute(t.Context(), buildHistoryOptions(t, path, []string{"secrets.txt"}, &remote, true, true, false))
+			var failure history.PublicationError
+			require.ErrorAs(t, err, &failure)
+			require.False(t, failure.BranchesPublished)
+			require.False(t, failure.TagsPublished)
+			require.Equal(t, scenario.changedRefs, failure.ConfirmedChangedRefs)
+			const unconfirmedText = "Git did not confirm the remote outcome for the branch group"
+			if scenario.unconfirmed {
+				require.ErrorContains(t, err, unconfirmedText)
+			} else {
+				require.NotContains(t, err.Error(), unconfirmedText)
+			}
+			require.ErrorContains(t, err, scenario.stderr)
+			var cause execshell.CommandFailedError
+			require.ErrorAs(t, err, &cause)
+			require.Equal(t, 128, cause.Result.ExitCode)
+			require.NotEmpty(t, executor.commands)
+			require.Equal(t, command, executor.commands[len(executor.commands)-1].Arguments)
+		})
+	}
 }
 
 func TestHistoryRevalidatesRestoredEndpointsBeforePublication(t *testing.T) {
@@ -306,8 +371,8 @@ func TestExecutorRunsFilterRepoAndPush(testInstance *testing.T) {
 
 	require.Contains(testInstance, executedCommands, "fetch --prune --tags origin")
 	require.Contains(testInstance, executedCommands, "filter-repo --path missing.txt --path secrets.txt --invert-paths --prune-empty always --force")
-	require.Contains(testInstance, executedCommands, "push --force --all origin")
-	require.Contains(testInstance, executedCommands, "push --force --tags origin")
+	require.Contains(testInstance, executedCommands, "push --force --atomic --no-follow-tags --porcelain --all origin")
+	require.Contains(testInstance, executedCommands, "push --force --atomic --no-follow-tags --porcelain --tags origin")
 }
 
 func TestExecutorFailsWhenFetchingRemoteRefsFails(testInstance *testing.T) {

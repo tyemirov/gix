@@ -22,6 +22,12 @@ func (executor *retagActionExecutor) ExecuteGit(_ context.Context, details execs
 		return execshell.ExecutionResult{StandardOutput: "false\n"}, nil
 	case "rev-parse", "show-ref":
 		return execshell.ExecutionResult{StandardOutput: strings.Repeat("1", 40) + "\n"}, nil
+	case "symbolic-ref":
+		return execshell.ExecutionResult{}, execshell.CommandFailedError{Result: execshell.ExecutionResult{ExitCode: 1}}
+	case "--no-pager":
+		if len(details.Arguments) >= 3 && details.Arguments[1] == "remote" && details.Arguments[2] == "get-url" {
+			return execshell.ExecutionResult{StandardOutput: "https://github.com/example/repository.git\n"}, nil
+		}
 	case "mktag":
 		return execshell.ExecutionResult{StandardOutput: strings.Repeat("2", 40) + "\n"}, nil
 	case "var":
@@ -61,4 +67,33 @@ func TestHandleReleaseRetagExecutesService(t *testing.T) {
 	require.NoError(t, handleReleaseRetagAction(context.Background(), environment, repository, parameters))
 	require.Contains(t, buffer.String(), "RETAGGED")
 	require.True(t, len(executor.commands) >= 4)
+}
+
+func TestHandleReleaseRetagPreservesLiteralMappingReferences(t *testing.T) {
+	const tag = "v1.0.0\u00a0"
+	const target = "release\u00a0"
+	for _, scenario := range []struct {
+		name       string
+		parameters map[string]any
+	}{
+		{name: "workflow map", parameters: map[string]any{
+			"mappings": []any{map[string]any{"tag": tag, "target": target}},
+		}},
+		{name: "typed options", parameters: ReleaseRetagActionOptions{
+			Mappings: []ReleaseRetagMappingOptions{{TagName: tag, TargetReference: target}},
+		}.Options()},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			executor := &retagActionExecutor{}
+			environment := &Environment{GitExecutor: executor}
+			repository := &RepositoryState{Path: t.TempDir()}
+			require.NoError(t, handleReleaseRetagAction(t.Context(), environment, repository, scenario.parameters))
+			var commands [][]string
+			for _, command := range executor.commands {
+				commands = append(commands, command.Arguments)
+			}
+			require.Contains(t, commands, []string{"check-ref-format", "refs/tags/" + tag})
+			require.Contains(t, commands, []string{"rev-parse", "--verify", "--end-of-options", target + "^{commit}"})
+		})
+	}
 }

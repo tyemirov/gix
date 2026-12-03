@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -51,6 +53,11 @@ func TestWebAuditOperationRetainsResultForIdempotentRetry(t *testing.T) {
 	require.NotEmpty(t, first.Header().Get("Location"))
 	repeated := operationRequest(server, context.Background(), "operation-one", operationTestBody)
 	require.Equal(t, first.Body.String(), repeated.Body.String())
+	canceledContext, cancel := context.WithCancel(t.Context())
+	cancel()
+	canceledRetry := operationRequest(server, canceledContext, "operation-one", operationTestBody)
+	require.Equal(t, first.Code, canceledRetry.Code, canceledRetry.Body.String())
+	require.Equal(t, first.Body.String(), canceledRetry.Body.String())
 	require.EqualValues(t, 1, calls.Load())
 	read := httptest.NewRecorder()
 	server.Handler().ServeHTTP(read, httptest.NewRequest(http.MethodGet, first.Header().Get("Location"), nil))
@@ -59,6 +66,92 @@ func TestWebAuditOperationRetainsResultForIdempotentRetry(t *testing.T) {
 	changed := operationRequest(server, context.Background(), "operation-one", strings.Replace(operationTestBody, `"one"`, `"two"`, 1))
 	require.Equal(t, http.StatusConflict, changed.Code)
 	require.EqualValues(t, 1, calls.Load())
+}
+
+func TestWebAuditOperationReplaysAfterPathsBecomeAliases(t *testing.T) {
+	firstPath, secondPath, body := auditOperationTwoPaths(t)
+	var calls atomic.Int32
+	server := operationTestServer(t, func(context.Context, AuditChangeApplyRequest) AuditChangeApplyResponse {
+		calls.Add(1)
+		return AuditChangeApplyResponse{}
+	})
+	first := operationRequest(server, t.Context(), "original", body)
+	require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
+	require.NoError(t, os.Remove(secondPath))
+	require.NoError(t, os.Symlink(firstPath, secondPath))
+
+	replayed := operationRequest(server, t.Context(), "original", body)
+	require.Equal(t, first.Code, replayed.Code, replayed.Body.String())
+	require.Equal(t, first.Header().Get("Location"), replayed.Header().Get("Location"))
+	require.JSONEq(t, first.Body.String(), replayed.Body.String())
+
+	newOperation := operationRequest(server, t.Context(), "new", body)
+	require.Equal(t, http.StatusUnprocessableEntity, newOperation.Code, newOperation.Body.String())
+	require.Empty(t, newOperation.Header().Get("Location"))
+	require.EqualValues(t, 1, calls.Load())
+}
+
+func TestWebAuditOperationValidatesQueuedPathsAtDispatch(t *testing.T) {
+	firstPath, secondPath, body := auditOperationTwoPaths(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	server := operationTestServer(t, func(ctx context.Context, request AuditChangeApplyRequest) AuditChangeApplyResponse {
+		if calls.Add(1) == 1 {
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return AuditChangeApplyResponse{}
+	})
+	blocker, queued := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
+	go func() { blocker <- operationRequest(server, ctx, "blocker", operationTestBody) }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	go func() { queued <- operationRequest(server, ctx, "queued", body) }()
+	require.Eventually(t, func() bool {
+		server.operations.mu.Lock()
+		defer server.operations.mu.Unlock()
+		return server.operations.byKey["queued"] != nil
+	}, time.Second, time.Millisecond)
+	require.NoError(t, os.Remove(secondPath))
+	require.NoError(t, os.Symlink(firstPath, secondPath))
+	close(release)
+	require.Equal(t, http.StatusCreated, (<-blocker).Code)
+
+	rejected := <-queued
+	require.Equal(t, http.StatusUnprocessableEntity, rejected.Code, rejected.Body.String())
+	require.Empty(t, rejected.Header().Get("Location"))
+	var failure APIError
+	require.NoError(t, json.Unmarshal(rejected.Body.Bytes(), &failure))
+	require.Equal(t, "invalid_operation", failure.Code)
+	require.EqualValues(t, 1, calls.Load())
+
+	require.NoError(t, os.Remove(secondPath))
+	require.NoError(t, os.Mkdir(secondPath, 0o755))
+	retried := operationRequest(server, ctx, "queued", body)
+	require.Equal(t, http.StatusCreated, retried.Code, retried.Body.String())
+	require.EqualValues(t, 2, calls.Load())
+}
+
+func auditOperationTwoPaths(t *testing.T) (string, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	firstPath, secondPath := filepath.Join(root, "first"), filepath.Join(root, "second")
+	require.NoError(t, os.Mkdir(firstPath, 0o755))
+	require.NoError(t, os.Mkdir(secondPath, 0o755))
+	body, err := json.Marshal(AuditChangeApplyRequest{Changes: []AuditQueuedChange{
+		{ID: "first", Kind: AuditChangeKindCommitChanges, Path: firstPath},
+		{ID: "second", Kind: AuditChangeKindCommitChanges, Path: secondPath},
+	}})
+	require.NoError(t, err)
+	return firstPath, secondPath, string(body)
 }
 
 func TestWebAuditOperationValidatesBeforeCallback(t *testing.T) {
@@ -70,6 +163,7 @@ func TestWebAuditOperationValidatesBeforeCallback(t *testing.T) {
 	for _, scenario := range []struct{ key, body string }{
 		{"", operationTestBody},
 		{"invalid", `{"changes":[]}`},
+		{"relative", `{"changes":[{"id":"valid","kind":"delete_folder","path":"/tmp/first","confirm_delete":true},{"id":"invalid","kind":"delete_folder","path":"../second","confirm_delete":true}]}`},
 		{"unknown", `{"changes":[{"id":"x","kind":"delete_folder","path":"/tmp/a","confirm_delete":true,"unexpected":true}]}`},
 	} {
 		response := operationRequest(server, context.Background(), scenario.key, scenario.body)

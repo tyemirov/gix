@@ -279,7 +279,7 @@ func handleReleaseRetagAction(ctx context.Context, environment *Environment, rep
 	for _, entry := range mappingEntries {
 		entryReader := newOptionReader(entry)
 
-		tagValue, tagExists, tagError := entryReader.stringValue(actionOptionTagKeyConstant)
+		tagValue, tagExists, tagError := entryReader.rawStringValue(actionOptionTagKeyConstant)
 		if tagError != nil {
 			return tagError
 		}
@@ -287,7 +287,7 @@ func handleReleaseRetagAction(ctx context.Context, environment *Environment, rep
 			return errors.New("retag mapping requires 'tag'")
 		}
 
-		targetValue, targetExists, targetError := entryReader.stringValue(actionOptionTargetKeyConstant)
+		targetValue, targetExists, targetError := entryReader.rawStringValue(actionOptionTargetKeyConstant)
 		if targetError != nil {
 			return targetError
 		}

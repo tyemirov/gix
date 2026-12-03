@@ -55,6 +55,7 @@ type stubGitManager struct {
 	cleanWorktree       bool
 	branchName          string
 	remoteURL           string
+	remoteURLs          map[string]string
 	panicOnBranchLookup bool
 	worktreeEntries     []string
 	statusError         error
@@ -86,6 +87,9 @@ func (manager stubGitManager) GetCurrentBranch(ctx context.Context, repositoryPa
 }
 
 func (manager stubGitManager) GetRemoteURL(ctx context.Context, repositoryPath string, remoteName string) (string, error) {
+	if manager.remoteURLs != nil {
+		return manager.remoteURLs[repositoryPath], manager.remoteError
+	}
 	return manager.remoteURL, manager.remoteError
 }
 
@@ -493,27 +497,102 @@ func TestServiceRunUsesRelativeFolderNames(testInstance *testing.T) {
 	require.Equal(testInstance, expectedOutput, outputBuffer.String())
 }
 
+func TestAuditReportsGitHubRepositoriesInMixedRoot(t *testing.T) {
+	root := t.TempDir()
+	githubPath := filepath.Join(root, "github")
+	githubCasePath := filepath.Join(root, "github-case")
+	gitlabPath := filepath.Join(root, "gitlab")
+	gitlabSSHPath := filepath.Join(root, "gitlab-ssh")
+	localPath := filepath.Join(root, "local")
+	otherHostPath := filepath.Join(root, "other-host")
+	output := &bytes.Buffer{}
+	service := audit.NewService(
+		stubDiscoverer{repositories: []string{githubPath, githubCasePath, gitlabPath, gitlabSSHPath, localPath, otherHostPath}},
+		stubGitManager{cleanWorktree: true, remoteURLs: map[string]string{
+			githubPath:     "https://github.com/owner/project.git",
+			githubCasePath: "https://GitHub.COM/owner/project.git",
+			gitlabPath:     "https://gitlab.com/owner/group/project.git",
+			gitlabSSHPath:  "git@gitlab.com:owner/group/project.git",
+			localPath:      filepath.Join(root, "github.com", "mirror.git"),
+			otherHostPath:  "https://github.com.example.org/owner/project.git",
+		}},
+		stubGitExecutor{outputs: map[string]execshell.ExecutionResult{"rev-parse --is-inside-work-tree": {StandardOutput: "true"}}},
+		stubGitHubResolver{metadata: githubcli.RepositoryMetadata{NameWithOwner: "owner/project", DefaultBranch: "main"}},
+		output, &bytes.Buffer{},
+	)
+	options := audit.CommandOptions{Roots: []string{root}, InspectionDepth: audit.InspectionDepthMinimal, ReportFormat: audit.ReportFormatCSV}
+	require.NoError(t, service.Run(context.Background(), options))
+	require.Equal(t, auditServiceCSVHeader+"github,owner/project,configured,no,main,,n/a,https,yes,no,\n"+
+		"github-case,owner/project,configured,no,main,,n/a,https,yes,no,\n", output.String())
+}
+
 func TestAuditReportsUnavailableInspectionEvidence(t *testing.T) {
+	worktreeFailure := errors.New("index unavailable")
+	remoteFailure := errors.New("config unreadable")
+	metadataFailure := errors.New("metadata unavailable")
 	for _, scenario := range []struct {
-		name     string
-		manager  stubGitManager
-		resolver audit.GitHubMetadataResolver
+		name      string
+		manager   stubGitManager
+		resolver  audit.GitHubMetadataResolver
+		wantCause error
+		wantError string
 	}{
-		{name: "status failed", manager: stubGitManager{statusError: errors.New("index unavailable")}},
-		{name: "remote failed", manager: stubGitManager{cleanWorktree: true, remoteError: errors.New("config unreadable")}},
-		{name: "metadata failed", manager: stubGitManager{cleanWorktree: true, remoteURL: "https://github.com/owner/project.git"}, resolver: stubGitHubResolver{err: errors.New("metadata unavailable")}},
-		{name: "unsupported remote", manager: stubGitManager{cleanWorktree: true, remoteURL: "https://gitlab.com/owner/project.git"}},
+		{name: "status failed", manager: stubGitManager{remoteURL: "https://gitlab.com/owner/project.git", statusError: worktreeFailure}, wantCause: worktreeFailure},
+		{name: "remote failed", manager: stubGitManager{cleanWorktree: true, remoteError: remoteFailure}, wantCause: remoteFailure},
+		{name: "metadata failed", manager: stubGitManager{cleanWorktree: true, remoteURL: "https://github.com/owner/project.git"}, resolver: stubGitHubResolver{err: metadataFailure}, wantCause: metadataFailure},
+		{name: "metadata canceled", manager: stubGitManager{cleanWorktree: true, remoteURL: "https://github.com/owner/project.git"}, resolver: stubGitHubResolver{err: context.Canceled}, wantCause: context.Canceled},
+		{name: "malformed GitHub owner and repository", manager: stubGitManager{cleanWorktree: true, remoteURL: "https://github.com/owner"}, wantError: "parse origin remote"},
+		{name: "malformed GitHub URL syntax", manager: stubGitManager{cleanWorktree: true, remoteURL: "https://github.com/owner/project%FF%"}, wantError: "parse origin remote"},
+		{name: "malformed other host URL syntax", manager: stubGitManager{cleanWorktree: true, remoteURL: "https:///owner/project.git"}, wantError: "parse origin remote"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			output := &bytes.Buffer{}
 			service := audit.NewService(stubDiscoverer{repositories: []string{"/repo"}}, scenario.manager,
-				stubGitExecutor{outputs: map[string]execshell.ExecutionResult{"rev-parse --is-inside-work-tree": {StandardOutput: "true"}}},
-				scenario.resolver, &bytes.Buffer{}, &bytes.Buffer{})
-			inspections, err := service.DiscoverInspections(context.Background(), []string{"/repo"}, false, false, audit.InspectionDepthMinimal)
-			require.Error(t, err)
-			require.Contains(t, err.Error(), "/repo")
-			require.Empty(t, inspections)
+				stubGitExecutor{outputs: map[string]execshell.ExecutionResult{
+					"rev-parse --is-inside-work-tree": {StandardOutput: "true"},
+					"remote":                          {StandardOutput: "origin\n"},
+				}},
+				scenario.resolver, output, &bytes.Buffer{})
+			options := audit.CommandOptions{Roots: []string{"/repo"}, InspectionDepth: audit.InspectionDepthMinimal, ReportFormat: audit.ReportFormatCSV}
+			err := service.Run(context.Background(), options)
+			var inspectionError audit.InspectionError
+			require.ErrorAs(t, err, &inspectionError)
+			require.Equal(t, "/repo", inspectionError.Path)
+			if scenario.wantCause != nil {
+				require.ErrorIs(t, err, scenario.wantCause)
+			} else {
+				require.ErrorContains(t, err, scenario.wantError)
+			}
+			require.Empty(t, output.String())
 		})
 	}
+}
+
+func TestAuditReportsCancellationDuringExcludedOriginInspection(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	root := t.TempDir()
+	output := &bytes.Buffer{}
+	manager := cancelingOriginManager{
+		stubGitManager: stubGitManager{cleanWorktree: true, remoteURL: "https://gitlab.com/owner/project.git"},
+		cancel:         cancel,
+	}
+	service := audit.NewService(stubDiscoverer{repositories: []string{root}}, manager,
+		stubGitExecutor{outputs: map[string]execshell.ExecutionResult{"rev-parse --is-inside-work-tree": {StandardOutput: "true"}}},
+		nil, output, &bytes.Buffer{})
+	options := audit.CommandOptions{Roots: []string{root}, InspectionDepth: audit.InspectionDepthMinimal, ReportFormat: audit.ReportFormatCSV}
+	require.ErrorIs(t, service.Run(ctx, options), context.Canceled)
+	require.Empty(t, output.String())
+}
+
+type cancelingOriginManager struct {
+	stubGitManager
+	cancel context.CancelFunc
+}
+
+func (manager cancelingOriginManager) GetRemoteURL(ctx context.Context, repositoryPath string, remoteName string) (string, error) {
+	manager.cancel()
+	return manager.stubGitManager.GetRemoteURL(ctx, repositoryPath, remoteName)
 }
 
 func TestAuditReportsKnownRepositoryProbeFailure(t *testing.T) {

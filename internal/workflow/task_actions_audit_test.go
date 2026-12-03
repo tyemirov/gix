@@ -31,6 +31,9 @@ func (discoverer *stubRepositoryDiscoverer) DiscoverRepositories(roots []string)
 type stubGitExecutor struct{}
 
 func (executor *stubGitExecutor) ExecuteGit(ctx context.Context, details execshell.CommandDetails) (execshell.ExecutionResult, error) {
+	if len(details.Arguments) == 3 && details.Arguments[2] == "--show-prefix" {
+		return execshell.ExecutionResult{StandardOutput: "true\n\n"}, nil
+	}
 	return execshell.ExecutionResult{StandardOutput: "true"}, nil
 }
 

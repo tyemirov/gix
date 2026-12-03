@@ -704,19 +704,20 @@ type stubWorkflowGitExecutor struct {
 func newStubWorkflowGitExecutor() *stubWorkflowGitExecutor {
 	return &stubWorkflowGitExecutor{
 		responses: map[string]execshell.ExecutionResult{
-			"rev-parse --is-inside-work-tree":             {StandardOutput: "true\n"},
-			"status --porcelain=v1 -z":                    {StandardOutput: ""},
-			"remote get-url origin":                       {StandardOutput: "https://github.com/canonical/example.git\n"},
-			"symbolic-ref --quiet --short HEAD":           {StandardOutput: "main\n"},
-			"ls-remote --symref origin HEAD":              {StandardOutput: "ref: refs/heads/main HEAD\n"},
-			"remote update":                               {StandardOutput: ""},
-			"for-each-ref --format=%(upstream:short)":     {StandardOutput: "origin/main\n"},
-			"rev-parse HEAD":                              {StandardOutput: "deadbeef\n"},
-			"rev-parse origin/main":                       {StandardOutput: "deadbeef\n"},
-			"rev-parse --abbrev-ref @{-1}":                {StandardOutput: "main\n"},
-			"symbolic-ref HEAD":                           {StandardOutput: "refs/heads/main\n"},
-			"symbolic-ref refs/remotes/origin/HEAD":       {StandardOutput: "ref: refs/remotes/origin/main\n"},
-			"rev-parse --verify refs/remotes/origin/main": {StandardOutput: "deadbeef\n"},
+			"rev-parse --is-inside-work-tree":               {StandardOutput: "true\n"},
+			"rev-parse --is-inside-work-tree --show-prefix": {StandardOutput: "true\n\n"},
+			"status --porcelain=v1 -z":                      {StandardOutput: ""},
+			"remote get-url origin":                         {StandardOutput: "https://github.com/canonical/example.git\n"},
+			"symbolic-ref --quiet --short HEAD":             {StandardOutput: "main\n"},
+			"ls-remote --symref origin HEAD":                {StandardOutput: "ref: refs/heads/main HEAD\n"},
+			"remote update":                                 {StandardOutput: ""},
+			"for-each-ref --format=%(upstream:short)":       {StandardOutput: "origin/main\n"},
+			"rev-parse HEAD":                                {StandardOutput: "deadbeef\n"},
+			"rev-parse origin/main":                         {StandardOutput: "deadbeef\n"},
+			"rev-parse --abbrev-ref @{-1}":                  {StandardOutput: "main\n"},
+			"symbolic-ref HEAD":                             {StandardOutput: "refs/heads/main\n"},
+			"symbolic-ref refs/remotes/origin/HEAD":         {StandardOutput: "ref: refs/remotes/origin/main\n"},
+			"rev-parse --verify refs/remotes/origin/main":   {StandardOutput: "deadbeef\n"},
 		},
 	}
 }

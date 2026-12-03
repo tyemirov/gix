@@ -247,16 +247,9 @@ func stageStrictSyncLiteralPaths(ctx context.Context, executor shared.GitExecuto
 }
 
 func captureStrictSyncDirtyClusterCheckpoint(ctx context.Context, executor shared.GitExecutor, repositoryPath string) (strictSyncDirtyClusterCheckpoint, error) {
-	indexPathResult, indexPathErr := executor.ExecuteGit(ctx, execshell.CommandDetails{
-		Arguments:        []string{gitRevParseSubcommandConstant, gitPathFlagConstant, gitIndexPathNameConstant},
-		WorkingDirectory: repositoryPath,
-	})
+	indexPath, indexPathErr := resolveCheckoutIndexPath(ctx, executor, repositoryPath)
 	if indexPathErr != nil {
 		return strictSyncDirtyClusterCheckpoint{}, fmt.Errorf(strictSyncDirtyClusterCaptureTemplate, repositoryPath, indexPathErr)
-	}
-	indexPath, indexPathResolveErr := resolveStrictSyncIndexPath(repositoryPath, indexPathResult.StandardOutput)
-	if indexPathResolveErr != nil {
-		return strictSyncDirtyClusterCheckpoint{}, fmt.Errorf(strictSyncDirtyClusterCaptureTemplate, repositoryPath, indexPathResolveErr)
 	}
 	index, indexErr := captureStrictSyncSemanticIndex(ctx, executor, repositoryPath)
 	if indexErr != nil {
@@ -369,6 +362,17 @@ func captureStrictSyncSemanticIndex(ctx context.Context, executor shared.GitExec
 		IntentToAddDiff: intentToAddResult.StandardOutput,
 		ResolveUndo:     resolveUndoResult.StandardOutput,
 	}, nil
+}
+
+func resolveCheckoutIndexPath(ctx context.Context, executor shared.GitExecutor, repositoryPath string) (string, error) {
+	result, err := executor.ExecuteGit(ctx, execshell.CommandDetails{
+		Arguments:        []string{gitRevParseSubcommandConstant, gitPathFlagConstant, gitIndexPathNameConstant},
+		WorkingDirectory: repositoryPath,
+	})
+	if err != nil {
+		return "", err
+	}
+	return resolveStrictSyncIndexPath(repositoryPath, result.StandardOutput)
 }
 
 func resolveStrictSyncIndexPath(repositoryPath string, output string) (string, error) {

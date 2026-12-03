@@ -10,7 +10,7 @@ type DirectoryBrowser func(context.Context, string) DirectoryListing
 // AuditInspector resolves typed audit rows for explicit roots.
 type AuditInspector func(context.Context, AuditInspectionRequest) AuditInspectionResponse
 
-// AuditChangeExecutor applies queued audit changes.
+// AuditChangeExecutor applies a validated batch of queued audit changes.
 type AuditChangeExecutor func(context.Context, AuditChangeApplyRequest) AuditChangeApplyResponse
 
 // ServerOptions configures the local web server.

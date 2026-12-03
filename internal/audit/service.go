@@ -57,8 +57,6 @@ func (service *Service) Run(executionContext context.Context, options CommandOpt
 
 // DiscoverInspections collects repository inspections for the provided roots.
 func (service *Service) DiscoverInspections(executionContext context.Context, roots []string, includeAll bool, debug bool, inspectionDepth InspectionDepth) ([]RepositoryInspection, error) {
-	normalizedDepth := normalizeInspectionDepth(inspectionDepth)
-
 	normalizedRoots, rootsNormalizationError := normalizeRepositoryPaths(roots)
 	if rootsNormalizationError != nil {
 		return nil, rootsNormalizationError
@@ -103,8 +101,8 @@ func (service *Service) DiscoverInspections(executionContext context.Context, ro
 	var failures []error
 
 	for _, repositoryPath := range candidatePaths {
-		if err := executionContext.Err(); err != nil {
-			return inspections, errors.Join(append(failures, err)...)
+		if executionContext.Err() != nil {
+			break
 		}
 		if includeAll && isPathWithinRepository(repositoryPath, repositoryRootSet) {
 			continue
@@ -130,17 +128,36 @@ func (service *Service) DiscoverInspections(executionContext context.Context, ro
 			continue
 		}
 
-		inspection, inspectError := service.inspectRepository(executionContext, repositoryPath, normalizedDepth)
+		inspection, inspectError := service.InspectWorktree(executionContext, repositoryPath, inspectionDepth)
 		if inspectError != nil {
-			failures = append(failures, InspectionError{Path: repositoryPath, Operation: "state", Cause: inspectError})
+			failures = append(failures, inspectError)
+			continue
+		}
+		if inspection == nil {
 			continue
 		}
 
 		inspection.FolderName = folderName
-		inspections = append(inspections, inspection)
+		inspections = append(inspections, *inspection)
 	}
 
-	return inspections, errors.Join(failures...)
+	err := errors.Join(failures...)
+	if cancellation := executionContext.Err(); cancellation != nil && !errors.Is(err, cancellation) {
+		err = errors.Join(err, cancellation)
+	}
+	return inspections, err
+}
+
+// InspectWorktree inspects a verified worktree root. An unsupported origin yields no inspection.
+func (service *Service) InspectWorktree(ctx context.Context, repositoryPath string, depth InspectionDepth) (*RepositoryInspection, error) {
+	inspection, err := service.inspectRepository(ctx, repositoryPath, normalizeInspectionDepth(depth))
+	if errors.Is(err, errNonGitHubOrigin) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, InspectionError{Path: repositoryPath, Operation: "state", Cause: err}
+	}
+	return &inspection, nil
 }
 
 func deduplicatePaths(paths []string) []string {
@@ -252,16 +269,10 @@ func (service *Service) inspectRepository(executionContext context.Context, repo
 		}, nil
 	}
 
-	if !strings.Contains(strings.ToLower(originURL), githubHostConstant) {
-		return RepositoryInspection{}, errors.New(notGitHubRemoteMessageConstant)
-	}
-
-	originOwnerRepo, ownerError := canonicalizeOwnerRepo(originURL)
+	originOwnerRepo, remoteProtocol, ownerError := parseGitHubOrigin(originURL)
 	if ownerError != nil {
 		return RepositoryInspection{}, fmt.Errorf("parse origin remote: %w", ownerError)
 	}
-
-	remoteProtocol := detectRemoteProtocol(originURL)
 
 	canonicalOwnerRepo := ""
 	remoteDefaultBranch := ""

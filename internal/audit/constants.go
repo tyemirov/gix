@@ -25,5 +25,4 @@ const (
 	csvHeaderDirtyFiles                         = "dirty_files"
 	gitIsInsideWorkTreeFlagConstant             = "--is-inside-work-tree"
 	gitTrueOutputConstant                       = "true"
-	notGitHubRemoteMessageConstant              = "not a github remote"
 )

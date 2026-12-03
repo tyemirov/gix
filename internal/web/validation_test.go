@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -58,8 +59,9 @@ func TestAuditChangeBatchRejectsDeletionOverlapAndPathAliases(t *testing.T) {
 			body, err := json.Marshal(AuditChangeApplyRequest{Changes: scenario.changes})
 			require.NoError(t, err)
 			response := operationRequest(server, context.Background(), scenario.name, string(body))
-			require.Equal(t, 422, response.Code, response.Body.String())
+			require.Equal(t, http.StatusUnprocessableEntity, response.Code, response.Body.String())
 			require.Empty(t, server.operations.byKey)
+			require.Empty(t, server.operations.byID)
 		})
 	}
 }
@@ -70,9 +72,15 @@ func TestAuditChangeValidationPreservesSymlinkDeletionTarget(t *testing.T) {
 	require.NoError(t, os.Mkdir(target, 0o755))
 	link := filepath.Join(root, "selected-link")
 	require.NoError(t, os.Symlink(target, link))
-	normalized, err := ValidateAuditChangeRequest(AuditChangeApplyRequest{
+	server := operationTestServer(t, func(_ context.Context, request AuditChangeApplyRequest) AuditChangeApplyResponse {
+		require.Len(t, request.Changes, 1)
+		require.Equal(t, link, request.Changes[0].Path)
+		return AuditChangeApplyResponse{}
+	})
+	body, err := json.Marshal(AuditChangeApplyRequest{
 		Changes: []AuditQueuedChange{{ID: "link", Kind: AuditChangeKindDeleteFolder, Path: link, ConfirmDelete: true}},
 	})
 	require.NoError(t, err)
-	require.Equal(t, link, normalized.Changes[0].Path)
+	response := operationRequest(server, t.Context(), "delete-link", string(body))
+	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 }

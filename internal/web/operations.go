@@ -5,7 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"sync"
 )
@@ -22,6 +22,7 @@ type auditOperationRecord struct {
 	done     chan struct{}
 	response AuditChangeApplyResponse
 	status   int
+	err      error
 }
 
 type auditOperationService struct {
@@ -51,44 +52,53 @@ func (service *auditOperationService) apply(ctx context.Context, key string, req
 	if existing, ok := service.byKey[key]; ok {
 		service.mu.Unlock()
 		if existing.digest != digest {
-			return AuditChangeApplyResponse{}, http.StatusConflict, fmt.Errorf("idempotency key already identifies a different operation")
+			return AuditChangeApplyResponse{}, http.StatusConflict, errors.New("idempotency key already identifies a different operation")
 		}
 		select {
 		case <-existing.done:
-			return existing.response, existing.status, nil
 		case <-ctx.Done():
-			return AuditChangeApplyResponse{}, http.StatusRequestTimeout, ctx.Err()
+			select {
+			case <-existing.done:
+			default:
+				return AuditChangeApplyResponse{}, http.StatusRequestTimeout, ctx.Err()
+			}
 		}
+		return existing.response, existing.status, existing.err
 	}
-	id := rand.Text()
-	record := &auditOperationRecord{
-		digest: digest, done: make(chan struct{}),
-		response: AuditChangeApplyResponse{OperationID: id, Status: "running"},
-	}
-	service.byKey[key], service.byID[id] = record, record
+	record := &auditOperationRecord{digest: digest, done: make(chan struct{})}
+	service.byKey[key] = record
 	service.mu.Unlock()
 
-	response, status := service.executeSerialized(ctx, request)
-	response.OperationID = id
+	response, status, err := service.executeSerialized(ctx, request)
 	service.mu.Lock()
-	record.response, record.status = response, status
+	if err != nil {
+		delete(service.byKey, key)
+	} else {
+		response.OperationID = rand.Text()
+		service.byID[response.OperationID] = record
+	}
+	record.response, record.status, record.err = response, status, err
 	close(record.done)
 	service.mu.Unlock()
-	return response, status, nil
+	return response, status, err
 }
 
-func (service *auditOperationService) executeSerialized(ctx context.Context, request AuditChangeApplyRequest) (AuditChangeApplyResponse, int) {
-	if ctx.Err() != nil {
-		return canceledAuditOperation(request, ctx.Err()), http.StatusRequestTimeout
-	}
+func (service *auditOperationService) executeSerialized(ctx context.Context, request AuditChangeApplyRequest) (AuditChangeApplyResponse, int, error) {
 	select {
 	case service.gate <- struct{}{}:
 		defer func() { <-service.gate }()
 	case <-ctx.Done():
-		return canceledAuditOperation(request, ctx.Err()), http.StatusRequestTimeout
+		return canceledAuditOperation(request, ctx.Err()), http.StatusRequestTimeout, nil
 	}
-	if ctx.Err() != nil {
-		return canceledAuditOperation(request, ctx.Err()), http.StatusRequestTimeout
+	if err := ctx.Err(); err != nil {
+		return canceledAuditOperation(request, err), http.StatusRequestTimeout, nil
+	}
+	validationError := validateAuditChangePaths(ctx, request)
+	if err := ctx.Err(); err != nil {
+		return canceledAuditOperation(request, err), http.StatusRequestTimeout, nil
+	}
+	if validationError != nil {
+		return AuditChangeApplyResponse{}, http.StatusUnprocessableEntity, validationError
 	}
 
 	response := service.execute(ctx, request)
@@ -105,7 +115,7 @@ func (service *auditOperationService) executeSerialized(ctx context.Context, req
 	if ctx.Err() != nil {
 		response.Status, status = "canceled", http.StatusRequestTimeout
 	}
-	return response, status
+	return response, status, nil
 }
 
 func canceledAuditOperation(request AuditChangeApplyRequest, err error) AuditChangeApplyResponse {

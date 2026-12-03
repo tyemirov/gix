@@ -276,6 +276,50 @@ func TestShellExecutorPreservesCompletedOutcomeWhenCancellationRacesReturn(testI
 	}
 }
 
+func TestShellExecutorRedactsSensitiveFailureOutput(t *testing.T) {
+	const endpoint = "https://fixture-user:fixture-placeholder@example.invalid/repository.git"
+	for _, mode := range []struct {
+		name          string
+		humanReadable bool
+	}{
+		{name: "structured"},
+		{name: "human-readable", humanReadable: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			core, logs := observer.New(zap.DebugLevel)
+			runner := &recordingCommandRunner{executionResult: execshell.ExecutionResult{
+				StandardOutput: "remote " + endpoint,
+				StandardError:  "push rejected by " + endpoint,
+				ExitCode:       1,
+			}}
+			executor, err := execshell.NewShellExecutor(zap.New(core), runner, mode.humanReadable)
+			require.NoError(t, err)
+			command := execshell.CommandDetails{
+				Arguments: []string{"push", "configured-remote"}, WorkingDirectory: testWorkingDirectoryConstant,
+				FailureOutputRedactions: []string{endpoint},
+			}
+			_, err = executor.ExecuteGit(t.Context(), command)
+			var failure execshell.CommandFailedError
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, 1, failure.Result.ExitCode)
+			require.Equal(t, "remote [redacted]", failure.Result.StandardOutput)
+			require.Equal(t, "push rejected by [redacted]", failure.Result.StandardError)
+			logged := logs.FilterLevelExact(zap.WarnLevel).All()
+			require.Len(t, logged, 1)
+			if mode.humanReadable {
+				require.Contains(t, logged[0].Message, "push rejected by [redacted]")
+			} else {
+				require.Equal(t, "push rejected by [redacted]", logged[0].ContextMap()["stderr"])
+			}
+
+			runner.executionResult.ExitCode = 0
+			result, err := executor.ExecuteGit(t.Context(), command)
+			require.NoError(t, err)
+			require.Equal(t, "remote "+endpoint, result.StandardOutput)
+		})
+	}
+}
+
 func TestShellExecutorHumanReadableLogging(testInstance *testing.T) {
 	testCases := []struct {
 		name             string

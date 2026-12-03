@@ -141,10 +141,14 @@ func (options ReleaseRetagActionOptions) Options() map[string]any {
 		for mappingIndex := range options.Mappings {
 			mapping := options.Mappings[mappingIndex]
 			mappingOptions := compactStringOptions(map[string]string{
-				actionOptionTagKeyConstant:     mapping.TagName,
-				actionOptionTargetKeyConstant:  mapping.TargetReference,
 				actionOptionMessageKeyConstant: mapping.Message,
 			})
+			if mapping.TagName != "" {
+				mappingOptions[actionOptionTagKeyConstant] = mapping.TagName
+			}
+			if mapping.TargetReference != "" {
+				mappingOptions[actionOptionTargetKeyConstant] = mapping.TargetReference
+			}
 			mappings = append(mappings, mappingOptions)
 		}
 		serialized[actionOptionMappingsKeyConstant] = mappings

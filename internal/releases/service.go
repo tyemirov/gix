@@ -2,8 +2,11 @@ package releases
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
 	"strconv"
 	"strings"
 
@@ -25,6 +28,10 @@ const (
 	gitRevParseSubcommandConstant               = "rev-parse"
 	gitTerminalPromptEnvironmentNameConstant    = "GIT_TERMINAL_PROMPT"
 	gitTerminalPromptEnvironmentDisableConstant = "0"
+	gitNoReplaceObjectsEnvironmentNameConstant  = "GIT_NO_REPLACE_OBJECTS"
+	gitTagRefPrefixConstant                     = "refs/tags/"
+	retagMappingPadding                         = " \t\r\n\v\f"
+	gitConfigCountEnvironmentName               = "GIT_CONFIG_COUNT"
 )
 
 // ErrRepositoryPathRequired indicates the repository path option was empty.
@@ -175,10 +182,17 @@ func (service *Service) Retag(ctx context.Context, options RetagOptions) ([]Reta
 	if _, err := shared.NewRemoteName(remote); err != nil {
 		return nil, fmt.Errorf("retag remote: %w", err)
 	}
-	environment := map[string]string{gitTerminalPromptEnvironmentNameConstant: gitTerminalPromptEnvironmentDisableConstant}
-	run := func(input []byte, arguments ...string) (string, error) {
-		result, err := service.executor.ExecuteGit(ctx, execshell.CommandDetails{Arguments: arguments, WorkingDirectory: path, EnvironmentVariables: environment, StandardInput: input})
+	environment := map[string]string{
+		gitTerminalPromptEnvironmentNameConstant:   gitTerminalPromptEnvironmentDisableConstant,
+		gitNoReplaceObjectsEnvironmentNameConstant: "1",
+	}
+	runGit := func(details execshell.CommandDetails) (string, error) {
+		details.WorkingDirectory = path
+		result, err := service.executor.ExecuteGit(ctx, details)
 		return strings.TrimSuffix(result.StandardOutput, "\n"), err
+	}
+	run := func(input []byte, arguments ...string) (string, error) {
+		return runGit(execshell.CommandDetails{Arguments: arguments, EnvironmentVariables: environment, StandardInput: input})
 	}
 	signing, signingError := run(nil, "config", "--type=bool", "--get", "tag.gpgSign")
 	if signingError != nil {
@@ -194,7 +208,7 @@ func (service *Service) Retag(ctx context.Context, options RetagOptions) ([]Reta
 	plans := make([]retagPlan, 0, len(options.Mappings))
 	seen := make(map[string]struct{}, len(options.Mappings))
 	for _, mapping := range options.Mappings {
-		name, reference := strings.TrimSpace(mapping.TagName), strings.TrimSpace(mapping.TargetReference)
+		name, reference := strings.Trim(mapping.TagName, retagMappingPadding), strings.Trim(mapping.TargetReference, retagMappingPadding)
 		if name == "" {
 			return nil, ErrTagNameRequired
 		}
@@ -205,7 +219,8 @@ func (service *Service) Retag(ctx context.Context, options RetagOptions) ([]Reta
 			return nil, fmt.Errorf("duplicate tag %q in retag batch", name)
 		}
 		seen[name] = struct{}{}
-		if _, err := run(nil, "check-ref-format", "refs/tags/"+name); err != nil {
+		tagRef := gitTagRefPrefixConstant + name
+		if _, err := run(nil, "check-ref-format", tagRef); err != nil {
 			return nil, fmt.Errorf("validate retag name %q: %w", name, err)
 		}
 		target, err := run(nil, "rev-parse", "--verify", "--end-of-options", reference+"^{commit}")
@@ -215,7 +230,15 @@ func (service *Service) Retag(ctx context.Context, options RetagOptions) ([]Reta
 		if !validTagObjectID(target) {
 			return nil, fmt.Errorf("retag target %q returned an invalid commit", reference)
 		}
-		previous, err := run(nil, "show-ref", "--verify", "--hash", "refs/tags/"+name)
+		if _, err := run(nil, "symbolic-ref", "--quiet", "--no-recurse", tagRef); err == nil {
+			return nil, fmt.Errorf("retag requires a direct local ref for symbolic tag %q", name)
+		} else {
+			var failure execshell.CommandFailedError
+			if !errors.As(err, &failure) || failure.Result.ExitCode != 1 {
+				return nil, fmt.Errorf("inspect local tag %q for symbolic references: %w", name, err)
+			}
+		}
+		previous, err := run(nil, "show-ref", "--verify", "--hash", tagRef)
 		if err != nil {
 			var failure execshell.CommandFailedError
 			if !errors.As(err, &failure) || failure.Result.ExitCode != 1 {
@@ -240,7 +263,33 @@ func (service *Service) Retag(ctx context.Context, options RetagOptions) ([]Reta
 		}
 		plans = append(plans, retagPlan{name: name, reference: reference, target: target, previous: previous, message: message})
 	}
-	remoteOutput, err := run(nil, "ls-remote", "--tags", remote)
+	var endpoints [2]string
+	// Use Git's generic command logging to keep the effective URLs private.
+	for index, arguments := range [][]string{{"--no-pager", "remote", "get-url", "--all", remote}, {"--no-pager", "remote", "get-url", "--push", "--all", remote}} {
+		endpoint, err := run(nil, arguments...)
+		if err != nil {
+			return nil, fmt.Errorf("inspect retag remote %q endpoints: %w", remote, err)
+		}
+		if endpoint == "" || strings.ContainsRune(endpoint, '\n') {
+			return nil, fmt.Errorf("retag remote %q requires exactly one fetch and one push endpoint", remote)
+		}
+		endpoints[index] = endpoint
+	}
+	if endpoints[0] != endpoints[1] {
+		return nil, fmt.Errorf("retag remote %q has different fetch and push endpoints", remote)
+	}
+	pin, err := pinRetagRemote(endpoints[0], environment)
+	if err != nil {
+		return nil, fmt.Errorf("bind retag remote %q: %w", remote, err)
+	}
+	runPinned := func(arguments ...string) (string, error) {
+		return runGit(execshell.CommandDetails{
+			Arguments:               arguments,
+			EnvironmentVariables:    pin.environment,
+			FailureOutputRedactions: []string{endpoints[0]},
+		})
+	}
+	remoteOutput, err := runPinned("ls-remote", "--tags", pin.name)
 	if err != nil {
 		return nil, fmt.Errorf("inspect remote tags before retag: %w", err)
 	}
@@ -249,11 +298,17 @@ func (service *Service) Retag(ctx context.Context, options RetagOptions) ([]Reta
 		if record == "" {
 			continue
 		}
-		fields := strings.Fields(record)
-		if len(fields) != 2 || !validTagObjectID(fields[0]) {
+		objectID, tagRef, separated := strings.Cut(record, "\t")
+		if !separated || !validTagObjectID(objectID) || !strings.HasPrefix(tagRef, gitTagRefPrefixConstant) || tagRef == gitTagRefPrefixConstant || strings.ContainsAny(tagRef, "\t\x00") {
 			return nil, errors.New("remote returned an invalid tag record")
 		}
-		remoteTags[fields[1]] = fields[0]
+		remoteTags[tagRef] = objectID
+	}
+	for _, plan := range plans {
+		advertised := remoteTags[gitTagRefPrefixConstant+plan.name]
+		if advertised != "" && advertised != plan.previous {
+			return nil, fmt.Errorf("remote tag %q on %q requires a matching inspected local object (remote %s, local %q)", plan.name, remote, advertised, plan.previous)
+		}
 	}
 	identity, err := run(nil, "var", "GIT_COMMITTER_IDENT")
 	if err != nil {
@@ -279,12 +334,12 @@ func (service *Service) Retag(ctx context.Context, options RetagOptions) ([]Reta
 		if expected == "" {
 			expected = strings.Repeat("0", len(plan.target))
 		}
-		if _, err := run(nil, "update-ref", "refs/tags/"+plan.name, replacement, expected); err != nil {
+		tagRef := gitTagRefPrefixConstant + plan.name
+		if _, err := run(nil, "update-ref", "--no-deref", tagRef, replacement, expected); err != nil {
 			return results, repoerrors.Wrap(repoerrors.OperationReleaseTag, path, repoerrors.ErrReleaseTagCreateFailed, err)
 		}
 		results[index].LocalUpdated = true
-		remoteRef := "refs/tags/" + plan.name
-		if _, err := run(nil, "push", "--force-with-lease="+remoteRef+":"+remoteTags[remoteRef], remote, replacement+":"+remoteRef); err != nil {
+		if _, err := runPinned("push", "--no-follow-tags", "--force-with-lease="+tagRef+":"+remoteTags[tagRef], pin.name, replacement+":"+tagRef); err != nil {
 			return results, repoerrors.Wrap(repoerrors.OperationReleaseTag, path, repoerrors.ErrReleaseTagPushFailed, fmt.Errorf("local tag %q updated; remote publication failed: %w", plan.name, err))
 		}
 		results[index].Published = true
@@ -293,6 +348,38 @@ func (service *Service) Retag(ctx context.Context, options RetagOptions) ([]Reta
 }
 
 type retagPlan struct{ name, reference, target, previous, message string }
+
+type retagRemotePin struct {
+	name        string
+	environment map[string]string
+}
+
+func pinRetagRemote(endpoint string, baseEnvironment map[string]string) (retagRemotePin, error) {
+	name := "gix-retag-" + rand.Text()
+	// Git expands insteadOf once. Resolving a unique alias avoids expanding the effective URL again.
+	alias := "gix-retag-pin://" + rand.Text()
+	settings := [...]struct{ key, value string }{
+		{key: "remote." + name + ".url", value: alias},
+		{key: "remote." + name + ".pushurl", value: alias},
+		{key: "url." + endpoint + ".insteadOf", value: alias},
+	}
+	configCount := 0
+	if configured := os.Getenv(gitConfigCountEnvironmentName); configured != "" {
+		var err error
+		configCount, err = strconv.Atoi(configured)
+		if err != nil || configCount < 0 || configCount+len(settings) < configCount {
+			return retagRemotePin{}, errors.New("invalid inherited Git configuration count")
+		}
+	}
+	environment := maps.Clone(baseEnvironment)
+	environment[gitConfigCountEnvironmentName] = strconv.Itoa(configCount + len(settings))
+	for offset, setting := range settings {
+		index := configCount + offset
+		environment[fmt.Sprintf("GIT_CONFIG_KEY_%d", index)] = setting.key
+		environment[fmt.Sprintf("GIT_CONFIG_VALUE_%d", index)] = setting.value
+	}
+	return retagRemotePin{name: name, environment: environment}, nil
+}
 
 func validTagObjectID(value string) bool {
 	if len(value) != 40 && len(value) != 64 {

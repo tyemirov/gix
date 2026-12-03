@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -8,14 +9,12 @@ import (
 	"strings"
 )
 
-// ValidateAuditChangeRequest validates and normalizes the complete mutation batch.
-func ValidateAuditChangeRequest(request AuditChangeApplyRequest) (AuditChangeApplyRequest, error) {
+func normalizeAuditChangeRequest(request AuditChangeApplyRequest) (AuditChangeApplyRequest, error) {
 	if len(request.Changes) == 0 {
 		return AuditChangeApplyRequest{}, errors.New("queued audit changes are required")
 	}
 	normalized := AuditChangeApplyRequest{Changes: append([]AuditQueuedChange(nil), request.Changes...)}
 	seen := make(map[string]struct{}, len(normalized.Changes))
-	canonicalPaths := make([]string, len(normalized.Changes))
 	for index := range normalized.Changes {
 		change := &normalized.Changes[index]
 		if change.ID == "" {
@@ -29,11 +28,6 @@ func ValidateAuditChangeRequest(request AuditChangeApplyRequest) (AuditChangeApp
 			return AuditChangeApplyRequest{}, fmt.Errorf("queued change %q requires an absolute path", change.ID)
 		}
 		change.Path = filepath.Clean(change.Path)
-		canonicalPath, pathError := canonicalAuditChangePath(change.Path)
-		if pathError != nil {
-			return AuditChangeApplyRequest{}, fmt.Errorf("resolve queued change %q path: %w", change.ID, pathError)
-		}
-		canonicalPaths[index] = canonicalPath
 		switch change.Kind {
 		case AuditChangeKindRenameFolder, AuditChangeKindUpdateCanonical, AuditChangeKindUpdateChangelog, AuditChangeKindCommitChanges:
 		case AuditChangeKindConvertProtocol:
@@ -57,19 +51,32 @@ func ValidateAuditChangeRequest(request AuditChangeApplyRequest) (AuditChangeApp
 			return AuditChangeApplyRequest{}, fmt.Errorf("queued change %q has unsupported kind %q", change.ID, change.Kind)
 		}
 	}
-	for index, change := range normalized.Changes {
-		for previousIndex, previous := range normalized.Changes[:index] {
+	return normalized, nil
+}
+
+func validateAuditChangePaths(ctx context.Context, request AuditChangeApplyRequest) error {
+	canonicalPaths := make([]string, len(request.Changes))
+	for index, change := range request.Changes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		canonicalPath, err := canonicalAuditChangePath(change.Path)
+		if err != nil {
+			return fmt.Errorf("resolve queued change %q path: %w", change.ID, err)
+		}
+		canonicalPaths[index] = canonicalPath
+		for previousIndex, previous := range request.Changes[:index] {
 			sameDestination := canonicalPaths[previousIndex] == canonicalPaths[index]
 			aliasedDestination := sameDestination && previous.Path != change.Path
 			duplicate := sameDestination && previous.Kind == change.Kind
 			deletionOverlap := (previous.Kind == AuditChangeKindDeleteFolder && auditPathContains(canonicalPaths[previousIndex], canonicalPaths[index])) ||
 				(change.Kind == AuditChangeKindDeleteFolder && auditPathContains(canonicalPaths[index], canonicalPaths[previousIndex]))
 			if aliasedDestination || duplicate || deletionOverlap {
-				return AuditChangeApplyRequest{}, fmt.Errorf("queued changes conflict at %s and %s", previous.Path, change.Path)
+				return fmt.Errorf("queued changes conflict at %s and %s", previous.Path, change.Path)
 			}
 		}
 	}
-	return normalized, nil
+	return nil
 }
 
 func canonicalAuditChangePath(path string) (string, error) {

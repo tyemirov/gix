@@ -30,6 +30,8 @@ const (
 	workflowDiscoveryStepNameConstant   = "discovery"
 	workflowDiscoveryOutcomeConstant    = "ok"
 	workflowDiscoveryReasonConstant     = "discovered"
+	workflowDiscoverySkippedOutcome     = "skipped"
+	workflowDiscoveryMissingOwnerReason = "owning worktree has no GitHub inspection"
 )
 
 // Dependencies configures shared collaborators for workflow execution.
@@ -220,35 +222,60 @@ func (executor *Executor) Execute(executionContext context.Context, roots []stri
 
 	repositoryStates := make([]*RepositoryState, 0, len(inspections))
 	existingRepositories := make(map[string]struct{})
+	worktreeInspections := make(map[string]*audit.RepositoryInspection, len(inspections))
 	for inspectionIndex := range inspections {
 		state := NewRepositoryState(inspections[inspectionIndex])
 		state.PathDepth = repositoryPathDepth(state.Path)
 		repositoryStates = append(repositoryStates, state)
-		existingRepositories[canonicalRepositoryIdentifier(state.Path)] = struct{}{}
+		canonicalPath := canonicalRepositoryIdentifier(state.Path)
+		existingRepositories[canonicalPath] = struct{}{}
+		worktreeInspections[canonicalPath] = &inspections[inspectionIndex]
 	}
 
+	var skippedSubdirectories []string
 	for _, sanitizedRoot := range sanitizedRoots {
 		canonicalRoot := canonicalRepositoryIdentifier(sanitizedRoot)
 		if _, alreadyPresent := existingRepositories[canonicalRoot]; alreadyPresent {
 			continue
 		}
-		if executor.dependencies.GitExecutor != nil {
-			commandDetails := execshell.CommandDetails{
-				Arguments:        []string{"rev-parse", "--is-inside-work-tree"},
-				WorkingDirectory: sanitizedRoot,
-			}
-			result, gitError := executor.dependencies.GitExecutor.ExecuteGit(executionContext, commandDetails)
-			if gitError != nil || strings.TrimSpace(result.StandardOutput) != "true" {
-				continue
-			}
+		insideWorktree, isRoot, probeError := executor.probeLocalWorktree(executionContext, sanitizedRoot)
+		if probeError != nil || !insideWorktree {
+			continue
+		}
+		if isRoot && !localInspection {
+			// Metadata-backed worktree roots must come from audit inspection.
+			continue
 		}
 		inspection := audit.RepositoryInspection{Path: sanitizedRoot, FolderName: filepath.Base(sanitizedRoot), IsGitRepository: true}
+		if !localInspection {
+			worktreeRoot, rootError := executor.containingWorktreeRoot(executionContext, sanitizedRoot, canonicalRoot)
+			if rootError != nil {
+				return outcome, fmt.Errorf(workflowRepositoryLoadErrorTemplate, rootError)
+			}
+			ownerKey := canonicalRepositoryIdentifier(worktreeRoot)
+			ownerInspection, inspected := worktreeInspections[ownerKey]
+			if !inspected {
+				ownerInspection, inspectionError = auditService.InspectWorktree(executionContext, worktreeRoot, audit.InspectionDepthFull)
+				if inspectionError != nil {
+					return outcome, fmt.Errorf(workflowRepositoryLoadErrorTemplate, inspectionError)
+				}
+				worktreeInspections[ownerKey] = ownerInspection
+			}
+			if ownerInspection == nil || ownerInspection.FinalOwnerRepo == "" {
+				skippedSubdirectories = append(skippedSubdirectories, sanitizedRoot)
+				continue
+			}
+			inspection = *ownerInspection
+			inspection.Path = sanitizedRoot
+			inspection.FolderName = filepath.Base(sanitizedRoot)
+		}
 		state := NewRepositoryState(inspection)
 		state.PathDepth = repositoryPathDepth(state.Path)
 		repositoryStates = append(repositoryStates, state)
 		existingRepositories[canonicalRoot] = struct{}{}
 	}
 
+	var includedPaths map[string]struct{}
 	if localInspection {
 		candidates := make([]string, len(repositoryStates))
 		for index, repository := range repositoryStates {
@@ -258,7 +285,7 @@ func (executor *Executor) Execute(executionContext context.Context, roots []stri
 		if filterError != nil {
 			return outcome, fmt.Errorf(workflowRepositoryLoadErrorTemplate, filterError)
 		}
-		includedPaths := make(map[string]struct{}, len(included))
+		includedPaths = make(map[string]struct{}, len(included))
 		for _, path := range included {
 			includedPaths[path] = struct{}{}
 		}
@@ -266,6 +293,22 @@ func (executor *Executor) Execute(executionContext context.Context, roots []stri
 			_, include := includedPaths[repository.Path]
 			return !include
 		})
+	}
+	for _, inspection := range inspections {
+		if localInspection {
+			if _, include := includedPaths[inspection.Path]; !include {
+				continue
+			}
+		}
+		_, isRoot, probeError := executor.probeLocalWorktree(executionContext, inspection.Path)
+		if probeError == nil && !isRoot {
+			probeError = errors.New("discovered path must be a Git worktree root")
+		}
+		if probeError != nil {
+			return outcome, fmt.Errorf(workflowRepositoryLoadErrorTemplate, audit.InspectionError{
+				Path: inspection.Path, Operation: "repository probe", Cause: probeError,
+			})
+		}
 	}
 
 	if runtimeOptions.IncludeNestedRepositories {
@@ -353,6 +396,16 @@ func (executor *Executor) Execute(executionContext context.Context, roots []stri
 		"outcome": workflowDiscoveryOutcomeConstant,
 		"reason":  workflowDiscoveryReasonConstant,
 	}
+	for _, skippedPath := range skippedSubdirectories {
+		reporter.Report(shared.Event{
+			Level: shared.EventLevelWarn, Code: shared.EventCodeWorkflowStepSummary,
+			RepositoryPath: skippedPath, Message: workflowDiscoveryMissingOwnerReason,
+			Details: map[string]string{
+				"step": workflowDiscoveryStepNameConstant, "outcome": workflowDiscoverySkippedOutcome,
+				"reason": workflowDiscoveryMissingOwnerReason,
+			},
+		})
+	}
 	for _, repository := range repositoryStates {
 		if repository == nil {
 			continue
@@ -436,6 +489,43 @@ func (executor *Executor) Execute(executionContext context.Context, roots []stri
 		message: message,
 		cause:   errors.Join(distinctErrors...),
 	}
+}
+
+func (executor *Executor) probeLocalWorktree(ctx context.Context, path string) (insideWorktree bool, isRoot bool, err error) {
+	result, err := executor.dependencies.GitExecutor.ExecuteGit(ctx, execshell.CommandDetails{
+		Arguments:        []string{"rev-parse", "--is-inside-work-tree", "--show-prefix"},
+		WorkingDirectory: path,
+	})
+	if err != nil {
+		return false, false, err
+	}
+	inside, prefix, _ := strings.Cut(result.StandardOutput, "\n")
+	insideWorktree = strings.TrimSuffix(inside, "\r") == "true"
+	// The prefix record is empty only at the worktree root.
+	return insideWorktree, insideWorktree && (prefix == "\n" || prefix == "\r\n"), nil
+}
+
+func (executor *Executor) containingWorktreeRoot(ctx context.Context, selectedPath string, canonicalSelection string) (string, error) {
+	result, err := executor.dependencies.GitExecutor.ExecuteGit(ctx, execshell.CommandDetails{
+		Arguments:        []string{"rev-parse", "--show-toplevel"},
+		WorkingDirectory: selectedPath,
+	})
+	if err != nil {
+		return "", audit.InspectionError{Path: selectedPath, Operation: "worktree root", Cause: err}
+	}
+	root, terminated := strings.CutSuffix(result.StandardOutput, "\n")
+	if runtime.GOOS == "windows" {
+		root = strings.TrimSuffix(root, "\r")
+	}
+	if !terminated || !filepath.IsAbs(root) {
+		return "", audit.InspectionError{Path: selectedPath, Operation: "worktree root", Cause: errors.New("expected an absolute worktree root from Git")}
+	}
+	canonicalRoot := canonicalRepositoryIdentifier(root)
+	relativeSelection, relativeError := filepath.Rel(canonicalRoot, canonicalSelection)
+	if relativeError != nil || relativeSelection == "." || !filepath.IsLocal(relativeSelection) {
+		return "", audit.InspectionError{Path: selectedPath, Operation: "worktree root", Cause: fmt.Errorf("selection must be inside the worktree %q", root)}
+	}
+	return root, nil
 }
 
 func canonicalRepositoryIdentifier(path string) string {

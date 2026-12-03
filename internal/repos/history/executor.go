@@ -26,6 +26,9 @@ const (
 	gitRemoteAddSubcommand         = "add"
 	gitPushSubcommand              = "push"
 	gitForceFlag                   = "--force"
+	gitAtomicFlag                  = "--atomic"
+	gitNoFollowTagsFlag            = "--no-follow-tags"
+	gitPorcelainFlag               = "--porcelain"
 	gitAllFlag                     = "--all"
 	gitTagsFlag                    = "--tags"
 	gitFetchSubcommand             = "fetch"
@@ -68,12 +71,19 @@ type PublicationError struct {
 	RemoteName        string
 	BranchesPublished bool
 	TagsPublished     bool
-	Cause             error
+	// ConfirmedChangedRefs lists destination refs Git reported as changed by the push.
+	ConfirmedChangedRefs []string
+	Cause                error
+	unconfirmedGroup     string
 }
 
 // Error describes the completed publication steps and the remaining failure.
 func (failure PublicationError) Error() string {
-	return fmt.Sprintf("history publication remote=%s branches_published=%t tags_published=%t: %v", failure.RemoteName, failure.BranchesPublished, failure.TagsPublished, failure.Cause)
+	status := fmt.Sprintf("history publication remote=%s branches_published=%t tags_published=%t confirmed_changed_refs=%q", failure.RemoteName, failure.BranchesPublished, failure.TagsPublished, failure.ConfirmedChangedRefs)
+	if failure.unconfirmedGroup != "" {
+		status += fmt.Sprintf(". Git did not confirm the remote outcome for the %s group", failure.unconfirmedGroup)
+	}
+	return fmt.Sprintf("%s: %v", status, failure.Cause)
 }
 
 // Unwrap exposes the failed publication boundary.
@@ -338,24 +348,80 @@ func (executor Executor) restoreRemote(ctx context.Context, repositoryPath strin
 
 func (executor Executor) forcePush(ctx context.Context, repositoryPath string, remoteName string, expectedURL string) error {
 	result := PublicationError{RemoteName: remoteName}
-	if err := executor.verifyRemoteDestinations(ctx, repositoryPath, remoteName, expectedURL); err != nil {
-		result.Cause = err
-		return result
-	}
-	if _, err := executor.executeGit(ctx, repositoryPath, gitPushSubcommand, gitForceFlag, gitAllFlag, remoteName); err != nil {
-		result.Cause = err
-		return result
-	}
-	result.BranchesPublished = true
-	if err := executor.verifyRemoteDestinations(ctx, repositoryPath, remoteName, expectedURL); err != nil {
-		result.Cause = err
-		return result
-	}
-	if _, err := executor.executeGit(ctx, repositoryPath, gitPushSubcommand, gitForceFlag, gitTagsFlag, remoteName); err != nil {
-		result.Cause = err
-		return result
+	for _, group := range []struct {
+		name, flag string
+		published  *bool
+	}{
+		{name: "branch", flag: gitAllFlag, published: &result.BranchesPublished},
+		{name: "tag", flag: gitTagsFlag, published: &result.TagsPublished},
+	} {
+		if err := executor.verifyRemoteDestinations(ctx, repositoryPath, remoteName, expectedURL); err != nil {
+			result.Cause = err
+			return result
+		}
+		pushResult, err := executor.dependencies.GitExecutor.ExecuteGit(ctx, execshell.CommandDetails{
+			Arguments:            []string{gitPushSubcommand, gitForceFlag, gitAtomicFlag, gitNoFollowTagsFlag, gitPorcelainFlag, group.flag, remoteName},
+			WorkingDirectory:     repositoryPath,
+			EnvironmentVariables: map[string]string{"LC_ALL": "C"},
+		})
+		var commandFailure execshell.CommandFailedError
+		if errors.As(err, &commandFailure) {
+			pushResult = commandFailure.Result
+		}
+		changedRefs, failureExplained := parseRefPushStatus(pushResult.StandardOutput)
+		result.ConfirmedChangedRefs = append(result.ConfirmedChangedRefs, changedRefs...)
+		if err != nil {
+			result.Cause = err
+			if !failureExplained {
+				result.unconfirmedGroup = group.name
+			}
+			return result
+		}
+		*group.published = true
 	}
 	return nil
+}
+
+func parseRefPushStatus(output string) (changedRefs []string, failureExplained bool) {
+	const refPrefix = "refs/"
+	var rejected, incomplete bool
+	for output != "" {
+		line, rest, terminated := strings.Cut(output, "\n")
+		if !terminated {
+			incomplete = true
+			break
+		}
+		output = rest
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" || line == "Done" || strings.HasPrefix(line, "To ") {
+			continue
+		}
+		fields := strings.SplitN(line, "\t", 3)
+		if len(fields) != 3 || fields[2] == "" {
+			incomplete = true
+			continue
+		}
+		_, destination, found := strings.Cut(fields[1], ":")
+		if !found || !strings.HasPrefix(destination, refPrefix) || destination == refPrefix || strings.ContainsAny(destination, "\x00\r :") {
+			incomplete = true
+			continue
+		}
+		switch fields[0] {
+		case " ", "+", "*", "-":
+			changedRefs = append(changedRefs, destination)
+		case "=":
+		case "!":
+			reason, _, _ := strings.Cut(fields[2], " (")
+			if reason == "[rejected]" || reason == "[remote rejected]" {
+				rejected = true
+			} else {
+				incomplete = true
+			}
+		default:
+			incomplete = true
+		}
+	}
+	return changedRefs, rejected && !incomplete
 }
 
 func (executor Executor) verifyRemoteDestinations(ctx context.Context, repositoryPath string, remoteName string, expectedURL string) error {

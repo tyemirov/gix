@@ -34,6 +34,7 @@ const (
 	missingAuditInspectorErrorConstant   = "missing audit inspector"
 	missingAuditChangeExecutorConstant   = "missing audit change executor"
 	missingFolderPathErrorConstant       = "missing folder path"
+	invalidAuditOperationCodeConstant    = "invalid_operation"
 )
 
 //go:embed ui
@@ -251,17 +252,21 @@ func (server *Server) handleApplyAuditChanges(requestContext *gin.Context) {
 	}
 	var request AuditChangeApplyRequest
 	if err := decodeResourceRequest(requestContext, &request); err != nil {
-		server.writeRequestError(requestContext, "invalid_operation", err)
+		server.writeRequestError(requestContext, invalidAuditOperationCodeConstant, err)
 		return
 	}
-	normalized, err := ValidateAuditChangeRequest(request)
+	normalized, err := normalizeAuditChangeRequest(request)
 	if err != nil {
-		server.writeError(requestContext, http.StatusUnprocessableEntity, "invalid_operation", err.Error())
+		server.writeError(requestContext, http.StatusUnprocessableEntity, invalidAuditOperationCodeConstant, err.Error())
 		return
 	}
 	response, status, operationError := server.operations.apply(requestContext.Request.Context(), key, normalized)
 	if operationError != nil {
-		server.writeError(requestContext, status, "operation_rejected", operationError.Error())
+		code := "operation_rejected"
+		if status == http.StatusUnprocessableEntity {
+			code = invalidAuditOperationCodeConstant
+		}
+		server.writeError(requestContext, status, code, operationError.Error())
 		return
 	}
 	requestContext.Header("Location", apiAuditApplyRoutePathConstant+"/"+response.OperationID)

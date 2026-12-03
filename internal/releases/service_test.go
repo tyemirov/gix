@@ -138,7 +138,7 @@ func TestRetagReplacesAndPublishesTag(t *testing.T) {
 	require.True(t, results[0].LocalUpdated)
 	require.True(t, results[0].Published)
 	require.Equal(t, remoteCommitForRetagTest(), results[0].PreviousTagObject)
-	require.Contains(t, executor.commands, []string{"update-ref", "refs/tags/v1.2.3", remoteCommitForRetagTest(), remoteCommitForRetagTest()})
+	require.Contains(t, executor.commands, []string{"update-ref", "--no-deref", "refs/tags/v1.2.3", remoteCommitForRetagTest(), remoteCommitForRetagTest()})
 }
 
 func remoteCommitForRetagTest() string { return "1111111111111111111111111111111111111111" }
