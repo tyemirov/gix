@@ -30,6 +30,7 @@ import (
 	"github.com/tyemirov/gix/internal/gitrepo"
 	"github.com/tyemirov/gix/internal/llmclient"
 	reposdeps "github.com/tyemirov/gix/internal/repos/dependencies"
+	"github.com/tyemirov/gix/internal/repos/discovery"
 	"github.com/tyemirov/gix/internal/repos/shared"
 	flagutils "github.com/tyemirov/gix/internal/utils/flags"
 	rootutils "github.com/tyemirov/gix/internal/utils/roots"
@@ -253,7 +254,7 @@ func (application *Application) launchWebInterface(executionContext context.Cont
 }
 
 func (application *Application) newWebDirectoryBrowser() web.DirectoryBrowser {
-	repositoryDiscoverer := reposdeps.ResolveRepositoryDiscoverer(nil)
+	repositoryDiscoverer := discovery.NewFilesystemRepositoryDiscoverer()
 	gitExecutor, repositoryManager, dependencyError := application.webGitDependencies()
 
 	return func(executionContext context.Context, path string) web.DirectoryListing {
@@ -262,63 +263,32 @@ func (application *Application) newWebDirectoryBrowser() web.DirectoryBrowser {
 			return web.DirectoryListing{Error: webRepositoryPathRequiredErrorConstant}
 		}
 
-		discoveredRepositories, discoverError := repositoryDiscoverer.DiscoverRepositories([]string{normalizedPath})
+		discoveredFolders, discoverError := repositoryDiscoverer.DiscoverRepositoryFolders(executionContext, normalizedPath)
 		if discoverError != nil {
 			return web.DirectoryListing{Path: normalizedPath, Error: discoverError.Error()}
 		}
 
-		folderIndex := make(map[string]int, len(discoveredRepositories))
-		folders := make([]web.FolderDescriptor, 0, len(discoveredRepositories))
-		for _, repositoryPath := range discoveredRepositories {
-			normalizedRepositoryPath := canonicalWebPath(repositoryPath)
-			if normalizedRepositoryPath == normalizedPath {
-				continue
+		folders := make([]web.FolderDescriptor, 0, len(discoveredFolders))
+		for _, discoveredFolder := range discoveredFolders {
+			if err := executionContext.Err(); err != nil {
+				return web.DirectoryListing{Path: normalizedPath, Error: err.Error()}
 			}
-
-			relativeRepositoryPath, relativePathError := filepath.Rel(normalizedPath, normalizedRepositoryPath)
-			if relativePathError != nil || !relativeWebPathWithinBase(relativeRepositoryPath) || relativeRepositoryPath == "." {
-				continue
+			folder := web.FolderDescriptor{Name: discoveredFolder.Name, Path: filepath.Join(normalizedPath, discoveredFolder.Name)}
+			if discoveredFolder.IsRepository {
+				var repository web.RepositoryDescriptor
+				if dependencyError != nil {
+					repository = newDynamicWebRepositoryDescriptor(folder.Path)
+					repository.Error = dependencyError.Error()
+				} else {
+					repository = application.inspectDynamicRepository(executionContext, folder.Path, gitExecutor, repositoryManager)
+				}
+				folder.Repository = &repository
 			}
-
-			relativeSegments := strings.Split(filepath.ToSlash(relativeRepositoryPath), "/")
-			immediateChildName := relativeSegments[0]
-			if len(immediateChildName) == 0 || immediateChildName == "." {
-				continue
-			}
-
-			immediateChildPath := canonicalWebPath(filepath.Join(normalizedPath, immediateChildName))
-			folderPosition, folderExists := folderIndex[immediateChildPath]
-			if !folderExists {
-				folderIndex[immediateChildPath] = len(folders)
-				folders = append(folders, web.FolderDescriptor{
-					Name: immediateChildName,
-					Path: immediateChildPath,
-				})
-				folderPosition = len(folders) - 1
-			}
-
-			if len(relativeSegments) != 1 || normalizedRepositoryPath != immediateChildPath {
-				continue
-			}
-
-			repositoryDescriptor := newDynamicWebRepositoryDescriptor(immediateChildPath)
-			if dependencyError != nil {
-				repositoryDescriptor.Error = dependencyError.Error()
-			} else {
-				repositoryDescriptor = application.inspectDynamicRepository(
-					executionContext,
-					immediateChildPath,
-					gitExecutor,
-					repositoryManager,
-				)
-			}
-
-			folders[folderPosition].Repository = &repositoryDescriptor
+			folders = append(folders, folder)
 		}
-
-		sort.SliceStable(folders, func(first int, second int) bool {
-			return folders[first].Name < folders[second].Name
-		})
+		if err := executionContext.Err(); err != nil {
+			return web.DirectoryListing{Path: normalizedPath, Error: err.Error()}
+		}
 
 		return web.DirectoryListing{
 			Path:    normalizedPath,
