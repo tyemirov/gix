@@ -91,7 +91,7 @@ func TestCommandExecutesAcrossRoots(t *testing.T) {
 	require.Equal(t, taskTypeBranchSync, action.Type)
 	require.Equal(t, "feature/foo", action.Options[taskOptionBranchName])
 	require.Equal(t, "origin", action.Options[taskOptionBranchRemote])
-	require.Equal(t, true, action.Options[taskOptionRequirePullRequest])
+	require.NotContains(t, action.Options, taskOptionObsoletePullRequestMode)
 	require.NotContains(t, action.Options, "base_branch")
 }
 
@@ -241,7 +241,7 @@ func TestCommandPropagatesConfiguredPullRequestTitleAndBodyOptions(t *testing.T)
 	require.Equal(t, "Explain the configured reviewer-facing reason.", action.Options[taskOptionPullRequestBody])
 }
 
-func TestCommandStashFlagEnablesRefreshAndPropagatesOptions(t *testing.T) {
+func TestCommandStashFlagSelectsStashStrategy(t *testing.T) {
 	temporaryRoot := t.TempDir()
 	executor := &stubGitExecutor{}
 	runner := &recordingTaskRunner{}
@@ -270,10 +270,10 @@ func TestCommandStashFlagEnablesRefreshAndPropagatesOptions(t *testing.T) {
 	require.Len(t, runner.definitions, 1)
 	action := runner.definitions[0].Actions[0]
 	require.Equal(t, taskTypeBranchSync, action.Type)
-	require.Equal(t, true, action.Options[taskOptionRefreshEnabled])
+	require.NotContains(t, action.Options, taskOptionRefreshEnabled)
 	require.Equal(t, true, action.Options[taskOptionStashChanges])
 	require.Equal(t, false, action.Options[taskOptionRequireClean])
-	require.Equal(t, true, action.Options[taskOptionRequirePullRequest])
+	require.NotContains(t, action.Options, taskOptionObsoletePullRequestMode)
 }
 
 func TestCommandPropagatesRequireCleanFalseWithoutRecoveryFlag(t *testing.T) {

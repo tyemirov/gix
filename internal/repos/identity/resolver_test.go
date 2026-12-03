@@ -88,25 +88,15 @@ func TestResolveRemoteIdentityUsesMetadataCanonicalName(t *testing.T) {
 	require.Equal(t, "master", result.DefaultBranch.String())
 }
 
-func TestResolveRemoteIdentityFallsBackToSearch(t *testing.T) {
-	manager := &stubRepositoryManager{remoteURL: "git@github.com:legacy/example.git"}
-	executor := newStubGitExecutor()
-	executor.responses["api graphql -f query="+searchRepositoryQueryTemplate+" -F term=example in:name"] = execshell.ExecutionResult{
-		StandardOutput: `{"data":{"search":{"nodes":[{"name":"example","nameWithOwner":"canonical/example","defaultBranchRef":{"name":"trunk"}}]}}}`,
-	}
-
+func TestResolveRemoteIdentityRejectsUnverifiedRepository(t *testing.T) {
+	manager := &stubRepositoryManager{remoteURL: "git@github.com:old/example.git"}
 	result, err := ResolveRemoteIdentity(context.Background(), RemoteResolutionDependencies{
 		RepositoryManager: manager,
-		GitExecutor:       executor,
+		GitExecutor:       newStubGitExecutor(),
 		MetadataResolver:  stubMetadataResolver{err: errors.New("gh: Not Found")},
 	}, RemoteResolutionOptions{RepositoryPath: "/repo", RemoteName: shared.OriginRemoteNameConstant})
-
-	require.NoError(t, err)
-	require.True(t, result.RemoteDetected)
-	require.NotNil(t, result.OwnerRepository)
-	require.Equal(t, "canonical/example", result.OwnerRepository.String())
-	require.NotNil(t, result.DefaultBranch)
-	require.Equal(t, "trunk", result.DefaultBranch.String())
+	require.ErrorContains(t, err, "Not Found")
+	require.Nil(t, result.OwnerRepository)
 }
 
 func TestResolveRemoteIdentityHandlesMissingRemote(t *testing.T) {

@@ -23,7 +23,8 @@ func TestBuildRequestStagedDiff(t *testing.T) {
 	client := &stubChatClient{}
 	generator := Generator{GitExecutor: executor, Client: client}
 
-	request, err := generator.BuildRequest(context.Background(), Options{RepositoryPath: "/tmp/repo"})
+	const repositoryPath = "/tmp/repo "
+	request, err := generator.BuildRequest(context.Background(), Options{RepositoryPath: repositoryPath})
 	require.NoError(t, err)
 
 	require.Len(t, request.Messages, 2)
@@ -39,6 +40,7 @@ func TestBuildRequestStagedDiff(t *testing.T) {
 		{"diff", "--unified=3", "--cached"},
 	}
 	require.Equal(t, expectedCommands, executor.calls)
+	require.Equal(t, []string{repositoryPath, repositoryPath}, executor.workingDirectories)
 }
 
 func TestBuildRequestWorktreeDiff(t *testing.T) {
@@ -184,13 +186,15 @@ func TestGenerateHandlesLLMResponses(t *testing.T) {
 }
 
 type stubGitExecutor struct {
-	responses map[string]string
-	calls     [][]string
+	responses          map[string]string
+	calls              [][]string
+	workingDirectories []string
 }
 
 func (executor *stubGitExecutor) ExecuteGit(ctx context.Context, details execshell.CommandDetails) (execshell.ExecutionResult, error) {
 	key := strings.Join(details.Arguments, " ")
 	executor.calls = append(executor.calls, details.Arguments)
+	executor.workingDirectories = append(executor.workingDirectories, details.WorkingDirectory)
 	value, ok := executor.responses[key]
 	if !ok {
 		return execshell.ExecutionResult{}, nil

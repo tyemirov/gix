@@ -96,7 +96,6 @@ func (builder *CommandBuilder) run(command *cobra.Command, arguments []string) e
 
 	explicitBranch, configuredFallbackBranch, remainingArgs := builder.resolveBranchName(arguments, configuration)
 
-	refreshRequested := configuration.RequireClean
 	stashRequested := configuration.StashChanges
 	commitRequested := configuration.CommitChanges
 	requireClean := configuration.RequireClean
@@ -124,7 +123,6 @@ func (builder *CommandBuilder) run(command *cobra.Command, arguments []string) e
 	if stashRequested && commitRequested {
 		return errors.New(conflictingRecoveryFlagsMessageConstant)
 	}
-	refreshRequested = refreshRequested || stashRequested || commitRequested
 
 	remoteName := strings.TrimSpace(configuration.RemoteName)
 	if executionFlagsAvailable && executionFlags.RemoteSet {
@@ -170,35 +168,6 @@ func (builder *CommandBuilder) run(command *cobra.Command, arguments []string) e
 
 	taskRunner := resolveTaskRunner(builder.TaskRunnerFactory, dependencyResult.Workflow)
 
-	actionOptions := map[string]any{
-		taskOptionBranchRemote:       remoteName,
-		taskOptionBranchCreate:       configuration.CreateIfMissing,
-		taskOptionRequirePullRequest: true,
-		taskOptionRequireClean:       requireClean,
-	}
-	if len(explicitBranch) > 0 {
-		actionOptions[taskOptionBranchName] = explicitBranch
-	}
-	if len(configuredFallbackBranch) > 0 {
-		actionOptions[taskOptionConfiguredDefaultBranch] = configuredFallbackBranch
-	}
-	if refreshRequested {
-		actionOptions[taskOptionRefreshEnabled] = true
-	}
-	if stashRequested {
-		actionOptions[taskOptionStashChanges] = true
-	}
-	if commitRequested {
-		actionOptions[taskOptionCommitChanges] = true
-	}
-	if len(pullRequestTitle) > 0 {
-		actionOptions[taskOptionPullRequestTitle] = pullRequestTitle
-	}
-	if len(pullRequestBody) > 0 {
-		actionOptions[taskOptionPullRequestBody] = pullRequestBody
-	}
-	actionOptions[taskOptionWorktreeCommitMessage] = worktreeAdoptionCommitMessageOptionsFromConfiguration(configuration.CommitMessage)
-
 	taskBranchLabel := strings.TrimSpace(explicitBranch)
 	if len(taskBranchLabel) == 0 {
 		taskBranchLabel = strings.TrimSpace(configuredFallbackBranch)
@@ -208,13 +177,12 @@ func (builder *CommandBuilder) run(command *cobra.Command, arguments []string) e
 		taskName = "Sync current branch"
 	}
 
-	taskDefinition := workflow.TaskDefinition{
-		Name:        taskName,
-		EnsureClean: false,
-		Actions: []workflow.TaskActionDefinition{
-			{Type: taskTypeBranchSync, Options: actionOptions},
-		},
-	}
+	taskDefinition := NewSyncTask(taskName, SyncTaskOptions{
+		Branch: explicitBranch, ConfiguredBranch: configuredFallbackBranch, Remote: remoteName,
+		RequireClean: requireClean, Stash: stashRequested, Commit: commitRequested,
+		CommitMessage: configuration.CommitMessage,
+		PullRequest:   PullRequestConfiguration{Title: pullRequestTitle, Body: pullRequestBody},
+	})
 
 	assumeYes := false
 	if executionFlagsAvailable {

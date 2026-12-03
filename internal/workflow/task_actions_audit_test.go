@@ -31,6 +31,9 @@ func (discoverer *stubRepositoryDiscoverer) DiscoverRepositories(roots []string)
 type stubGitExecutor struct{}
 
 func (executor *stubGitExecutor) ExecuteGit(ctx context.Context, details execshell.CommandDetails) (execshell.ExecutionResult, error) {
+	if len(details.Arguments) == 3 && details.Arguments[2] == "--show-prefix" {
+		return execshell.ExecutionResult{StandardOutput: "true\n\n"}, nil
+	}
 	return execshell.ExecutionResult{StandardOutput: "true"}, nil
 }
 
@@ -103,9 +106,13 @@ func TestHandleAuditReportActionUsesUpdatedRepositoryPaths(testInstance *testing
 
 	executionError := handleAuditReportAction(executionContext, environment, repository, parameters)
 	require.NoError(testInstance, executionError)
-	require.True(testInstance, environment.auditReportHasExecuted())
 	require.Len(testInstance, discoverer.recordedRoots, 1)
 	require.Equal(testInstance, []string{renamedPath}, discoverer.recordedRoots[0])
+	secondOutput := filepath.Join(temporaryDirectory, "second-audit.csv")
+	parameters["output"] = secondOutput
+	require.NoError(testInstance, handleAuditReportAction(executionContext, environment, repository, parameters))
+	_, err := os.ReadFile(secondOutput)
+	require.NoError(testInstance, err, "each explicitly configured report must execute")
 }
 
 func TestHandleAuditReportActionFallsBackToStateRoots(testInstance *testing.T) {

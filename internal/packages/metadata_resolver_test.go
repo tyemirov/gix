@@ -72,8 +72,8 @@ func TestDefaultRepositoryMetadataResolverResolvesMetadata(testInstance *testing
 			expectedPackageName: metadataResolverPrimaryPackageNameConstant,
 		},
 		{
-			name:           "supports_multiple_repositories",
-			repositoryPath: metadataResolverAlternateRepositoryPathConstant,
+			name:           "preserves_literal_repository_path",
+			repositoryPath: metadataResolverAlternateRepositoryPathConstant + " ",
 			remoteURL:      metadataResolverAlternateRemoteURLConstant,
 			metadata: githubcli.RepositoryMetadata{
 				NameWithOwner:    metadataResolverAlternateNameWithOwnerConstant,

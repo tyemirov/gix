@@ -411,6 +411,17 @@ func TestCheckIgnoredPathsFromGit(t *testing.T) {
 	}
 }
 
+func TestCheckIgnoredPathsPreservesLiteralSpaces(t *testing.T) {
+	worktreeRoot := t.TempDir()
+	runGitTestCommand(t, worktreeRoot, "init", "-q")
+	require.NoError(t, os.WriteFile(filepath.Join(worktreeRoot, ".gitignore"), []byte("/notes.txt\\ \n"), 0o644))
+	executor, err := execshell.NewShellExecutor(zap.NewNop(), execshell.NewOSCommandRunner(), false)
+	require.NoError(t, err)
+	ignored, err := CheckIgnoredPaths(context.Background(), executor, worktreeRoot, []string{"notes.txt", "notes.txt "})
+	require.NoError(t, err)
+	require.Equal(t, []string{"notes.txt "}, ignoredPathKeys(ignored))
+}
+
 func runGitTestCommand(t *testing.T, workingDirectory string, arguments ...string) string {
 	t.Helper()
 

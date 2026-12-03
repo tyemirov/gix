@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/tyemirov/gix/internal/execshell"
-	"github.com/tyemirov/gix/internal/gitrepo"
 )
 
 const (
@@ -26,7 +25,7 @@ const (
 	gitTerminalPromptDisableValueConstant         = "0"
 )
 
-func prepareTargetBranch(executionContext context.Context, manager *gitrepo.RepositoryManager, executor CommandExecutor, options MigrationOptions) error {
+func prepareTargetBranch(executionContext context.Context, manager RepositoryManager, executor CommandExecutor, options MigrationOptions) error {
 	targetBranch := strings.TrimSpace(string(options.TargetBranch))
 	sourceBranch := strings.TrimSpace(string(options.SourceBranch))
 	if ensureLocalError := ensureLocalTargetBranch(executionContext, manager, executor, options.RepositoryPath, targetBranch, sourceBranch); ensureLocalError != nil {
@@ -41,7 +40,7 @@ func prepareTargetBranch(executionContext context.Context, manager *gitrepo.Repo
 	return ensureRemoteTargetBranch(executionContext, executor, options.RepositoryPath, options.RepositoryRemoteName, targetBranch)
 }
 
-func ensureLocalTargetBranch(executionContext context.Context, manager *gitrepo.RepositoryManager, executor CommandExecutor, repositoryPath string, branchName string, sourceBranch string) error {
+func ensureLocalTargetBranch(executionContext context.Context, manager RepositoryManager, executor CommandExecutor, repositoryPath string, branchName string, sourceBranch string) error {
 	exists, existsError := localTargetBranchExists(executionContext, executor, repositoryPath, branchName)
 	if existsError != nil {
 		return fmt.Errorf(localBranchVerificationErrorTemplateConstant, existsError)

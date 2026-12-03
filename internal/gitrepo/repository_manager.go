@@ -19,8 +19,9 @@ const (
 	gitStatusPathStartIndexConstant           = 3
 	gitStatusRenameCodeConstant               = 'R'
 	gitStatusCopyCodeConstant                 = 'C'
-	gitRevParseSubcommandConstant             = "rev-parse"
-	gitAbbrevRefFlagConstant                  = "--abbrev-ref"
+	gitSymbolicRefSubcommandConstant          = "symbolic-ref"
+	gitQuietFlagConstant                      = "--quiet"
+	gitShortFlagConstant                      = "--short"
 	gitHeadReferenceConstant                  = "HEAD"
 	gitCheckoutSubcommandConstant             = "checkout"
 	gitBranchSubcommandConstant               = "branch"
@@ -116,14 +117,13 @@ func (manager *RepositoryManager) CheckCleanWorktree(executionContext context.Co
 
 // WorktreeStatus returns the porcelain status entries for the repository.
 func (manager *RepositoryManager) WorktreeStatus(executionContext context.Context, repositoryPath string) ([]string, error) {
-	trimmedPath := strings.TrimSpace(repositoryPath)
-	if len(trimmedPath) == 0 {
+	if strings.TrimSpace(repositoryPath) == "" {
 		return nil, InvalidRepositoryInputError{FieldName: repositoryPathFieldNameConstant, Message: requiredValueMessageConstant}
 	}
 
 	commandDetails := execshell.CommandDetails{
 		Arguments:        []string{gitStatusSubcommandConstant, gitStatusPorcelainV1FlagConstant, gitNullTerminateFlagConstant},
-		WorkingDirectory: trimmedPath,
+		WorkingDirectory: repositoryPath,
 	}
 
 	executionResult, executionError := manager.executor.ExecuteGit(executionContext, commandDetails)
@@ -185,8 +185,7 @@ func gitStatusRecordIsRenameOrCopy(record string) bool {
 
 // CheckoutBranch checks out an existing branch.
 func (manager *RepositoryManager) CheckoutBranch(executionContext context.Context, repositoryPath string, branchName string) error {
-	trimmedPath := strings.TrimSpace(repositoryPath)
-	if len(trimmedPath) == 0 {
+	if strings.TrimSpace(repositoryPath) == "" {
 		return InvalidRepositoryInputError{FieldName: repositoryPathFieldNameConstant, Message: requiredValueMessageConstant}
 	}
 
@@ -197,7 +196,7 @@ func (manager *RepositoryManager) CheckoutBranch(executionContext context.Contex
 
 	commandDetails := execshell.CommandDetails{
 		Arguments:        []string{gitCheckoutSubcommandConstant, trimmedBranch},
-		WorkingDirectory: trimmedPath,
+		WorkingDirectory: repositoryPath,
 	}
 
 	_, executionError := manager.executor.ExecuteGit(executionContext, commandDetails)
@@ -209,8 +208,7 @@ func (manager *RepositoryManager) CheckoutBranch(executionContext context.Contex
 
 // CreateBranch creates a new branch optionally from a start point.
 func (manager *RepositoryManager) CreateBranch(executionContext context.Context, repositoryPath string, branchName string, startPoint string) error {
-	trimmedPath := strings.TrimSpace(repositoryPath)
-	if len(trimmedPath) == 0 {
+	if strings.TrimSpace(repositoryPath) == "" {
 		return InvalidRepositoryInputError{FieldName: repositoryPathFieldNameConstant, Message: requiredValueMessageConstant}
 	}
 
@@ -227,7 +225,7 @@ func (manager *RepositoryManager) CreateBranch(executionContext context.Context,
 
 	commandDetails := execshell.CommandDetails{
 		Arguments:        commandArguments,
-		WorkingDirectory: trimmedPath,
+		WorkingDirectory: repositoryPath,
 	}
 
 	_, executionError := manager.executor.ExecuteGit(executionContext, commandDetails)
@@ -239,8 +237,7 @@ func (manager *RepositoryManager) CreateBranch(executionContext context.Context,
 
 // DeleteBranch removes a local branch. When forceDelete is true the deletion is forced.
 func (manager *RepositoryManager) DeleteBranch(executionContext context.Context, repositoryPath string, branchName string, forceDelete bool) error {
-	trimmedPath := strings.TrimSpace(repositoryPath)
-	if len(trimmedPath) == 0 {
+	if strings.TrimSpace(repositoryPath) == "" {
 		return InvalidRepositoryInputError{FieldName: repositoryPathFieldNameConstant, Message: requiredValueMessageConstant}
 	}
 
@@ -257,7 +254,7 @@ func (manager *RepositoryManager) DeleteBranch(executionContext context.Context,
 
 	commandDetails := execshell.CommandDetails{
 		Arguments:        commandArguments,
-		WorkingDirectory: trimmedPath,
+		WorkingDirectory: repositoryPath,
 	}
 
 	_, executionError := manager.executor.ExecuteGit(executionContext, commandDetails)
@@ -269,28 +266,33 @@ func (manager *RepositoryManager) DeleteBranch(executionContext context.Context,
 
 // GetCurrentBranch resolves the current branch name.
 func (manager *RepositoryManager) GetCurrentBranch(executionContext context.Context, repositoryPath string) (string, error) {
-	trimmedPath := strings.TrimSpace(repositoryPath)
-	if len(trimmedPath) == 0 {
+	if strings.TrimSpace(repositoryPath) == "" {
 		return "", InvalidRepositoryInputError{FieldName: repositoryPathFieldNameConstant, Message: requiredValueMessageConstant}
 	}
 
 	commandDetails := execshell.CommandDetails{
-		Arguments:        []string{gitRevParseSubcommandConstant, gitAbbrevRefFlagConstant, gitHeadReferenceConstant},
-		WorkingDirectory: trimmedPath,
+		Arguments:        []string{gitSymbolicRefSubcommandConstant, gitQuietFlagConstant, gitShortFlagConstant, gitHeadReferenceConstant},
+		WorkingDirectory: repositoryPath,
 	}
 
 	executionResult, executionError := manager.executor.ExecuteGit(executionContext, commandDetails)
 	if executionError != nil {
+		var commandFailure execshell.CommandFailedError
+		if errors.As(executionError, &commandFailure) && commandFailure.Result.ExitCode == 1 {
+			return gitHeadReferenceConstant, nil
+		}
 		return "", RepositoryOperationError{Operation: currentBranchOperationNameConstant, Cause: executionError}
 	}
-
-	return strings.TrimSpace(executionResult.StandardOutput), nil
+	branchName := strings.TrimSpace(executionResult.StandardOutput)
+	if branchName == "" {
+		return "", RepositoryOperationError{Operation: currentBranchOperationNameConstant, Cause: errors.New("symbolic HEAD did not report a branch")}
+	}
+	return branchName, nil
 }
 
 // GetRemoteURL returns the configured remote URL for the given remote name.
 func (manager *RepositoryManager) GetRemoteURL(executionContext context.Context, repositoryPath string, remoteName string) (string, error) {
-	trimmedPath := strings.TrimSpace(repositoryPath)
-	if len(trimmedPath) == 0 {
+	if strings.TrimSpace(repositoryPath) == "" {
 		return "", InvalidRepositoryInputError{FieldName: repositoryPathFieldNameConstant, Message: requiredValueMessageConstant}
 	}
 
@@ -301,7 +303,7 @@ func (manager *RepositoryManager) GetRemoteURL(executionContext context.Context,
 
 	commandDetails := execshell.CommandDetails{
 		Arguments:        []string{gitRemoteSubcommandConstant, gitRemoteGetURLSubcommandConstant, trimmedRemote},
-		WorkingDirectory: trimmedPath,
+		WorkingDirectory: repositoryPath,
 	}
 
 	executionResult, executionError := manager.executor.ExecuteGit(executionContext, commandDetails)
@@ -314,8 +316,7 @@ func (manager *RepositoryManager) GetRemoteURL(executionContext context.Context,
 
 // SetRemoteURL sets the remote URL for a remote.
 func (manager *RepositoryManager) SetRemoteURL(executionContext context.Context, repositoryPath string, remoteName string, remoteURL string) error {
-	trimmedPath := strings.TrimSpace(repositoryPath)
-	if len(trimmedPath) == 0 {
+	if strings.TrimSpace(repositoryPath) == "" {
 		return InvalidRepositoryInputError{FieldName: repositoryPathFieldNameConstant, Message: requiredValueMessageConstant}
 	}
 
@@ -331,7 +332,7 @@ func (manager *RepositoryManager) SetRemoteURL(executionContext context.Context,
 
 	commandDetails := execshell.CommandDetails{
 		Arguments:        []string{gitRemoteSubcommandConstant, gitRemoteSetURLSubcommandConstant, trimmedRemote, trimmedRemoteURL},
-		WorkingDirectory: trimmedPath,
+		WorkingDirectory: repositoryPath,
 	}
 
 	_, executionError := manager.executor.ExecuteGit(executionContext, commandDetails)

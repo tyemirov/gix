@@ -18,6 +18,7 @@ import (
 
 const (
 	gitPathspecSeparatorConstant          = "--"
+	gitLiteralPathspecsEnvironment        = "GIT_LITERAL_PATHSPECS"
 	strictSyncConflictWorktreeMessage     = "worktree has unresolved conflicts; resolve them before syncing"
 	strictSyncDirtyCommitFailureTemplate  = "failed to save dirty work before syncing: %w"
 	strictSyncDirtyStageFailureTemplate   = "failed to stage dirty sync cluster %q: %w"
@@ -223,31 +224,32 @@ func stageStrictSyncDirtyCluster(ctx context.Context, executor shared.GitExecuto
 	if len(cluster.TrackedPaths) > 0 {
 		trackedStageArguments := []string{gitAddSubcommandConstant, gitAddForceFlagConstant, gitAddAllFlagConstant, gitPathspecSeparatorConstant}
 		trackedStageArguments = append(trackedStageArguments, cluster.TrackedPaths...)
-		if stageErr := executeGit(ctx, executor, repositoryPath, trackedStageArguments); stageErr != nil {
+		if stageErr := stageStrictSyncLiteralPaths(ctx, executor, repositoryPath, trackedStageArguments); stageErr != nil {
 			return fmt.Errorf(strictSyncDirtyStageFailureTemplate, cluster.Root, stageErr)
 		}
 	}
 	if len(cluster.UntrackedPaths) > 0 {
 		untrackedStageArguments := []string{gitAddSubcommandConstant, gitAddAllFlagConstant, gitPathspecSeparatorConstant}
 		untrackedStageArguments = append(untrackedStageArguments, cluster.UntrackedPaths...)
-		if stageErr := executeGit(ctx, executor, repositoryPath, untrackedStageArguments); stageErr != nil {
+		if stageErr := stageStrictSyncLiteralPaths(ctx, executor, repositoryPath, untrackedStageArguments); stageErr != nil {
 			return fmt.Errorf(strictSyncDirtyStageFailureTemplate, cluster.Root, stageErr)
 		}
 	}
 	return nil
 }
 
-func captureStrictSyncDirtyClusterCheckpoint(ctx context.Context, executor shared.GitExecutor, repositoryPath string) (strictSyncDirtyClusterCheckpoint, error) {
-	indexPathResult, indexPathErr := executor.ExecuteGit(ctx, execshell.CommandDetails{
-		Arguments:        []string{gitRevParseSubcommandConstant, gitPathFlagConstant, gitIndexPathNameConstant},
-		WorkingDirectory: repositoryPath,
+func stageStrictSyncLiteralPaths(ctx context.Context, executor shared.GitExecutor, repositoryPath string, arguments []string) error {
+	return executeGitDetails(ctx, executor, execshell.CommandDetails{
+		Arguments:            arguments,
+		WorkingDirectory:     repositoryPath,
+		EnvironmentVariables: map[string]string{gitLiteralPathspecsEnvironment: "1"},
 	})
+}
+
+func captureStrictSyncDirtyClusterCheckpoint(ctx context.Context, executor shared.GitExecutor, repositoryPath string) (strictSyncDirtyClusterCheckpoint, error) {
+	indexPath, indexPathErr := resolveCheckoutIndexPath(ctx, executor, repositoryPath)
 	if indexPathErr != nil {
 		return strictSyncDirtyClusterCheckpoint{}, fmt.Errorf(strictSyncDirtyClusterCaptureTemplate, repositoryPath, indexPathErr)
-	}
-	indexPath, indexPathResolveErr := resolveStrictSyncIndexPath(repositoryPath, indexPathResult.StandardOutput)
-	if indexPathResolveErr != nil {
-		return strictSyncDirtyClusterCheckpoint{}, fmt.Errorf(strictSyncDirtyClusterCaptureTemplate, repositoryPath, indexPathResolveErr)
 	}
 	index, indexErr := captureStrictSyncSemanticIndex(ctx, executor, repositoryPath)
 	if indexErr != nil {
@@ -362,8 +364,19 @@ func captureStrictSyncSemanticIndex(ctx context.Context, executor shared.GitExec
 	}, nil
 }
 
+func resolveCheckoutIndexPath(ctx context.Context, executor shared.GitExecutor, repositoryPath string) (string, error) {
+	result, err := executor.ExecuteGit(ctx, execshell.CommandDetails{
+		Arguments:        []string{gitRevParseSubcommandConstant, gitPathFlagConstant, gitIndexPathNameConstant},
+		WorkingDirectory: repositoryPath,
+	})
+	if err != nil {
+		return "", err
+	}
+	return resolveStrictSyncIndexPath(repositoryPath, result.StandardOutput)
+}
+
 func resolveStrictSyncIndexPath(repositoryPath string, output string) (string, error) {
-	indexPath := strings.TrimSpace(output)
+	indexPath := strings.TrimSuffix(output, "\n")
 	if indexPath == "" {
 		return "", errors.New("git did not report an index path")
 	}
@@ -429,16 +442,19 @@ func acquireStrictSyncIndexLock(indexPath string) (*strictSyncIndexLock, error) 
 }
 
 func (indexLock *strictSyncIndexLock) copyIndex() error {
-	source, sourceErr := os.Open(indexLock.indexPath)
-	if sourceErr != nil {
-		return fmt.Errorf(strictSyncDirtyClusterCopyTemplate, indexLock.indexPath, sourceErr)
-	}
-	_, copyErr := io.Copy(indexLock.file, source)
-	sourceCloseErr := source.Close()
-	lockCloseErr := indexLock.file.Close()
+	file := indexLock.file
 	indexLock.file = nil
-	if combinedErr := errors.Join(copyErr, sourceCloseErr, lockCloseErr); combinedErr != nil {
-		return fmt.Errorf(strictSyncDirtyClusterCopyTemplate, indexLock.indexPath, combinedErr)
+	return copyStrictSyncIndex(indexLock.indexPath, file)
+}
+
+func copyStrictSyncIndex(indexPath string, target *os.File) error {
+	source, sourceErr := os.Open(indexPath)
+	if sourceErr != nil {
+		return fmt.Errorf(strictSyncDirtyClusterCopyTemplate, indexPath, errors.Join(sourceErr, target.Close()))
+	}
+	_, copyErr := io.Copy(target, source)
+	if combinedErr := errors.Join(copyErr, source.Close(), target.Close()); combinedErr != nil {
+		return fmt.Errorf(strictSyncDirtyClusterCopyTemplate, indexPath, combinedErr)
 	}
 	return nil
 }
@@ -568,7 +584,7 @@ func buildSyncCommitClusters(statusEntries []string) []syncCommitCluster {
 	seenPaths := map[string]map[string]struct{}{}
 	clusters := []syncCommitCluster{}
 	for entryIndex := range statusEntries {
-		entry := strings.TrimSpace(statusEntries[entryIndex])
+		entry := statusEntries[entryIndex]
 		if entry == "" {
 			continue
 		}
@@ -576,7 +592,7 @@ func buildSyncCommitClusters(statusEntries []string) []syncCommitCluster {
 		if statusPath == "" {
 			continue
 		}
-		clusterRoot := syncCommitClusterRoot(statusPath)
+		clusterRoot, _, _ := strings.Cut(statusPath, "/")
 		clusterIndex, exists := clusterIndexes[clusterRoot]
 		if !exists {
 			clusterIndex = len(clusters)
@@ -780,21 +796,11 @@ func syncStatusEntryPaths(statusEntry string) []string {
 	return worktree.StatusEntryPaths(statusEntry)
 }
 
-func syncCommitClusterRoot(statusPath string) string {
-	normalized := normalizeSyncStatusPath(statusPath)
-	if normalized == "" {
-		return ""
-	}
-	sections := strings.Split(normalized, "/")
-	return strings.TrimSpace(sections[0])
-}
-
 func normalizeSyncStatusPath(path string) string {
-	trimmedPath := strings.TrimSpace(path)
-	if trimmedPath == "" {
+	if path == "" {
 		return ""
 	}
-	normalized := filepath.ToSlash(filepath.Clean(trimmedPath))
+	normalized := filepath.ToSlash(filepath.Clean(path))
 	if normalized == "." {
 		return ""
 	}

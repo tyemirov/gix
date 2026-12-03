@@ -169,7 +169,6 @@ gix discard --all</code></pre>
             <pre><code>go install github.com/tyemirov/gix@latest
 gix init</code></pre>
             <p>This website describes current source behavior. The latest published release can precede these source changes.</p>
-            <p>Release v1.10.9 predates <code>gix discard</code> and the nonzero exit status for rejected pushes.</p>
             <p><code>@latest</code> installs the published release. Compare the <a href="https://github.com/tyemirov/gix/releases/latest">release notes</a> with the <a href="https://github.com/tyemirov/gix/blob/master/README.md">current source README</a> for availability.</p>
             <p><code>gix init</code> creates <code>~/.gix/config.yml</code>. Configure your roots, remote, and LLM connection profiles before sync.</p>
             <p>Configure <code>github.credential</code> in <code>~/.gix/config.yml</code>. The generated config uses <code>${GH_TOKEN}</code> from the process environment. You can also supply a literal credential.</p>
@@ -200,8 +199,8 @@ gix init</code></pre>
 gix --web --roots ~/Development</code></pre><p>Inspect audit results in the terminal or local browser workspace. Queue changes and apply the reviewed batch.</p></article>
             <article class="card"><h3>Normalize folders and remotes</h3><pre><code>gix folder rename --roots ~/Fleet --owner --yes
 gix remote update-to-canonical --roots ~/Fleet</code></pre><p>Align repository directories and canonical GitHub remotes across the selected roots.</p></article>
-            <article class="card"><h3>Run a declared workflow</h3><pre><code>gix workflow configs/maintenance.yaml \
-  --roots ~/Fleet --yes</code></pre><p>Combine repository operations in YAML. Use the command reference to select workflow inputs and confirmation options.</p></article>
+            <article class="card"><h3>Run a declared workflow</h3><pre><code>gix workflow configs/gitignore.yaml \
+  --roots ~/Fleet</code></pre><p>Run this example from a Gix source checkout. Review the <a href="https://github.com/tyemirov/gix/blob/master/configs/gitignore.yaml">workflow file</a> for its branch, path, and confirmation settings.</p></article>
           </div>
         </div>
       </section>

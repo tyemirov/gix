@@ -16,7 +16,6 @@ const (
 	auditConfigurationRelativePathConstant   = "repositories/relative"
 	auditConfigurationTildePathConstant      = "~/repositories/home"
 	auditConfigurationTildePrefixConstant    = "~/"
-	auditConfigurationWhitespacePrefix       = "   "
 	auditConfigurationWhitespaceSuffix       = "  "
 )
 
@@ -52,9 +51,9 @@ func TestCommandConfigurationSanitizeExpandsHomeDirectories(testInstance *testin
 			expectedResult: []string{expectedTildePath},
 		},
 		{
-			name:           "whitespace_trimmed_before_expansion",
-			roots:          []string{auditConfigurationWhitespacePrefix + auditConfigurationTildePathConstant + auditConfigurationWhitespaceSuffix},
-			expectedResult: []string{expectedTildePath},
+			name:           "literal_whitespace_preserved_during_expansion",
+			roots:          []string{auditConfigurationTildePathConstant + auditConfigurationWhitespaceSuffix},
+			expectedResult: []string{expectedTildePath + auditConfigurationWhitespaceSuffix},
 		},
 	}
 

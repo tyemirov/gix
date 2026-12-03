@@ -3,6 +3,7 @@ package tests
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -49,7 +50,6 @@ const (
 	integrationCommandRemoteFlagConstant              = "--remote"
 	integrationCommandLimitFlagConstant               = "--limit"
 	integrationRootFlagConstant                       = "--" + flagutils.DefaultRootFlagName
-	integrationFakeGHPayloadConstant                  = "[{\"headRefName\":\"feature/delete\"},{\"headRefName\":\"feature/missing\"},{\"headRefName\":\"feature/remote-only\"}]"
 	integrationEmptyGHPayloadConstant                 = "[]"
 	integrationFakeGHScriptTemplateConstant           = "#!/bin/sh\ncat <<'JSON'\n%s\nJSON\n"
 	integrationExpectationMessageTemplateConstant     = "expected branch state: %s"
@@ -58,6 +58,16 @@ const (
 	prCleanupOutputClosedZeroTokenConstant            = "closed=0"
 	prCleanupOutputFailedZeroTokenConstant            = "failed=0"
 )
+
+type cleanupIntegrationExecutor struct{ *execshell.ShellExecutor }
+
+func (executor cleanupIntegrationExecutor) ExecuteGit(ctx context.Context, details execshell.CommandDetails) (execshell.ExecutionResult, error) {
+	if len(details.Arguments) >= 3 && details.Arguments[0] == "remote" && details.Arguments[1] == "get-url" {
+		remote := details.Arguments[len(details.Arguments)-1]
+		details.Arguments = []string{"config", "--get", "remote." + remote + ".url"}
+	}
+	return executor.ShellExecutor.ExecuteGit(ctx, details)
+}
 
 type automaticConfirmationPrompter struct{}
 
@@ -98,11 +108,28 @@ func TestPullRequestCleanupIntegration(testInstance *testing.T) {
 	runGitCommand(testInstance, localRepositoryPath, []string{integrationGitExecutableNameConstant, "branch", "-D", integrationFeatureRemoteOnlyBranchConstant})
 
 	runGitCommand(testInstance, localRepositoryPath, []string{integrationGitExecutableNameConstant, "branch", integrationFeatureMissingBranchConstant})
+	runGitCommand(testInstance, localRepositoryPath, []string{"git", "merge", "--no-ff", integrationFeatureDeleteBranchConstant, "-m", "merge reviewed branch"})
+	runGitCommand(testInstance, localRepositoryPath, []string{"git", "push", "origin", "main"})
+	runGitCommand(testInstance, remoteRepositoryPath, []string{"git", "symbolic-ref", "HEAD", "refs/heads/main"})
+	const cleanupRemoteURL = "https://github.com/example/cleanup.git"
+	runGitCommand(testInstance, localRepositoryPath, []string{"git", "config", "url." + remoteRepositoryPath + ".insteadOf", cleanupRemoteURL})
+	runGitCommand(testInstance, localRepositoryPath, []string{"git", "remote", "set-url", "origin", cleanupRemoteURL})
+	payload := make([]map[string]any, 0)
+	for _, branch := range []string{integrationFeatureDeleteBranchConstant, integrationFeatureMissingBranchConstant, integrationFeatureRemoteOnlyBranchConstant} {
+		reference := "refs/remotes/origin/" + branch
+		if branch == integrationFeatureMissingBranchConstant {
+			reference = "HEAD"
+		}
+		oid := strings.TrimSpace(runGitCommand(testInstance, localRepositoryPath, []string{"git", "rev-parse", reference}))
+		payload = append(payload, map[string]any{"headRefName": branch, "headRefOid": oid, "headRepository": map[string]string{"nameWithOwner": "example/cleanup"}})
+	}
+	payloadJSON, err := json.Marshal(payload)
+	require.NoError(testInstance, err)
 
 	fakeGHDirectoryPath := filepath.Join(temporaryRoot, integrationFakeGHDirectoryNameConstant)
 	require.NoError(testInstance, os.MkdirAll(fakeGHDirectoryPath, 0o755))
 	fakeGHScriptPath := filepath.Join(fakeGHDirectoryPath, integrationGHExecutableNameConstant)
-	scriptContents := fmt.Sprintf(integrationFakeGHScriptTemplateConstant, integrationFakeGHPayloadConstant)
+	scriptContents := fmt.Sprintf(integrationFakeGHScriptTemplateConstant, string(payloadJSON))
 	writeFile(testInstance, fakeGHScriptPath, scriptContents)
 	require.NoError(testInstance, os.Chmod(fakeGHScriptPath, 0o755))
 
@@ -122,7 +149,7 @@ func TestPullRequestCleanupIntegration(testInstance *testing.T) {
 		LoggerProvider: func() *zap.Logger {
 			return zap.NewNop()
 		},
-		GitExecutor: shellExecutor,
+		GitExecutor: cleanupIntegrationExecutor{ShellExecutor: shellExecutor},
 		PrompterFactory: func(*cobra.Command) shared.ConfirmationPrompter {
 			return automaticConfirmationPrompter{}
 		},

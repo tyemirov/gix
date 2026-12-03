@@ -47,6 +47,8 @@ type CommandDetails struct {
 	EnvironmentVariables   map[string]string
 	StandardInput          []byte
 	GitHubTokenRequirement githubauth.TokenRequirement
+	// FailureOutputRedactions lists values to omit from logged and returned failure diagnostics.
+	FailureOutputRedactions []string
 }
 
 // ShellCommand represents a fully qualified command invocation.
@@ -225,6 +227,13 @@ func (executor *ShellExecutor) Execute(executionContext context.Context, command
 	}
 
 	if executionResult.ExitCode != 0 {
+		for _, value := range command.Details.FailureOutputRedactions {
+			if value == "" {
+				continue
+			}
+			executionResult.StandardOutput = strings.ReplaceAll(executionResult.StandardOutput, value, "[redacted]")
+			executionResult.StandardError = strings.ReplaceAll(executionResult.StandardError, value, "[redacted]")
+		}
 		if executor.humanReadableLogging {
 			executor.logger.Warn(executor.messageFormatter.BuildFailureMessage(command, executionResult))
 		} else {

@@ -43,21 +43,6 @@
 
 /**
  * @typedef {{
- *   roots?: string[],
- *   include_all?: boolean,
- * }} AuditInspectionRequest
- */
-
-/**
- * @typedef {{
- *   roots?: string[],
- *   rows?: AuditInspectionRow[],
- *   error?: string,
- * }} AuditInspectionResponse
- */
-
-/**
- * @typedef {{
  *   status: string,
  *   file: string,
  * }} AuditDirtyFileEntry
@@ -73,13 +58,14 @@
  *   name_matches: string,
  *   remote_default_branch: string,
  *   local_branch: string,
- *   head_tagged: boolean,
+ *   head_tagged: boolean | null,
  *   in_sync: string,
  *   remote_protocol: string,
  *   origin_matches_canonical: string,
  *   worktree_dirty: string,
  *   dirty_files: string,
  *   dirty_file_entries?: AuditDirtyFileEntry[],
+ *   available_actions: string[],
  * }} AuditInspectionRow
  */
 
@@ -98,20 +84,6 @@
  */
 
 /**
- * @typedef {AuditQueuedChange & {
- *   title: string,
- *   description: string,
- * }} AuditQueueEntry
- */
-
-/**
- * @typedef {{
- *   results?: AuditChangeApplyResult[],
- *   error?: string,
- * }} AuditChangeApplyResponse
- */
-
-/**
  * @typedef {{
  *   id: string,
  *   kind: string,
@@ -122,18 +94,6 @@
  *   stderr?: string,
  *   error?: string,
  * }} AuditChangeApplyResult
- */
-
-/**
- * @typedef {{
- *   kind: string,
- *   label: string,
- *   queued?: boolean,
- *   queuedChangeID?: string,
- *   title: string,
- *   description: string,
- *   buildChange: (row: AuditInspectionRow) => Partial<AuditQueuedChange>,
- * }} AuditRowActionDefinition
  */
 
 /**
@@ -152,8 +112,8 @@
 
 export const repositoriesEndpoint = "/api/repos";
 export const foldersEndpoint = "/api/folders";
-export const auditInspectEndpoint = "/api/audit/inspect";
-export const auditApplyEndpoint = "/api/audit/apply";
+export const auditInspectEndpoint = "/api/audit/inspections";
+export const auditApplyEndpoint = "/api/audit/operations";
 export const currentRepositoryLaunchMode = "current_repo";
 export const configuredRootsLaunchMode = "configured_roots";
 export const auditChangeKindRenameFolderValue = "rename_folder";
@@ -169,34 +129,6 @@ export const auditSyncStrategyCommitChangesValue = "commit_changes";
 export const auditChangeStatusSucceededValue = "succeeded";
 export const auditChangeStatusSkippedValue = "skipped";
 export const auditDirtyFilesPreviewLimit = 3;
-export const typedAuditHeaderColumns = [
-  "path",
-  "final_github_repo",
-  "origin_remote_status",
-  "name_matches",
-  "remote_default_branch",
-  "local_branch",
-  "in_sync",
-  "remote_protocol",
-  "origin_matches_canonical",
-  "worktree_dirty",
-  "dirty_files",
-];
-
-export const auditColumnLabels = Object.freeze({
-  path: "Repo Path",
-  final_github_repo: "GitHub",
-  origin_remote_status: "Origin",
-  name_matches: "Name",
-  remote_default_branch: "Remote",
-  local_branch: "Local Branch",
-  in_sync: "Sync",
-  remote_protocol: "Protocol",
-  origin_matches_canonical: "Canonical",
-  worktree_dirty: "Dirty",
-  dirty_files: "Dirty Files",
-});
-
 export const repositoryTreeIconMap = Object.freeze({
   expanderCollapsed: "repo-tree-expander-icon repo-tree-expander-collapsed",
   expanderExpanded: "repo-tree-expander-icon repo-tree-expander-expanded",
@@ -215,8 +147,8 @@ export const state = {
   repositoryCatalog: null,
   /** @type {RepositoryDescriptor[]} */
   repositories: [],
-  /** @type {Record<string, FolderDescriptor[]>} */
-  directoryFolders: {},
+  /** @type {Map<string, FolderDescriptor[]>} */
+  directoryFolders: new Map(),
   /** @type {string[]} */
   checkedRepositoryIDs: [],
   /** @type {string} */
@@ -225,24 +157,6 @@ export const state = {
   activeRepositoryTreeKey: "",
   /** @type {string} */
   selectedFolderPath: "",
-  /** @type {AuditInspectionRow[]} */
-  auditInspectionRows: [],
-  /** @type {string[]} */
-  auditInspectionRoots: [],
-  /** @type {boolean} */
-  auditInspectionIncludeAll: false,
-  /** @type {Record<string, string>} */
-  auditColumnFilters: {},
-  /** @type {string[]} */
-  expandedAuditDirtyFilePaths: [],
-  /** @type {AuditQueueEntry[]} */
-  auditQueue: [],
-  /** @type {boolean} */
-  auditQueueVisible: false,
-  /** @type {boolean} */
-  auditQueueApplying: false,
-  /** @type {number} */
-  nextAuditChangeSequence: 1,
   /** @type {string[]} */
   collapsedFolderPaths: [],
   /** @type {string[]} */
@@ -253,11 +167,14 @@ export const elements = {
   repoCount: document.querySelector("#repo-count"),
   repoFilter: document.querySelector("#repo-filter"),
   repoTree: document.querySelector("#repo-tree"),
+  repoTreeStatus: document.querySelector("#repo-tree-status"),
   auditSelectionBadge: document.querySelector("#audit-selection-badge"),
   auditSelectionSummary: document.querySelector("#audit-selection-summary"),
   auditRootsInput: document.querySelector("#audit-roots-input"),
   auditIncludeAll: document.querySelector("#audit-include-all"),
-  taskInspectLoad: document.querySelector("#task-inspect-load"),
+  auditInspectionStatus: document.querySelector("#audit-inspection-status"),
+  auditApplyScope: document.querySelector("#audit-apply-scope"),
+  auditResultsScope: document.querySelector("#audit-results-scope"),
   runError: document.querySelector("#run-error"),
   auditResultsPanel: document.querySelector("#audit-results-panel"),
   auditResultsSummary: document.querySelector("#audit-results-summary"),
@@ -274,67 +191,22 @@ export const elements = {
   stderrOutput: document.querySelector("#stderr-output"),
 };
 
-export function normalizeDiscoveredRepository(repository) {
-  if (!repository || typeof repository !== "object") {
-    return null;
-  }
-
-  const repositoryPath = normalizeRepositoryTreePath(String(repository.path || ""));
-  if (!repositoryPath) {
-    return null;
-  }
-
-  const pathSegments = splitRepositoryTreePath(repositoryPath);
-  const fallbackName = pathSegments[pathSegments.length - 1] || repositoryPath;
-  return {
-    id: String(repository.id || repositoryPath).trim(),
-    name: String(repository.name || "").trim() || fallbackName,
-    path: repositoryPath,
-    current_branch: String(repository.current_branch || "").trim(),
-    default_branch: String(repository.default_branch || "").trim(),
-    dirty: Boolean(repository.dirty),
-    context_current: Boolean(repository.context_current),
-    error: String(repository.error || "").trim(),
-  };
-}
-
+/** @param {RepositoryDescriptor[]} repositories */
 export function mergeKnownRepositories(repositories) {
-  if (!Array.isArray(repositories) || repositories.length === 0) {
-    return;
-  }
-
-  const repositoriesByPath = new Map(
-    state.repositories.map((repository, repositoryIndex) => [normalizeRepositoryTreePath(repository.path), repositoryIndex]),
-  );
-
-  repositories.forEach((repository) => {
-    const normalizedRepositoryPath = normalizeRepositoryTreePath(repository.path);
-    if (!normalizedRepositoryPath) {
-      return;
-    }
-
-    const existingRepositoryIndex = repositoriesByPath.get(normalizedRepositoryPath);
-    if (typeof existingRepositoryIndex === "number") {
-      const existingRepository = state.repositories[existingRepositoryIndex];
-      state.repositories[existingRepositoryIndex] = {
-        ...existingRepository,
+  const repositoriesByPath = new Map(state.repositories.map((repository) => [repository.path, repository]));
+  for (const repository of repositories) {
+    const existingRepository = repositoriesByPath.get(repository.path);
+    if (existingRepository) {
+      repositoriesByPath.set(repository.path, {
         ...repository,
-        id: existingRepository.id || repository.id,
-        path: normalizedRepositoryPath,
-        context_current: Boolean(existingRepository.context_current || repository.context_current),
-      };
-      return;
+        id: existingRepository.id,
+        context_current: existingRepository.context_current || repository.context_current,
+      });
+    } else {
+      repositoriesByPath.set(repository.path, repository);
     }
-
-    repositoriesByPath.set(normalizedRepositoryPath, state.repositories.length);
-    state.repositories.push({
-      ...repository,
-      path: normalizedRepositoryPath,
-    });
-  });
-
-  state.repositories = state.repositories.slice().sort(compareRepositories);
-  elements.repoCount.textContent = String(state.repositories.length);
+  }
+  state.repositories = [...repositoriesByPath.values()].sort(compareRepositories);
 }
 
 export function checkedRepositories() {
@@ -364,43 +236,64 @@ export function compareRepositories(left, right) {
   return left.name.localeCompare(right.name) || left.path.localeCompare(right.path);
 }
 
-export function splitRepositoryTreePath(rawPath) {
-  return normalizeRepositoryTreePath(rawPath)
-    .split("/")
-    .map((segment) => segment.trim())
-    .filter(Boolean);
+function repositoryTreePathSeparator(path) {
+  return /^(?:[A-Za-z]:\\|\\\\)/.test(path) ? "\\" : "/";
 }
 
-export function normalizeRepositoryTreePath(rawPath) {
-  return String(rawPath || "")
-    .replace(/\\/g, "/")
-    .replace(/\/+/g, "/")
-    .replace(/\/$/, "");
+export function normalizeRepositoryTreePath(path) {
+  // Repository identity comes from the server. Preserve roots and every path byte.
+  return typeof path === "string" ? path : "";
 }
 
-export function repositoryTreePathWithin(parentPath, candidatePath) {
-  const normalizedParentPath = normalizeRepositoryTreePath(parentPath);
-  const normalizedCandidatePath = normalizeRepositoryTreePath(candidatePath);
-  if (!normalizedParentPath || !normalizedCandidatePath) {
-    return false;
+export function splitRepositoryTreePath(path) {
+  return path.split(repositoryTreePathSeparator(path)).filter(Boolean);
+}
+
+function repositoryTreePathPrefix(path) {
+  const separator = repositoryTreePathSeparator(path);
+  return path.endsWith(separator) ? path : path + separator;
+}
+
+export function repositoryTreePathWithin(parent, candidate) {
+  return Boolean(parent && candidate && (parent === candidate || candidate.startsWith(repositoryTreePathPrefix(parent))));
+}
+
+export function relativeRepositoryTreeSegments(parent, candidate) {
+  if (parent === candidate || !repositoryTreePathWithin(parent, candidate)) {
+    return [];
   }
-  return normalizedCandidatePath === normalizedParentPath || normalizedCandidatePath.startsWith(`${normalizedParentPath}/`);
+  return candidate.slice(repositoryTreePathPrefix(parent).length).split(repositoryTreePathSeparator(parent));
 }
 
-export function parentDirectoryPath(folderPath) {
-  const normalizedFolderPath = normalizeRepositoryTreePath(folderPath);
-  if (!normalizedFolderPath) {
+export function joinRepositoryTreePath(parent, segment) {
+  return repositoryTreePathPrefix(parent) + segment;
+}
+
+export function parentDirectoryPath(path) {
+  if (path === "/" || /^[A-Za-z]:[\\/]$/.test(path) || /^\\\\[^\\]+\\[^\\]+\\?$/.test(path)) {
     return "";
   }
-
-  const lastSlashIndex = normalizedFolderPath.lastIndexOf("/");
-  if (lastSlashIndex < 0) {
+  const separator = repositoryTreePathSeparator(path);
+  const separatorIndex = path.lastIndexOf(separator);
+  if (separatorIndex < 0) {
     return "";
   }
-  if (lastSlashIndex === 0) {
-    return normalizedFolderPath === "/" ? "" : "/";
+  if (separatorIndex === 0 || /^[A-Za-z]:$/.test(path.slice(0, separatorIndex))) {
+    return path.slice(0, separatorIndex + 1);
   }
-  return normalizedFolderPath.slice(0, lastSlashIndex);
+  return path.slice(0, separatorIndex);
+}
+
+export function focusedControlKey(root) {
+  const focused = document.activeElement;
+  return focused instanceof HTMLElement && root.contains(focused) ? focused.dataset.focusKey : undefined;
+}
+
+export function restoreControlFocus(root, key) {
+  if (key) {
+    const replacement = Array.from(root.querySelectorAll("[data-focus-key]")).find((node) => node.dataset.focusKey === key);
+    replacement?.focus({ preventScroll: true });
+  }
 }
 
 export function appendEmptyState(container, text) {
@@ -422,13 +315,10 @@ export function auditQueueSummary(count) {
 }
 
 export function summarizeAuditSelectionValues(values) {
-  const filteredValues = values
-    .map((value) => String(value || "").trim())
-    .filter(Boolean);
-  if (filteredValues.length <= 3) {
-    return filteredValues.join(", ");
+  if (values.length <= 3) {
+    return values.join(", ");
   }
-  return `${filteredValues.slice(0, 3).join(", ")}, and ${filteredValues.length - 3} more`;
+  return `${values.slice(0, 3).join(", ")}, and ${values.length - 3} more`;
 }
 
 export function clearRunnerOutput() {
@@ -452,7 +342,7 @@ export function setStatus(status) {
     elements.runStatus.classList.add("status-succeeded");
     return;
   }
-  if (status === "failed") {
+  if (status === "failed" || status === "unconfirmed") {
     elements.runStatus.classList.add("status-failed");
     return;
   }

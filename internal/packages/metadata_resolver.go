@@ -47,8 +47,7 @@ func (resolver *DefaultRepositoryMetadataResolver) ResolveMetadata(
 	executionContext context.Context,
 	repositoryPath string,
 ) (RepositoryMetadata, error) {
-	trimmedRepositoryPath := strings.TrimSpace(repositoryPath)
-	if len(trimmedRepositoryPath) == 0 {
+	if strings.TrimSpace(repositoryPath) == "" {
 		return RepositoryMetadata{}, errors.New(repositoryPathEmptyErrorMessageConstant)
 	}
 
@@ -61,7 +60,7 @@ func (resolver *DefaultRepositoryMetadataResolver) ResolveMetadata(
 
 	originURL, originError := resolver.RepositoryManager.GetRemoteURL(
 		executionContext,
-		trimmedRepositoryPath,
+		repositoryPath,
 		shared.OriginRemoteNameConstant,
 	)
 	if originError != nil {

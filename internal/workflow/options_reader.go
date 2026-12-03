@@ -35,6 +35,19 @@ func newOptionReader(raw map[string]any) optionReader {
 	return optionReader{entries: normalized}
 }
 
+func (reader optionReader) requireKnown(keys ...string) error {
+	allowed := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		allowed[key] = struct{}{}
+	}
+	for key := range reader.entries {
+		if _, known := allowed[key]; !known {
+			return fmt.Errorf("unknown option %q", key)
+		}
+	}
+	return nil
+}
+
 func (reader optionReader) stringValue(key string) (string, bool, error) {
 	value, exists := reader.entries[key]
 	if !exists {

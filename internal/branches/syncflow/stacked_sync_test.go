@@ -121,13 +121,11 @@ func TestPlanStrictSyncStack(t *testing.T) {
 			environment := &workflow.Environment{GitExecutor: gitExecutor, GitHubClient: githubClient}
 			repository := &workflow.RepositoryState{
 				Path: "/tmp/project",
-				Inspection: audit.RepositoryInspection{
-					LocalBranch: testCase.localBranch,
-				},
 			}
 
 			plan, planErr := planStrictSyncStack(context.Background(), environment, repository, strictSyncStackPlanningOptions{
 				RemoteName:       shared.OriginRemoteNameConstant,
+				StartingBranch:   testCase.localBranch,
 				ChildBranch:      "feature/child",
 				ResolutionSource: testCase.resolutionSource,
 				Dirty:            testCase.dirty,
@@ -382,10 +380,9 @@ func TestHandleStrictSyncRejectsConflictsBeforePublishingStackParent(t *testing.
 	}
 
 	syncErr := handleBranchSyncAction(context.Background(), environment, repository, map[string]any{
-		taskOptionBranchName:         "feature/child",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionCommitChanges:      true,
+		taskOptionBranchName:    "feature/child",
+		taskOptionBranchRemote:  shared.OriginRemoteNameConstant,
+		taskOptionCommitChanges: true,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: &strictSyncChatClient{response: "fix: resolve conflict"},
 		},
@@ -426,10 +423,9 @@ func TestHandleStrictSyncRemovesReviewBaseWhenChildCreationFails(t *testing.T) {
 	}
 
 	syncErr := handleBranchSyncAction(context.Background(), environment, repository, map[string]any{
-		taskOptionBranchName:         "feature/child",
-		taskOptionBranchRemote:       shared.OriginRemoteNameConstant,
-		taskOptionRequirePullRequest: true,
-		taskOptionCommitChanges:      true,
+		taskOptionBranchName:    "feature/child",
+		taskOptionBranchRemote:  shared.OriginRemoteNameConstant,
+		taskOptionCommitChanges: true,
 		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptions{
 			Client: &strictSyncChatClient{response: "feat: create child"},
 		},

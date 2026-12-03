@@ -192,7 +192,7 @@ func (reporter *StructuredReporter) RecordRepository(identifier string, path str
 	reporter.mutex.Lock()
 	defer reporter.mutex.Unlock()
 
-	key := reporter.computeSeenRepositoryKey(strings.TrimSpace(identifier), strings.TrimSpace(path))
+	key := reporter.computeSeenRepositoryKey(strings.TrimSpace(identifier), path)
 	if len(key) == 0 {
 		return
 	}
@@ -283,7 +283,7 @@ func (reporter *StructuredReporter) Report(event Event) {
 	level := normalizeLevel(event.Level)
 	code := normalizeCode(event.Code)
 	repositoryIdentifier := strings.TrimSpace(event.RepositoryIdentifier)
-	repositoryPath := strings.TrimSpace(event.RepositoryPath)
+	repositoryPath := event.RepositoryPath
 	message := strings.TrimSpace(event.Message)
 
 	writer := reporter.outputWriter
@@ -573,18 +573,13 @@ func (reporter *StructuredReporter) PrintSummary() {
 }
 
 func (reporter *StructuredReporter) computeSeenRepositoryKey(identifier string, path string) string {
-	trimmedIdentifier := strings.TrimSpace(identifier)
-	trimmedPath := strings.TrimSpace(path)
-	if trimmedIdentifier != "" && trimmedPath != "" {
-		return trimmedIdentifier + "|" + trimmedPath
+	if identifier != "" && path != "" {
+		return identifier + "|" + path
 	}
-	if trimmedIdentifier != "" {
-		return trimmedIdentifier
+	if identifier != "" {
+		return identifier
 	}
-	if trimmedPath != "" {
-		return trimmedPath
-	}
-	return ""
+	return path
 }
 
 func cloneStringIntMap(source map[string]int) map[string]int {

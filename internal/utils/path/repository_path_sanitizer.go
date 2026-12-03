@@ -45,7 +45,7 @@ func NewRepositoryPathSanitizerWithConfiguration(homeExpander *HomeExpander, con
 	}
 }
 
-// Sanitize trims whitespace, expands the user's home directory, and removes disallowed values.
+// Sanitize expands the user's home directory and removes disallowed values while preserving path bytes.
 func (sanitizer *RepositoryPathSanitizer) Sanitize(candidatePaths []string) []string {
 	if sanitizer == nil {
 		return sanitizePathsWithExpander(NewHomeExpander(), RepositoryPathSanitizerConfiguration{}, candidatePaths)
@@ -57,16 +57,16 @@ func (sanitizer *RepositoryPathSanitizer) Sanitize(candidatePaths []string) []st
 func sanitizePathsWithExpander(expander *HomeExpander, configuration RepositoryPathSanitizerConfiguration, candidatePaths []string) []string {
 	sanitizedPaths := make([]string, 0, len(candidatePaths))
 	for candidateIndex := range candidatePaths {
-		trimmedCandidate := strings.TrimSpace(candidatePaths[candidateIndex])
-		if len(trimmedCandidate) == 0 {
+		candidate := candidatePaths[candidateIndex]
+		if len(candidate) == 0 {
 			continue
 		}
 
-		if configuration.ExcludeBooleanLiteralCandidates && isBooleanLiteral(trimmedCandidate) {
+		if configuration.ExcludeBooleanLiteralCandidates && isBooleanLiteral(candidate) {
 			continue
 		}
 
-		expandedPath := expander.Expand(trimmedCandidate)
+		expandedPath := expander.Expand(candidate)
 		if len(expandedPath) == 0 {
 			continue
 		}

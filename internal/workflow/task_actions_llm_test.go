@@ -41,7 +41,6 @@ func TestHandleChangelogActionSwallowsNoChangesErrors(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "", outputBuffer.String())
 	require.Equal(t, "no changes detected for changelog generation\n", errorsBuffer.String())
-	require.False(t, environment.sharedState != nil && environment.sharedState.auditReportExecuted, "changelog action should not mutate audit state")
 }
 
 type changelogStubChatClient struct{}

@@ -169,8 +169,9 @@ func (service mergeConflictResolutionService) operationOwnedMergeInProgress(ctx 
 	defer cancelInspection()
 
 	_, inspectionErr := service.executor.ExecuteGit(inspectionContext, execshell.CommandDetails{
-		Arguments:        []string{gitRevParseSubcommandConstant, gitVerifyFlagConstant, gitRevParseQuietFlagConstant, gitMergeHeadReferenceConstant},
-		WorkingDirectory: service.repositoryPath,
+		Arguments:            []string{gitRevParseSubcommandConstant, gitVerifyFlagConstant, gitRevParseQuietFlagConstant, gitMergeHeadReferenceConstant},
+		WorkingDirectory:     service.repositoryPath,
+		EnvironmentVariables: map[string]string{gitLiteralPathspecsEnvironment: "1"},
 	})
 	if inspectionErr == nil {
 		return true, nil
@@ -279,7 +280,8 @@ func (service mergeConflictResolutionService) resolveIncomingParentCommit(ctx co
 			gitEndOfOptionsFlagConstant,
 			incomingParentReference + gitCommitPeelSuffixConstant,
 		},
-		WorkingDirectory: service.repositoryPath,
+		WorkingDirectory:     service.repositoryPath,
+		EnvironmentVariables: map[string]string{gitLiteralPathspecsEnvironment: "1"},
 	})
 	if resolveErr != nil {
 		return "", fmt.Errorf(mergeConflictParentResolveTemplate, incomingParentReference, resolveErr)
@@ -310,7 +312,8 @@ func (service mergeConflictResolutionService) validateResolvedMergeIndex(ctx con
 			gitNullOutputFlagConstant,
 			gitPathspecSeparatorConstant,
 		},
-		WorkingDirectory: service.repositoryPath,
+		WorkingDirectory:     service.repositoryPath,
+		EnvironmentVariables: map[string]string{gitLiteralPathspecsEnvironment: "1"},
 	})
 	if stagedPathsErr != nil {
 		return fmt.Errorf(
@@ -453,27 +456,15 @@ func (service mergeConflictResolutionService) report(level shared.EventLevel, co
 
 func (service mergeConflictResolutionService) unmergedPaths(ctx context.Context) ([]string, error) {
 	result, executionErr := service.executor.ExecuteGit(ctx, execshell.CommandDetails{
-		Arguments:        []string{gitDiffSubcommandConstant, gitDiffNameOnlyFlagConstant, gitDiffFilterUnmergedFlagConstant},
-		WorkingDirectory: service.repositoryPath,
+		Arguments:            []string{gitDiffSubcommandConstant, gitDiffNameOnlyFlagConstant, gitDiffFilterUnmergedFlagConstant, gitNullOutputFlagConstant},
+		WorkingDirectory:     service.repositoryPath,
+		EnvironmentVariables: map[string]string{gitLiteralPathspecsEnvironment: "1"},
 	})
 	if executionErr != nil {
 		return nil, executionErr
 	}
 
-	paths := make([]string, 0)
-	seenPaths := map[string]struct{}{}
-	for _, line := range strings.Split(result.StandardOutput, "\n") {
-		path := strings.TrimSpace(line)
-		if path == "" {
-			continue
-		}
-		if _, seen := seenPaths[path]; seen {
-			continue
-		}
-		seenPaths[path] = struct{}{}
-		paths = append(paths, path)
-	}
-	return paths, nil
+	return parseStrictSyncNULTerminatedPaths(result.StandardOutput)
 }
 
 func (service mergeConflictResolutionService) collectConflictFile(ctx context.Context, path string) (mergeConflictFile, error) {
@@ -556,8 +547,9 @@ func (service mergeConflictResolutionService) conflictedWorktreeContent(path str
 
 func (service mergeConflictResolutionService) conflictStages(ctx context.Context, path string) (map[int]struct{}, error) {
 	result, executionErr := service.executor.ExecuteGit(ctx, execshell.CommandDetails{
-		Arguments:        []string{gitLsFilesSubcommandConstant, gitLsFilesUnmergedFlagConstant, gitPathspecSeparatorConstant, path},
-		WorkingDirectory: service.repositoryPath,
+		Arguments:            []string{gitLsFilesSubcommandConstant, gitLsFilesUnmergedFlagConstant, gitPathspecSeparatorConstant, path},
+		WorkingDirectory:     service.repositoryPath,
+		EnvironmentVariables: map[string]string{gitLiteralPathspecsEnvironment: "1"},
 	})
 	if executionErr != nil {
 		return nil, fmt.Errorf(mergeConflictResolutionStageInspectTemplate, path, executionErr)
@@ -584,8 +576,9 @@ func (service mergeConflictResolutionService) conflictStageContent(ctx context.C
 	}
 	stageReference := fmt.Sprintf(":%d:%s", stage, path)
 	result, executionErr := service.executor.ExecuteGit(ctx, execshell.CommandDetails{
-		Arguments:        []string{gitShowSubcommandConstant, stageReference},
-		WorkingDirectory: service.repositoryPath,
+		Arguments:            []string{gitShowSubcommandConstant, stageReference},
+		WorkingDirectory:     service.repositoryPath,
+		EnvironmentVariables: map[string]string{gitLiteralPathspecsEnvironment: "1"},
 	})
 	if executionErr != nil {
 		return "", fmt.Errorf(mergeConflictResolutionStageReadTemplate, path, stage, executionErr)
@@ -890,7 +883,7 @@ func (service mergeConflictResolutionService) stageDeletedFile(ctx context.Conte
 }
 
 func mergeConflictResolutionFilesystemPath(repositoryPath string, path string) (string, error) {
-	cleanPath := filepath.Clean(strings.TrimSpace(path))
+	cleanPath := filepath.Clean(path)
 	if cleanPath == "." || cleanPath == string(filepath.Separator) || cleanPath == ".." || filepath.IsAbs(cleanPath) || strings.HasPrefix(cleanPath, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf(mergeConflictResolutionPathTemplate, path)
 	}

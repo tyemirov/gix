@@ -36,7 +36,7 @@ func CheckStatus(ctx context.Context, manager shared.GitRepositoryManager, repos
 		return StatusCheckResult{}, ErrGitRepositoryManagerNotConfigured
 	}
 
-	statusEntries, statusError := manager.WorktreeStatus(ctx, strings.TrimSpace(repositoryPath))
+	statusEntries, statusError := manager.WorktreeStatus(ctx, repositoryPath)
 	if statusError != nil {
 		return StatusCheckResult{}, statusError
 	}
@@ -174,7 +174,7 @@ func (pattern IgnorePattern) key() string {
 }
 
 func pathMatchesIgnorePatterns(path string, patterns []IgnorePattern) bool {
-	normalized := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(path)), "./")
+	normalized := strings.TrimPrefix(filepath.ToSlash(path), "./")
 	for _, pattern := range patterns {
 		switch {
 		case pattern.hasGlob:

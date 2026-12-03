@@ -3,11 +3,16 @@ package web
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,24 +23,22 @@ const (
 	assetsRoutePathConstant              = "/assets"
 	apiRepositoriesRoutePathConstant     = "/api/repos"
 	apiFoldersRoutePathConstant          = "/api/folders"
-	apiAuditInspectRoutePathConstant     = "/api/audit/inspect"
-	apiAuditApplyRoutePathConstant       = "/api/audit/apply"
+	apiAuditInspectRoutePathConstant     = "/api/audit/inspections"
+	apiAuditApplyRoutePathConstant       = "/api/audit/operations"
 	indexDocumentFilePathConstant        = "ui/index.html"
 	htmlContentTypeConstant              = "text/html; charset=utf-8"
 	serverShutdownTimeoutConstant        = 5 * time.Second
+	maximumResourceRequestBytes          = 1 << 20
 	missingServerAddressErrorConstant    = "missing server address"
 	missingDirectoryBrowserErrorConstant = "missing directory browser"
 	missingAuditInspectorErrorConstant   = "missing audit inspector"
 	missingAuditChangeExecutorConstant   = "missing audit change executor"
 	missingFolderPathErrorConstant       = "missing folder path"
+	invalidAuditOperationCodeConstant    = "invalid_operation"
 )
 
 //go:embed ui
 var embeddedUIFiles embed.FS
-
-type errorResponse struct {
-	Error string `json:"error"`
-}
 
 type serverRuntimeOptions struct {
 	address      string
@@ -47,10 +50,12 @@ type serverRuntimeOptions struct {
 
 // Server hosts the embedded gix browser interface and JSON API.
 type Server struct {
-	engine     *gin.Engine
-	httpServer *http.Server
-	options    serverRuntimeOptions
-	indexHTML  []byte
+	engine          *gin.Engine
+	httpServer      *http.Server
+	options         serverRuntimeOptions
+	indexHTML       []byte
+	operations      *auditOperationService
+	requestSequence atomic.Uint64
 }
 
 // Run starts the configured server and blocks until the context is canceled or the server exits.
@@ -73,6 +78,10 @@ func NewServer(options ServerOptions) (*Server, error) {
 	gin.SetMode(gin.ReleaseMode)
 	engine := gin.New()
 	engine.Use(gin.Recovery())
+	engine.Use(func(requestContext *gin.Context) {
+		requestContext.Header("Cache-Control", "no-store")
+		requestContext.Next()
+	})
 
 	indexHTML, indexHTMLError := embeddedFile(indexDocumentFilePathConstant)
 	if indexHTMLError != nil {
@@ -84,9 +93,10 @@ func NewServer(options ServerOptions) (*Server, error) {
 	}
 
 	server := &Server{
-		engine:    engine,
-		options:   runtimeOptions,
-		indexHTML: indexHTML,
+		engine:     engine,
+		options:    runtimeOptions,
+		indexHTML:  indexHTML,
+		operations: newAuditOperationService(runtimeOptions.applyAudit),
 	}
 	server.httpServer = &http.Server{
 		Addr:    runtimeOptions.address,
@@ -198,6 +208,7 @@ func (server *Server) registerRoutes(assetsFileSystem http.FileSystem) {
 	server.engine.GET(apiFoldersRoutePathConstant, server.handleBrowseDirectories)
 	server.engine.POST(apiAuditInspectRoutePathConstant, server.handleInspectAudit)
 	server.engine.POST(apiAuditApplyRoutePathConstant, server.handleApplyAuditChanges)
+	server.engine.GET(apiAuditApplyRoutePathConstant+"/:operation_id", server.handleAuditOperation)
 }
 
 func (server *Server) handleRepositories(requestContext *gin.Context) {
@@ -205,31 +216,101 @@ func (server *Server) handleRepositories(requestContext *gin.Context) {
 }
 
 func (server *Server) handleBrowseDirectories(requestContext *gin.Context) {
-	folderPath := strings.TrimSpace(requestContext.Query("path"))
+	folderPath := requestContext.Query("path")
 	if len(folderPath) == 0 {
-		requestContext.JSON(http.StatusBadRequest, errorResponse{Error: missingFolderPathErrorConstant})
+		server.writeError(requestContext, http.StatusBadRequest, "missing_folder_path", missingFolderPathErrorConstant)
 		return
 	}
 
-	requestContext.JSON(http.StatusOK, server.options.browseDirs(requestContext.Request.Context(), folderPath))
+	response := server.options.browseDirs(requestContext.Request.Context(), folderPath)
+	if response.Error != "" {
+		server.writeError(requestContext, http.StatusInternalServerError, "directory_unavailable", response.Error)
+		return
+	}
+	requestContext.JSON(http.StatusOK, response)
 }
 
 func (server *Server) handleInspectAudit(requestContext *gin.Context) {
 	var request AuditInspectionRequest
-	if bindError := requestContext.ShouldBindJSON(&request); bindError != nil {
-		requestContext.JSON(http.StatusBadRequest, errorResponse{Error: bindError.Error()})
+	if err := decodeResourceRequest(requestContext, &request); err != nil {
+		server.writeRequestError(requestContext, "invalid_inspection", err)
 		return
 	}
-
-	requestContext.JSON(http.StatusOK, server.options.inspectAudit(requestContext.Request.Context(), request))
+	response := server.options.inspectAudit(requestContext.Request.Context(), request)
+	if response.Error != "" {
+		server.writeError(requestContext, http.StatusInternalServerError, "inspection_failed", response.Error)
+		return
+	}
+	requestContext.JSON(http.StatusOK, response)
 }
 
 func (server *Server) handleApplyAuditChanges(requestContext *gin.Context) {
-	var request AuditChangeApplyRequest
-	if bindError := requestContext.ShouldBindJSON(&request); bindError != nil {
-		requestContext.JSON(http.StatusBadRequest, errorResponse{Error: bindError.Error()})
+	key := strings.TrimSpace(requestContext.GetHeader("Idempotency-Key"))
+	if key == "" {
+		server.writeError(requestContext, http.StatusUnprocessableEntity, "missing_idempotency_key", "Idempotency-Key is required")
 		return
 	}
+	var request AuditChangeApplyRequest
+	if err := decodeResourceRequest(requestContext, &request); err != nil {
+		server.writeRequestError(requestContext, invalidAuditOperationCodeConstant, err)
+		return
+	}
+	normalized, err := normalizeAuditChangeRequest(request)
+	if err != nil {
+		server.writeError(requestContext, http.StatusUnprocessableEntity, invalidAuditOperationCodeConstant, err.Error())
+		return
+	}
+	response, status, operationError := server.operations.apply(requestContext.Request.Context(), key, normalized)
+	if operationError != nil {
+		code := "operation_rejected"
+		if status == http.StatusUnprocessableEntity {
+			code = invalidAuditOperationCodeConstant
+		}
+		server.writeError(requestContext, status, code, operationError.Error())
+		return
+	}
+	requestContext.Header("Location", apiAuditApplyRoutePathConstant+"/"+response.OperationID)
+	requestContext.JSON(status, response)
+}
 
-	requestContext.JSON(http.StatusOK, server.options.applyAudit(requestContext.Request.Context(), request))
+func (server *Server) handleAuditOperation(requestContext *gin.Context) {
+	response, exists := server.operations.read(requestContext.Param("operation_id"))
+	if !exists {
+		server.writeError(requestContext, http.StatusNotFound, "operation_missing", "operation does not exist in this server session")
+		return
+	}
+	requestContext.JSON(http.StatusOK, response)
+}
+
+func (server *Server) writeError(requestContext *gin.Context, status int, code, message string) {
+	requestContext.JSON(status, APIError{
+		Code: code, Message: message, RequestID: fmt.Sprintf("request-%016x", server.requestSequence.Add(1)),
+	})
+}
+
+func (server *Server) writeRequestError(requestContext *gin.Context, code string, err error) {
+	status := http.StatusUnprocessableEntity
+	var sizeError *http.MaxBytesError
+	if errors.As(err, &sizeError) {
+		status, code = http.StatusRequestEntityTooLarge, "request_too_large"
+	}
+	server.writeError(requestContext, status, code, err.Error())
+}
+
+func decodeResourceRequest(requestContext *gin.Context, destination any) error {
+	mediaType, _, err := mime.ParseMediaType(requestContext.GetHeader("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		return errors.New("Content-Type must be application/json")
+	}
+	requestContext.Request.Body = http.MaxBytesReader(requestContext.Writer, requestContext.Request.Body, maximumResourceRequestBytes)
+	decoder := json.NewDecoder(requestContext.Request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(destination); err != nil {
+		return fmt.Errorf("decode request: %w", err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return errors.New("request must contain exactly one JSON value")
+	}
+	return nil
 }

@@ -2,8 +2,10 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/tyemirov/gix/internal/execshell"
 	"github.com/tyemirov/gix/internal/repos/shared"
@@ -20,7 +22,7 @@ func newTaskExecutor(environment *Environment, repository *RepositoryState, plan
 	return taskExecutor{environment: environment, repository: repository, plan: plan}
 }
 
-func (executor taskExecutor) Execute(executionContext context.Context) error {
+func (executor taskExecutor) Execute(executionContext context.Context) (returnedError error) {
 	if executor.environment == nil {
 		return nil
 	}
@@ -47,7 +49,9 @@ func (executor taskExecutor) Execute(executionContext context.Context) error {
 			return branchError
 		}
 		execCtx.setOriginalBranch(originalBranch)
-		defer executor.restoreBranch(executionContext, execCtx)
+		defer func() {
+			returnedError = errors.Join(returnedError, executor.restoreBranch(executionContext, execCtx))
+		}()
 	}
 
 	for _, action := range executor.plan.workflowSteps {
@@ -115,18 +119,24 @@ func parseEnsureCleanValue(raw string) (bool, bool) {
 	}
 }
 
-func (executor taskExecutor) restoreBranch(executionContext context.Context, execCtx *ExecutionContext) {
+func (executor taskExecutor) restoreBranch(executionContext context.Context, execCtx *ExecutionContext) error {
 	if execCtx == nil || !execCtx.branchWasPrepared() {
-		return
+		return nil
 	}
 	branch := strings.TrimSpace(execCtx.originalBranch)
 	if len(branch) == 0 || executor.environment == nil || executor.environment.GitExecutor == nil {
-		return
+		return nil
 	}
-	_, _ = executor.environment.GitExecutor.ExecuteGit(executionContext, execshell.CommandDetails{
+	cleanupContext, cancelCleanup := context.WithTimeout(context.WithoutCancel(executionContext), 30*time.Second)
+	defer cancelCleanup()
+	_, err := executor.environment.GitExecutor.ExecuteGit(cleanupContext, execshell.CommandDetails{
 		Arguments:        []string{"checkout", branch},
 		WorkingDirectory: executor.repository.Path,
 	})
+	if err != nil {
+		return fmt.Errorf("restore original branch %q in %s: %w", branch, executor.repository.Path, err)
+	}
+	return nil
 }
 
 func (executor taskExecutor) report(eventCode string, level shared.EventLevel, message string, fields map[string]string) {
@@ -160,7 +170,10 @@ func collectIgnoredDirtyPatterns(task TaskDefinition) []worktree.IgnorePattern {
 		return nil
 	}
 
-	hard, soft := splitSafeguardSets(task.Safeguards, safeguardDefaultHardStop)
+	hard, soft, err := splitSafeguardSets(task.Safeguards)
+	if err != nil {
+		return nil
+	}
 	patterns := appendPatternSet(nil, hard)
 	patterns = appendPatternSet(patterns, soft)
 	if len(patterns) == 0 {

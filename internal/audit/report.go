@@ -46,7 +46,7 @@ func WriteReport(writer io.Writer, reportFormat ReportFormat, inspections []Repo
 
 	rows := make([]AuditReportRow, len(inspections))
 	for inspectionIndex := range inspections {
-		rows[inspectionIndex] = inspectionReportRow(inspections[inspectionIndex])
+		rows[inspectionIndex] = ReportRow(inspections[inspectionIndex])
 	}
 
 	switch normalizedFormat {

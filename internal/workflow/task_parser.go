@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"strings"
+	"text/template"
 )
 
-// ParseTaskFileMode normalizes a raw mode string into a TaskFileMode value.
-func ParseTaskFileMode(raw string) TaskFileMode {
+// ParseTaskFileMode constructs a supported file handling mode.
+func ParseTaskFileMode(raw string) (TaskFileMode, error) {
 	return parseTaskFileMode(raw)
 }
 
@@ -48,7 +50,16 @@ func buildTaskOperation(options map[string]any) (Operation, error) {
 }
 
 func buildTaskDefinition(raw map[string]any) (TaskDefinition, error) {
+	if _, legacy := raw[optionTaskCommitMessageKeyConstant]; legacy {
+		return TaskDefinition{}, errors.New("task commit_message is unsupported, use commit.message")
+	}
+	if err := validateWorkflowSafeguards(raw); err != nil {
+		return TaskDefinition{}, err
+	}
 	reader := newOptionReader(raw)
+	if err := reader.requireKnown(optionTaskNameKeyConstant, optionTaskEnsureCleanKeyConstant, optionTaskEnsureCleanVariableKeyConstant, optionTaskBranchKeyConstant, optionTaskFilesKeyConstant, optionTaskCommitKeyConstant, optionTaskPullRequestKeyConstant, optionTaskActionsKeyConstant, optionTaskSafeguardsKeyConstant, optionTaskStepsKeyConstant); err != nil {
+		return TaskDefinition{}, err
+	}
 
 	name, nameExists, nameError := reader.stringValue(optionTaskNameKeyConstant)
 	if nameError != nil {
@@ -150,6 +161,9 @@ func buildTaskBranchDefinition(reader optionReader) (TaskBranchDefinition, error
 	}
 
 	branchReader := newOptionReader(branchOptions)
+	if err := branchReader.requireKnown(optionTaskBranchNameKeyConstant, optionTaskBranchStartPointKeyConstant, optionTaskBranchPushRemoteKeyConstant); err != nil {
+		return TaskBranchDefinition{}, err
+	}
 	nameTemplate, _, nameError := branchReader.stringValue(optionTaskBranchNameKeyConstant)
 	if nameError != nil {
 		return TaskBranchDefinition{}, nameError
@@ -185,12 +199,18 @@ func buildTaskFiles(reader optionReader) ([]TaskFileDefinition, error) {
 	files := make([]TaskFileDefinition, 0, len(fileEntries))
 	for _, entry := range fileEntries {
 		fileReader := newOptionReader(entry)
-		pathTemplate, pathExists, pathError := fileReader.stringValue(optionTaskFilePathKeyConstant)
+		if err := fileReader.requireKnown(optionTaskFilePathKeyConstant, optionTaskFileContentKeyConstant, optionTaskFileModeKeyConstant, optionTaskFilePermissionsKeyConstant, optionTaskFileReplacementsKeyConstant); err != nil {
+			return nil, err
+		}
+		pathTemplate, pathExists, pathError := fileReader.rawStringValue(optionTaskFilePathKeyConstant)
 		if pathError != nil {
 			return nil, pathError
 		}
-		if !pathExists || len(strings.TrimSpace(pathTemplate)) == 0 {
+		if !pathExists || len(pathTemplate) == 0 {
 			return nil, errors.New("file path must be provided")
+		}
+		if !strings.Contains(pathTemplate, "{{") && !filepath.IsLocal(pathTemplate) {
+			return nil, fmt.Errorf("file path %q must stay inside the repository", pathTemplate)
 		}
 
 		contentTemplate, _, contentError := fileReader.rawStringValue(optionTaskFileContentKeyConstant)
@@ -203,8 +223,19 @@ func buildTaskFiles(reader optionReader) ([]TaskFileDefinition, error) {
 			return nil, modeError
 		}
 		mode := TaskFileModeOverwrite
+		modeTemplate := ""
 		if modeExists {
-			mode = parseTaskFileMode(modeValue)
+			if strings.Contains(modeValue, "{{") {
+				if _, err := template.New("file handling mode").Parse(modeValue); err != nil {
+					return nil, fmt.Errorf("file handling mode: %w", err)
+				}
+				modeTemplate = modeValue
+			} else {
+				mode, modeError = parseTaskFileMode(modeValue)
+				if modeError != nil {
+					return nil, modeError
+				}
+			}
 		}
 
 		permissionsValue, permissionsExists, permissionsError := fileReader.intValue(optionTaskFilePermissionsKeyConstant)
@@ -225,6 +256,7 @@ func buildTaskFiles(reader optionReader) ([]TaskFileDefinition, error) {
 			PathTemplate:    pathTemplate,
 			ContentTemplate: contentTemplate,
 			Mode:            mode,
+			ModeTemplate:    modeTemplate,
 			Permissions:     permissions,
 			Replacements:    replacements,
 		})
@@ -300,12 +332,21 @@ func buildTaskActions(reader optionReader) ([]TaskActionDefinition, error) {
 }
 
 func buildTaskCommitDefinition(reader optionReader) (TaskCommitDefinition, error) {
-	message, _, err := reader.stringValue(optionTaskCommitMessageKeyConstant)
+	values, exists, err := reader.mapValue(optionTaskCommitKeyConstant)
 	if err != nil {
 		return TaskCommitDefinition{}, err
 	}
-	if len(strings.TrimSpace(message)) == 0 {
-		message = "Apply task"
+	if !exists {
+		return TaskCommitDefinition{}, nil
+	}
+	for key := range values {
+		if key != optionTaskCommitNestedMessageKeyConstant {
+			return TaskCommitDefinition{}, fmt.Errorf("unknown task commit field %q", key)
+		}
+	}
+	message, _, err := newOptionReader(values).stringValue(optionTaskCommitNestedMessageKeyConstant)
+	if err != nil {
+		return TaskCommitDefinition{}, err
 	}
 	return TaskCommitDefinition{MessageTemplate: message}, nil
 }
@@ -348,16 +389,18 @@ func buildTaskPullRequestDefinition(reader optionReader) (*TaskPullRequestDefini
 	}, nil
 }
 
-func parseTaskFileMode(raw string) TaskFileMode {
+func parseTaskFileMode(raw string) (TaskFileMode, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(taskFileModeOverwrite):
+		return TaskFileModeOverwrite, nil
 	case string(taskFileModeSkipIfExists):
-		return TaskFileModeSkipIfExists
+		return TaskFileModeSkipIfExists, nil
 	case string(taskFileModeAppendIfMissing):
-		return TaskFileModeAppendIfMissing
+		return TaskFileModeAppendIfMissing, nil
 	case string(taskFileModeReplace):
-		return TaskFileModeReplace
+		return TaskFileModeReplace, nil
 	default:
-		return TaskFileModeOverwrite
+		return "", fmt.Errorf("unsupported file handling mode %q", raw)
 	}
 }
 

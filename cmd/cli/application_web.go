@@ -19,17 +19,18 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 	"go.uber.org/zap"
 
 	changelogcmd "github.com/tyemirov/gix/cmd/cli/changelog"
 	commitcmd "github.com/tyemirov/gix/cmd/cli/commit"
 	"github.com/tyemirov/gix/internal/audit"
+	"github.com/tyemirov/gix/internal/branches/syncflow"
 	internalchangelog "github.com/tyemirov/gix/internal/changelog"
-	"github.com/tyemirov/gix/internal/commitmsg"
 	"github.com/tyemirov/gix/internal/execshell"
+	"github.com/tyemirov/gix/internal/gitrepo"
 	"github.com/tyemirov/gix/internal/llmclient"
 	reposdeps "github.com/tyemirov/gix/internal/repos/dependencies"
+	"github.com/tyemirov/gix/internal/repos/discovery"
 	"github.com/tyemirov/gix/internal/repos/shared"
 	flagutils "github.com/tyemirov/gix/internal/utils/flags"
 	rootutils "github.com/tyemirov/gix/internal/utils/roots"
@@ -47,15 +48,6 @@ const (
 	webRepositoryIDTemplateConstant             = "repo-%03d"
 	webDynamicRepositoryIDTemplateConstant      = "repo-path-%016x"
 	webRepositoryPathRequiredErrorConstant      = "repository path is required"
-	webHelpCommandPathConstant                  = applicationNameConstant + " help"
-	webCompletionCommandPathConstant            = applicationNameConstant + " completion"
-	webCompletionBashCommandPathConstant        = webCompletionCommandPathConstant + " bash"
-	webCompletionFishCommandPathConstant        = webCompletionCommandPathConstant + " fish"
-	webCompletionPowershellCommandPathConstant  = webCompletionCommandPathConstant + " powershell"
-	webCompletionZshCommandPathConstant         = webCompletionCommandPathConstant + " zsh"
-	gitForEachRefSubcommandConstant             = "for-each-ref"
-	gitBranchCatalogFormatArgumentConstant      = "--format=%(HEAD)|%(refname:short)|%(upstream:short)"
-	gitBranchCatalogReferenceArgumentConstant   = "refs/heads/"
 	gitRevParseSubcommandConstant               = "rev-parse"
 	gitShowTopLevelArgumentConstant             = "--show-toplevel"
 	gitSymbolicRefSubcommandConstant            = "symbolic-ref"
@@ -64,20 +56,6 @@ const (
 	gitHeadReferenceConstant                    = "HEAD"
 	gitOriginHeadReferenceConstant              = "refs/remotes/origin/HEAD"
 	gitOriginPrefixConstant                     = "origin/"
-	webGitMetadataDirectoryNameConstant         = ".git"
-	webCommandGroupBranchConstant               = "branch"
-	webCommandGroupRepositoryConstant           = "repository"
-	webCommandGroupRemoteConstant               = "remote"
-	webCommandGroupPullRequestsConstant         = "prs"
-	webCommandGroupPackagesConstant             = "packages"
-	webCommandGroupFilesConstant                = "files"
-	webCommandGroupGeneralConstant              = "general"
-	webDraftTemplateFilesAddConstant            = "files_add"
-	webDraftTemplateFilesReplaceConstant        = "files_replace"
-	webDraftTemplateFilesRemoveConstant         = "files_remove"
-	webAuditQueuedChangesRequiredConstant       = "at least one queued audit change is required"
-	webAuditChangePathRequiredConstant          = "audit change path is required"
-	webAuditChangePathAbsoluteRequiredConstant  = "audit change path must be absolute"
 	webAuditChangeDeleteRejectedConstant        = "delete_folder requires confirm_delete"
 	webAuditChangeDeleteRootRejectedConstant    = "delete_folder does not allow deleting filesystem roots"
 	webAuditChangeProtocolMissingConstant       = "convert_protocol requires source_protocol and target_protocol"
@@ -89,10 +67,6 @@ const (
 	webAuditChangeUpdatedFileTemplateConstant   = "UPDATED: %s\n"
 	webAuditChangelogFileNameConstant           = "CHANGELOG.md"
 	webAuditDefaultReleaseVersionConstant       = "v0.1.0"
-	webAuditGitAddSubcommandConstant            = "add"
-	webAuditGitCommitSubcommandConstant         = "commit"
-	webAuditGitAllPathsArgumentConstant         = "-A"
-	webAuditGitCommitMessageArgumentConstant    = "-m"
 	webAuditGitDescribeSubcommandConstant       = "describe"
 	webAuditGitDescribeTagsArgumentConstant     = "--tags"
 	webAuditGitDescribeAbbrevArgumentConstant   = "--abbrev=0"
@@ -104,32 +78,6 @@ const (
 )
 
 var webReleaseVersionPattern = regexp.MustCompile(`^(v?)(\d+)\.(\d+)\.(\d+)(?:-rc(\d+))?$`)
-
-var nonActionableCommandPaths = map[string]struct{}{
-	applicationNameConstant + " " + discardCommandName:                                                              {},
-	applicationNameConstant:                                                                                         {},
-	applicationNameConstant + " " + repoFolderNamespaceUseNameConstant:                                              {},
-	applicationNameConstant + " " + repoRemoteNamespaceUseNameConstant:                                              {},
-	applicationNameConstant + " " + repoPullRequestsNamespaceUseNameConstant:                                        {},
-	applicationNameConstant + " " + repoPackagesNamespaceUseNameConstant:                                            {},
-	applicationNameConstant + " " + repoFilesNamespaceUseNameConstant:                                               {},
-	applicationNameConstant + " " + messageNamespaceUseNameConstant:                                                 {},
-	applicationNameConstant + " " + workflowCommandOperationNameConstant:                                            {},
-	applicationNameConstant + " " + repoRemoteNamespaceUseNameConstant + " " + updateProtocolCommandUseNameConstant: {},
-	applicationNameConstant + " " + repoFilesNamespaceUseNameConstant + " " + filesReplaceCommandUseNameConstant:    {},
-	applicationNameConstant + " " + repoFilesNamespaceUseNameConstant + " " + filesAddCommandUseNameConstant:        {},
-	applicationNameConstant + " " + repoFilesNamespaceUseNameConstant + " " + removeCommandUseNameConstant:          {},
-	applicationNameConstant + " " + repoReleaseCommandUseNameConstant + " " + releaseRetagCommandUseNameConstant:    {},
-	applicationNameConstant + " " + messageNamespaceUseNameConstant + " " + commitMessageUseNameConstant:            {},
-	applicationNameConstant + " " + messageNamespaceUseNameConstant + " " + changelogMessageUseNameConstant:         {},
-	applicationNameConstant + " " + repoReleaseCommandUseNameConstant:                                               {},
-	webHelpCommandPathConstant:                 {},
-	webCompletionCommandPathConstant:           {},
-	webCompletionBashCommandPathConstant:       {},
-	webCompletionFishCommandPathConstant:       {},
-	webCompletionPowershellCommandPathConstant: {},
-	webCompletionZshCommandPathConstant:        {},
-}
 
 type webRunner func(context.Context, web.ServerOptions) error
 
@@ -306,7 +254,7 @@ func (application *Application) launchWebInterface(executionContext context.Cont
 }
 
 func (application *Application) newWebDirectoryBrowser() web.DirectoryBrowser {
-	repositoryDiscoverer := reposdeps.ResolveRepositoryDiscoverer(nil)
+	repositoryDiscoverer := discovery.NewFilesystemRepositoryDiscoverer()
 	gitExecutor, repositoryManager, dependencyError := application.webGitDependencies()
 
 	return func(executionContext context.Context, path string) web.DirectoryListing {
@@ -315,64 +263,32 @@ func (application *Application) newWebDirectoryBrowser() web.DirectoryBrowser {
 			return web.DirectoryListing{Error: webRepositoryPathRequiredErrorConstant}
 		}
 
-		discoveredRepositories, discoverError := repositoryDiscoverer.DiscoverRepositories([]string{normalizedPath})
+		discoveredFolders, discoverError := repositoryDiscoverer.DiscoverRepositoryFolders(executionContext, normalizedPath)
 		if discoverError != nil {
 			return web.DirectoryListing{Path: normalizedPath, Error: discoverError.Error()}
 		}
 
-		folderIndex := make(map[string]int, len(discoveredRepositories))
-		folders := make([]web.FolderDescriptor, 0, len(discoveredRepositories))
-		for _, repositoryPath := range discoveredRepositories {
-			normalizedRepositoryPath := canonicalWebPath(repositoryPath)
-			if normalizedRepositoryPath == normalizedPath {
-				continue
+		folders := make([]web.FolderDescriptor, 0, len(discoveredFolders))
+		for _, discoveredFolder := range discoveredFolders {
+			if err := executionContext.Err(); err != nil {
+				return web.DirectoryListing{Path: normalizedPath, Error: err.Error()}
 			}
-
-			relativeRepositoryPath := strings.TrimPrefix(normalizedRepositoryPath, normalizedPath)
-			relativeRepositoryPath = strings.TrimPrefix(relativeRepositoryPath, string(os.PathSeparator))
-			if len(relativeRepositoryPath) == 0 {
-				continue
+			folder := web.FolderDescriptor{Name: discoveredFolder.Name, Path: filepath.Join(normalizedPath, discoveredFolder.Name)}
+			if discoveredFolder.IsRepository {
+				var repository web.RepositoryDescriptor
+				if dependencyError != nil {
+					repository = newDynamicWebRepositoryDescriptor(folder.Path)
+					repository.Error = dependencyError.Error()
+				} else {
+					repository = application.inspectDynamicRepository(executionContext, folder.Path, gitExecutor, repositoryManager)
+				}
+				folder.Repository = &repository
 			}
-
-			relativeSegments := strings.Split(filepath.ToSlash(relativeRepositoryPath), "/")
-			immediateChildName := strings.TrimSpace(relativeSegments[0])
-			if len(immediateChildName) == 0 || immediateChildName == "." {
-				continue
-			}
-
-			immediateChildPath := canonicalWebPath(filepath.Join(normalizedPath, immediateChildName))
-			folderPosition, folderExists := folderIndex[immediateChildPath]
-			if !folderExists {
-				folderIndex[immediateChildPath] = len(folders)
-				folders = append(folders, web.FolderDescriptor{
-					Name: immediateChildName,
-					Path: immediateChildPath,
-				})
-				folderPosition = len(folders) - 1
-			}
-
-			if len(relativeSegments) != 1 || normalizedRepositoryPath != immediateChildPath {
-				continue
-			}
-
-			repositoryDescriptor := newDynamicWebRepositoryDescriptor(immediateChildPath)
-			if dependencyError != nil {
-				repositoryDescriptor.Error = dependencyError.Error()
-			} else {
-				repositoryDescriptor = application.inspectDynamicRepository(
-					executionContext,
-					immediateChildPath,
-					gitExecutor,
-					repositoryManager,
-				)
-			}
-
-			folders[folderPosition].Repository = &repositoryDescriptor
+			folders = append(folders, folder)
 		}
-
-		sort.SliceStable(folders, func(first int, second int) bool {
-			return folders[first].Name < folders[second].Name
-		})
+		if err := executionContext.Err(); err != nil {
+			return web.DirectoryListing{Path: normalizedPath, Error: err.Error()}
+		}
 
 		return web.DirectoryListing{
 			Path:    normalizedPath,
@@ -422,18 +338,18 @@ func (application *Application) newWebAuditInspector() web.AuditInspector {
 
 func (application *Application) newWebAuditChangeExecutor() web.AuditChangeExecutor {
 	return func(executionContext context.Context, request web.AuditChangeApplyRequest) web.AuditChangeApplyResponse {
-		if len(request.Changes) == 0 {
-			return web.AuditChangeApplyResponse{Error: webAuditQueuedChangesRequiredConstant}
-		}
-
-		changes := append([]web.AuditQueuedChange(nil), request.Changes...)
+		changes := slices.Clone(request.Changes)
 		slices.SortStableFunc(changes, func(left web.AuditQueuedChange, right web.AuditQueuedChange) int {
 			return cmpWebAuditChangePriority(left.Kind, right.Kind)
 		})
 
 		results := make([]web.AuditChangeApplyResult, 0, len(changes))
-		for changeIndex := range changes {
-			results = append(results, application.applyWebAuditChange(executionContext, changes[changeIndex]))
+		for _, change := range changes {
+			if cancellationError := executionContext.Err(); cancellationError != nil {
+				results = append(results, web.AuditChangeApplyResult{ID: change.ID, Kind: change.Kind, Path: change.Path, Status: webAuditChangeStatusSkippedConstant, Error: cancellationError.Error()})
+				continue
+			}
+			results = append(results, application.applyWebAuditChange(executionContext, change))
 		}
 
 		return web.AuditChangeApplyResponse{Results: results}
@@ -441,16 +357,11 @@ func (application *Application) newWebAuditChangeExecutor() web.AuditChangeExecu
 }
 
 func (application *Application) applyWebAuditChange(executionContext context.Context, change web.AuditQueuedChange) web.AuditChangeApplyResult {
-	normalizedPath, pathError := normalizeWebAuditChangePath(change.Path)
+	normalizedPath := change.Path
 	result := web.AuditChangeApplyResult{
 		ID:   change.ID,
 		Kind: change.Kind,
 		Path: normalizedPath,
-	}
-	if pathError != nil {
-		result.Status = webAuditChangeStatusFailedConstant
-		result.Error = pathError.Error()
-		return result
 	}
 
 	outputBuffer := &bytes.Buffer{}
@@ -462,6 +373,10 @@ func (application *Application) applyWebAuditChange(executionContext context.Con
 
 	switch change.Kind {
 	case web.AuditChangeKindDeleteFolder:
+		if executionContext.Err() != nil {
+			applyError = executionContext.Err()
+			break
+		}
 		if !change.ConfirmDelete {
 			applyError = errors.New(webAuditChangeDeleteRejectedConstant)
 			break
@@ -506,7 +421,7 @@ func (application *Application) applyWebAuditChange(executionContext context.Con
 			break
 		}
 
-		executionOutcome, applyError = executeWebAuditWorkflowChange(executionContext, dependencies.Workflow, normalizedPath, change)
+		executionOutcome, applyError = executeWebAuditWorkflowChange(executionContext, dependencies.Workflow, normalizedPath, change, application.branchSyncConfiguration())
 	}
 
 	result.Stdout = outputBuffer.String()
@@ -769,12 +684,11 @@ func sharedWebLaunchAncestorPath(basePath string, candidatePath string) string {
 }
 
 func relativeWebPathWithinBase(relativePath string) bool {
-	trimmedRelativePath := strings.TrimSpace(relativePath)
-	if len(trimmedRelativePath) == 0 || trimmedRelativePath == "." {
+	if len(relativePath) == 0 || relativePath == "." {
 		return true
 	}
 
-	normalizedRelativePath := filepath.Clean(trimmedRelativePath)
+	normalizedRelativePath := filepath.Clean(relativePath)
 	if normalizedRelativePath == ".." {
 		return false
 	}
@@ -783,44 +697,25 @@ func relativeWebPathWithinBase(relativePath string) bool {
 }
 
 func currentRepositoryExplorerRoot(currentRepositoryRoot string) string {
-	trimmedRepositoryRoot := strings.TrimSpace(currentRepositoryRoot)
-	if len(trimmedRepositoryRoot) == 0 {
-		return ""
-	}
-
-	return trimmedRepositoryRoot
+	return currentRepositoryRoot
 }
 
 func canonicalWebPath(path string) string {
-	trimmedPath := strings.TrimSpace(path)
-	if len(trimmedPath) == 0 {
+	if len(path) == 0 {
 		return ""
 	}
 
-	absolutePath, absolutePathError := filepath.Abs(trimmedPath)
+	absolutePath, absolutePathError := filepath.Abs(path)
 	if absolutePathError != nil {
-		return filepath.Clean(trimmedPath)
+		return ""
 	}
 
 	return filepath.Clean(absolutePath)
 }
 
-func (application *Application) loadRepositoryBranches(executionContext context.Context, repository web.RepositoryDescriptor) web.BranchCatalog {
-	gitExecutor, _, dependencyError := application.webGitDependencies()
-	if dependencyError != nil {
-		return web.BranchCatalog{
-			RepositoryID:   repository.ID,
-			RepositoryPath: repository.Path,
-			Error:          dependencyError.Error(),
-		}
-	}
-
-	return loadRepositoryBranches(executionContext, repository, gitExecutor)
-}
-
 func mapAuditInspectionRow(inspection audit.RepositoryInspection) web.AuditInspectionRow {
-	row := auditInspectionReportRow(inspection)
-	return web.AuditInspectionRow{
+	row := audit.ReportRow(inspection)
+	inspectionRow := web.AuditInspectionRow{
 		Path:                   inspection.Path,
 		FolderName:             row.FolderName,
 		IsGitRepository:        inspection.IsGitRepository,
@@ -829,7 +724,6 @@ func mapAuditInspectionRow(inspection audit.RepositoryInspection) web.AuditInspe
 		NameMatches:            string(row.NameMatches),
 		RemoteDefaultBranch:    row.RemoteDefaultBranch,
 		LocalBranch:            row.LocalBranch,
-		HeadTagged:             inspection.HeadTagged,
 		InSync:                 string(row.InSync),
 		RemoteProtocol:         string(row.RemoteProtocol),
 		OriginMatchesCanonical: string(row.OriginMatchesCanonical),
@@ -837,6 +731,45 @@ func mapAuditInspectionRow(inspection audit.RepositoryInspection) web.AuditInspe
 		DirtyFiles:             row.DirtyFiles,
 		DirtyFileEntries:       parseWebAuditDirtyFileEntries(inspection.WorktreeDirtyFiles),
 	}
+	switch inspection.HeadTagStatus {
+	case audit.TernaryValueYes:
+		inspectionRow.HeadTagged = new(true)
+	case audit.TernaryValueNo:
+		inspectionRow.HeadTagged = new(false)
+	}
+	inspectionRow.AvailableActions = webAuditActionOffers(inspectionRow)
+	return inspectionRow
+}
+
+func webAuditActionOffers(row web.AuditInspectionRow) []web.AuditChangeKind {
+	actions := make([]web.AuditChangeKind, 0, 6)
+	if !row.IsGitRepository {
+		if filepath.IsAbs(row.Path) && filepath.Dir(row.Path) != row.Path {
+			actions = append(actions, web.AuditChangeKindDeleteFolder)
+		}
+		return actions
+	}
+
+	if row.NameMatches == string(audit.TernaryValueNo) {
+		actions = append(actions, web.AuditChangeKindRenameFolder)
+	}
+	originConfigured := row.OriginRemoteStatus == string(audit.OriginRemoteStatusConfigured)
+	if originConfigured && row.OriginMatchesCanonical == string(audit.TernaryValueNo) {
+		actions = append(actions, web.AuditChangeKindUpdateCanonical)
+	}
+	if originConfigured && (row.RemoteProtocol == string(audit.RemoteProtocolSSH) || row.RemoteProtocol == string(audit.RemoteProtocolHTTPS)) {
+		actions = append(actions, web.AuditChangeKindConvertProtocol)
+	}
+	if originConfigured && row.RemoteDefaultBranch != "" && row.LocalBranch != "" && row.InSync == string(audit.TernaryValueNo) {
+		actions = append(actions, web.AuditChangeKindSyncWithRemote)
+	}
+	if row.WorktreeDirty == string(audit.TernaryValueYes) {
+		if originConfigured && row.HeadTagged != nil && !*row.HeadTagged && matchesWebAuditDefaultBranch(row.LocalBranch, row.RemoteDefaultBranch) {
+			actions = append(actions, web.AuditChangeKindUpdateChangelog)
+		}
+		actions = append(actions, web.AuditChangeKindCommitChanges)
+	}
+	return actions
 }
 
 func parseWebAuditDirtyFileEntries(worktreeDirtyFiles []string) []web.AuditDirtyFileEntry {
@@ -891,45 +824,14 @@ func (application *Application) applyWebAuditCommitChanges(
 		return fmt.Errorf("audit.commit.client %s: %w", repositoryPath, clientError)
 	}
 
-	generator := commitmsg.Generator{
-		GitExecutor: gitExecutor,
-		Client:      client,
-		Logger:      application.logger,
-	}
-	result, generateError := generator.Generate(executionContext, commitmsg.Options{
-		RepositoryPath: repositoryPath,
-		Source:         commitmsg.DiffSourceAll,
-		MaxTokens:      configuration.MaxTokens,
-	})
-	if generateError != nil {
-		return fmt.Errorf("audit.commit.generate %s: %w", repositoryPath, generateError)
-	}
-
-	if outputWriter != nil {
-		_, _ = fmt.Fprintf(outputWriter, webAuditChangeCommitMessageTemplateConstant, result.Message)
-	}
-
-	addResult, addError := gitExecutor.ExecuteGit(executionContext, execshell.CommandDetails{
-		Arguments:        []string{webAuditGitAddSubcommandConstant, webAuditGitAllPathsArgumentConstant},
-		WorkingDirectory: repositoryPath,
-	})
-	if addError != nil {
-		return fmt.Errorf("audit.commit.stage %s: %w", repositoryPath, addError)
-	}
-	writeWebExecutionOutput(outputWriter, addResult)
-
-	commitResult, commitError := gitExecutor.ExecuteGit(executionContext, execshell.CommandDetails{
-		Arguments: []string{
-			webAuditGitCommitSubcommandConstant,
-			webAuditGitCommitMessageArgumentConstant,
-			result.Message,
-		},
-		WorkingDirectory: repositoryPath,
-	})
+	message, commitError := syncflow.CommitPendingWork(executionContext, gitExecutor, repositoryPath, client, configuration.MaxTokens)
 	if commitError != nil {
 		return fmt.Errorf("audit.commit.apply %s: %w", repositoryPath, commitError)
 	}
-	writeWebExecutionOutput(outputWriter, commitResult)
+	if outputWriter != nil {
+		_, err := fmt.Fprintf(outputWriter, webAuditChangeCommitMessageTemplateConstant, message)
+		return err
+	}
 	return nil
 }
 
@@ -1039,21 +941,12 @@ func (application *Application) newWebLLMClient(
 	)
 }
 
-func writeWebExecutionOutput(outputWriter io.Writer, result execshell.ExecutionResult) {
-	if outputWriter == nil {
-		return
-	}
-	if strings.TrimSpace(result.StandardOutput) != "" {
-		_, _ = fmt.Fprintln(outputWriter, strings.TrimSpace(result.StandardOutput))
-	}
-}
-
 func validateWebAuditChangelogEligibility(
 	executionContext context.Context,
 	gitExecutor shared.GitExecutor,
 	repositoryPath string,
 ) error {
-	defaultBranch, defaultBranchError := webAuditDefaultBranch(executionContext, gitExecutor, repositoryPath)
+	defaultBranch, defaultBranchError := gitrepo.ResolveRemoteDefaultBranch(executionContext, gitExecutor, repositoryPath, shared.OriginRemoteNameConstant)
 	if defaultBranchError != nil {
 		return defaultBranchError
 	}
@@ -1063,7 +956,7 @@ func validateWebAuditChangelogEligibility(
 		return currentBranchError
 	}
 
-	if currentBranch == "" || defaultBranch == "" || currentBranch != defaultBranch {
+	if !matchesWebAuditDefaultBranch(currentBranch, defaultBranch) {
 		return errors.New(webAuditChangeChangelogBranchRejected)
 	}
 
@@ -1078,32 +971,8 @@ func validateWebAuditChangelogEligibility(
 	return nil
 }
 
-func webAuditDefaultBranch(
-	executionContext context.Context,
-	gitExecutor shared.GitExecutor,
-	repositoryPath string,
-) (string, error) {
-	remoteHeadResult, remoteHeadError := gitExecutor.ExecuteGit(executionContext, execshell.CommandDetails{
-		Arguments:        []string{gitSymbolicRefSubcommandConstant, gitSymbolicRefQuietArgumentConstant, gitShortArgumentConstant, gitOriginHeadReferenceConstant},
-		WorkingDirectory: repositoryPath,
-	})
-	if remoteHeadError == nil {
-		remoteReference := strings.TrimSpace(remoteHeadResult.StandardOutput)
-		remoteReference = strings.TrimPrefix(remoteReference, gitOriginPrefixConstant)
-		if remoteReference != "" {
-			return remoteReference, nil
-		}
-	}
-
-	localHeadResult, localHeadError := gitExecutor.ExecuteGit(executionContext, execshell.CommandDetails{
-		Arguments:        []string{gitSymbolicRefSubcommandConstant, gitSymbolicRefQuietArgumentConstant, gitShortArgumentConstant, gitHeadReferenceConstant},
-		WorkingDirectory: repositoryPath,
-	})
-	if localHeadError != nil {
-		return "", localHeadError
-	}
-
-	return strings.TrimSpace(localHeadResult.StandardOutput), nil
+func matchesWebAuditDefaultBranch(currentBranch string, defaultBranch string) bool {
+	return defaultBranch != "" && currentBranch == defaultBranch
 }
 
 func webAuditCurrentBranch(
@@ -1282,6 +1151,7 @@ func executeWebAuditWorkflowChange(
 	dependencies workflow.Dependencies,
 	repositoryPath string,
 	change web.AuditQueuedChange,
+	syncConfiguration syncflow.CommandConfiguration,
 ) (workflow.ExecutionOutcome, error) {
 	switch change.Kind {
 	case web.AuditChangeKindRenameFolder:
@@ -1320,7 +1190,7 @@ func executeWebAuditWorkflowChange(
 			},
 		)
 	case web.AuditChangeKindSyncWithRemote:
-		taskDefinition, taskDefinitionError := webAuditSyncTaskDefinition(change.SyncStrategy)
+		taskDefinition, taskDefinitionError := webAuditSyncTaskDefinition(change.SyncStrategy, syncConfiguration)
 		if taskDefinitionError != nil {
 			return workflow.ExecutionOutcome{}, taskDefinitionError
 		}
@@ -1370,32 +1240,19 @@ func executeWebAuditTasks(
 	)
 }
 
-func webAuditSyncTaskDefinition(syncStrategy string) (workflow.TaskDefinition, error) {
-	options := map[string]any{
-		"refresh": true,
-	}
-
+func webAuditSyncTaskDefinition(syncStrategy string, configuration syncflow.CommandConfiguration) (workflow.TaskDefinition, error) {
+	options := syncflow.SyncTaskOptions{Remote: configuration.RemoteName, CommitMessage: configuration.CommitMessage, PullRequest: configuration.PullRequest}
 	switch strings.TrimSpace(syncStrategy) {
 	case "", web.AuditChangeSyncStrategyRequireClean:
-		options["require_clean"] = true
+		options.RequireClean = true
 	case web.AuditChangeSyncStrategyStashChanges:
-		options["stash"] = true
+		options.Stash = true
 	case web.AuditChangeSyncStrategyCommitChanges:
-		options["commit"] = true
+		options.Commit = true
 	default:
 		return workflow.TaskDefinition{}, fmt.Errorf(webAuditChangeSyncStrategyTemplateConstant, syncStrategy)
 	}
-
-	return workflow.TaskDefinition{
-		Name:  "audit-sync",
-		Steps: []workflow.TaskExecutionStep{workflow.TaskExecutionStepCustomActions},
-		Actions: []workflow.TaskActionDefinition{
-			{
-				Type:    "branch.sync",
-				Options: options,
-			},
-		},
-	}, nil
+	return syncflow.NewSyncTask("audit-sync", options), nil
 }
 
 func webAuditChangeMessage(kind web.AuditChangeKind) string {
@@ -1489,109 +1346,6 @@ func webAuditChangePriority(kind web.AuditChangeKind) int {
 	}
 }
 
-func normalizeWebAuditChangePath(rawPath string) (string, error) {
-	return normalizeWebAbsolutePath(rawPath, webAuditChangePathRequiredConstant, webAuditChangePathAbsoluteRequiredConstant)
-}
-
-func normalizeWebAbsolutePath(rawPath string, missingPathError string, relativePathError string) (string, error) {
-	trimmedPath := strings.TrimSpace(rawPath)
-	if len(trimmedPath) == 0 {
-		return "", errors.New(missingPathError)
-	}
-	cleanPath := filepath.Clean(trimmedPath)
-	if !filepath.IsAbs(cleanPath) {
-		return "", errors.New(relativePathError)
-	}
-	return cleanPath, nil
-}
-
-func auditInspectionReportRow(inspection audit.RepositoryInspection) audit.AuditReportRow {
-	finalRepository := strings.TrimSpace(inspection.CanonicalOwnerRepo)
-	if len(finalRepository) == 0 {
-		finalRepository = inspection.OriginOwnerRepo
-	}
-
-	nameMatches := audit.TernaryValueNotApplicable
-	if inspection.IsGitRepository {
-		nameMatches = audit.TernaryValueNo
-		folderBaseName := filepath.Base(inspection.FolderName)
-		if len(inspection.DesiredFolderName) > 0 && inspection.DesiredFolderName == folderBaseName {
-			nameMatches = audit.TernaryValueYes
-		}
-	}
-
-	remoteDefaultBranch := inspection.RemoteDefaultBranch
-	localBranch := inspection.LocalBranch
-	inSync := inspection.InSyncStatus
-	originRemoteStatus := inspection.OriginRemoteStatus
-	remoteProtocol := inspection.RemoteProtocol
-	originMatches := inspection.OriginMatchesCanonical
-	worktreeDirty := audit.TernaryValueNo
-	dirtyFiles := ""
-
-	if !inspection.IsGitRepository {
-		finalRepository = string(audit.TernaryValueNotApplicable)
-		originRemoteStatus = audit.OriginRemoteStatusNotApplicable
-		remoteDefaultBranch = string(audit.TernaryValueNotApplicable)
-		localBranch = string(audit.TernaryValueNotApplicable)
-		inSync = audit.TernaryValueNotApplicable
-		remoteProtocol = audit.RemoteProtocolType(string(audit.TernaryValueNotApplicable))
-		originMatches = audit.TernaryValueNotApplicable
-		worktreeDirty = audit.TernaryValueNotApplicable
-	} else {
-		if originRemoteStatus == audit.OriginRemoteStatusMissing {
-			finalRepository = string(audit.TernaryValueNotApplicable)
-			remoteProtocol = audit.RemoteProtocolType(string(audit.TernaryValueNotApplicable))
-		}
-		if len(inspection.WorktreeDirtyFiles) > 0 {
-			worktreeDirty = audit.TernaryValueYes
-			dirtyFiles = strings.Join(inspection.WorktreeDirtyFiles, "; ")
-		}
-	}
-
-	return audit.AuditReportRow{
-		FolderName:             inspection.FolderName,
-		FinalRepository:        finalRepository,
-		OriginRemoteStatus:     originRemoteStatus,
-		NameMatches:            nameMatches,
-		RemoteDefaultBranch:    remoteDefaultBranch,
-		LocalBranch:            localBranch,
-		InSync:                 inSync,
-		RemoteProtocol:         remoteProtocol,
-		OriginMatchesCanonical: originMatches,
-		WorktreeDirty:          worktreeDirty,
-		DirtyFiles:             dirtyFiles,
-	}
-}
-
-func loadRepositoryBranches(executionContext context.Context, repository web.RepositoryDescriptor, gitExecutor execshellGitExecutor) web.BranchCatalog {
-	trimmedRepositoryPath := strings.TrimSpace(repository.Path)
-	if len(trimmedRepositoryPath) == 0 {
-		return web.BranchCatalog{
-			RepositoryID: repository.ID,
-			Error:        webRepositoryPathRequiredErrorConstant,
-		}
-	}
-
-	branchResult, branchError := gitExecutor.ExecuteGit(executionContext, execshell.CommandDetails{
-		Arguments:        []string{gitForEachRefSubcommandConstant, gitBranchCatalogFormatArgumentConstant, gitBranchCatalogReferenceArgumentConstant},
-		WorkingDirectory: trimmedRepositoryPath,
-	})
-	if branchError != nil {
-		return web.BranchCatalog{
-			RepositoryID:   repository.ID,
-			RepositoryPath: trimmedRepositoryPath,
-			Error:          branchError.Error(),
-		}
-	}
-
-	return web.BranchCatalog{
-		RepositoryID:   repository.ID,
-		RepositoryPath: trimmedRepositoryPath,
-		Branches:       parseBranchCatalog(branchResult.StandardOutput),
-	}
-}
-
 func (application *Application) webGitDependencies() (execshellGitExecutor, webGitRepositoryManager, error) {
 	gitExecutor, executorError := reposdeps.ResolveGitExecutor(nil, application.logger, application.humanReadableLoggingEnabled())
 	if executorError != nil {
@@ -1646,12 +1400,12 @@ func (application *Application) currentRepositoryRoot(executionContext context.C
 		return "", false
 	}
 
-	trimmedRepositoryRoot := strings.TrimSpace(repositoryRootResult.StandardOutput)
-	if len(trimmedRepositoryRoot) == 0 {
+	repositoryRoot := strings.TrimSuffix(repositoryRootResult.StandardOutput, "\n")
+	if len(repositoryRoot) == 0 {
 		return "", false
 	}
 
-	return trimmedRepositoryRoot, true
+	return repositoryRoot, true
 }
 
 func (application *Application) inspectRepository(
@@ -1727,11 +1481,10 @@ func newDynamicWebRepositoryDescriptor(repositoryPath string) web.RepositoryDesc
 }
 
 func newWebRepositoryDescriptor(repositoryID string, repositoryPath string, contextCurrent bool) web.RepositoryDescriptor {
-	trimmedRepositoryPath := strings.TrimSpace(repositoryPath)
 	return web.RepositoryDescriptor{
 		ID:             strings.TrimSpace(repositoryID),
-		Name:           filepath.Base(trimmedRepositoryPath),
-		Path:           trimmedRepositoryPath,
+		Name:           filepath.Base(repositoryPath),
+		Path:           repositoryPath,
 		ContextCurrent: contextCurrent,
 	}
 }
@@ -1755,300 +1508,8 @@ func resolveRepositoryDefaultBranch(executionContext context.Context, gitExecuto
 	trimmedDefaultBranch := strings.TrimSpace(defaultBranchResult.StandardOutput)
 	trimmedDefaultBranch = strings.TrimPrefix(trimmedDefaultBranch, gitOriginPrefixConstant)
 
+	if trimmedDefaultBranch == "" {
+		return "", errors.New("origin default branch is unavailable")
+	}
 	return trimmedDefaultBranch, nil
-}
-
-func parseBranchCatalog(rawOutput string) []web.BranchDescriptor {
-	trimmedOutput := strings.TrimSpace(rawOutput)
-	if len(trimmedOutput) == 0 {
-		return nil
-	}
-
-	branchDescriptors := make([]web.BranchDescriptor, 0)
-	for _, line := range strings.Split(trimmedOutput, "\n") {
-		trimmedLine := strings.TrimSpace(line)
-		if len(trimmedLine) == 0 {
-			continue
-		}
-
-		parts := strings.SplitN(trimmedLine, "|", 3)
-		if len(parts) < 2 {
-			continue
-		}
-
-		branchName := strings.TrimSpace(parts[1])
-		if len(branchName) == 0 {
-			continue
-		}
-
-		branchDescriptor := web.BranchDescriptor{
-			Name:    branchName,
-			Current: strings.TrimSpace(parts[0]) == "*",
-		}
-		if len(parts) == 3 {
-			branchDescriptor.Upstream = strings.TrimSpace(parts[2])
-		}
-
-		branchDescriptors = append(branchDescriptors, branchDescriptor)
-	}
-
-	sort.Slice(branchDescriptors, func(leftIndex int, rightIndex int) bool {
-		leftBranch := branchDescriptors[leftIndex]
-		rightBranch := branchDescriptors[rightIndex]
-		if leftBranch.Current != rightBranch.Current {
-			return leftBranch.Current
-		}
-		return leftBranch.Name < rightBranch.Name
-	})
-
-	return branchDescriptors
-}
-
-func (application *Application) commandCatalog() web.CommandCatalog {
-	commandDescriptors := collectCommandCatalogEntries(application.rootCommand)
-	return web.CommandCatalog{
-		Application: applicationNameConstant,
-		Commands:    commandDescriptors,
-	}
-}
-
-func collectCommandCatalogEntries(rootCommand *cobra.Command) []web.CommandDescriptor {
-	if rootCommand == nil {
-		return nil
-	}
-
-	commandDescriptors := make([]web.CommandDescriptor, 0)
-	var collectCommands func(*cobra.Command)
-	collectCommands = func(command *cobra.Command) {
-		if command == nil || command.Hidden {
-			return
-		}
-
-		commandDescriptors = append(commandDescriptors, buildCommandDescriptor(command))
-
-		subcommands := visibleSubcommands(command)
-		for _, subcommand := range subcommands {
-			collectCommands(subcommand)
-		}
-	}
-	collectCommands(rootCommand)
-
-	sort.Slice(commandDescriptors, func(leftIndex int, rightIndex int) bool {
-		return commandDescriptors[leftIndex].Path < commandDescriptors[rightIndex].Path
-	})
-
-	return commandDescriptors
-}
-
-func buildCommandDescriptor(command *cobra.Command) web.CommandDescriptor {
-	visibleSubcommandNames := make([]string, 0)
-	for _, subcommand := range visibleSubcommands(command) {
-		visibleSubcommandNames = append(visibleSubcommandNames, strings.TrimSpace(subcommand.CommandPath()))
-	}
-
-	return web.CommandDescriptor{
-		Path:        strings.TrimSpace(command.CommandPath()),
-		Use:         strings.TrimSpace(command.UseLine()),
-		Name:        strings.TrimSpace(command.Name()),
-		Short:       strings.TrimSpace(command.Short),
-		Long:        strings.TrimSpace(command.Long),
-		Example:     strings.TrimSpace(command.Example),
-		Aliases:     sortedStrings(command.Aliases),
-		Runnable:    command.Runnable(),
-		Actionable:  commandIsActionable(command),
-		Target:      buildCommandTargetDescriptor(command),
-		Flags:       collectFlagDescriptors(command),
-		Subcommands: visibleSubcommandNames,
-	}
-}
-
-func buildCommandTargetDescriptor(command *cobra.Command) web.CommandTargetDescriptor {
-	commandPath := ""
-	if command != nil {
-		commandPath = strings.TrimSpace(command.CommandPath())
-	}
-
-	descriptor := web.CommandTargetDescriptor{
-		Group:         webCommandGroupGeneralConstant,
-		Repository:    web.CommandTargetRequirementNone,
-		Ref:           web.CommandTargetRequirementNone,
-		Path:          web.CommandTargetRequirementNone,
-		SupportsBatch: false,
-	}
-
-	switch commandPath {
-	case applicationNameConstant + " " + branchSyncTopLevelUseNameConstant,
-		applicationNameConstant + " " + defaultCommandUseNameConstant:
-		descriptor.Group = webCommandGroupBranchConstant
-		descriptor.Repository = web.CommandTargetRequirementRequired
-		descriptor.Ref = web.CommandTargetRequirementRequired
-		descriptor.SupportsBatch = true
-	case applicationNameConstant + " " + auditOperationNameConstant,
-		applicationNameConstant + " " + repoFolderNamespaceUseNameConstant + " " + renameCommandUseNameConstant:
-		descriptor.Group = webCommandGroupRepositoryConstant
-		descriptor.Repository = web.CommandTargetRequirementRequired
-		descriptor.SupportsBatch = true
-	case applicationNameConstant + " " + repoRemoteNamespaceUseNameConstant + " " + updateRemoteCanonicalUseNameConstant:
-		descriptor.Group = webCommandGroupRemoteConstant
-		descriptor.Repository = web.CommandTargetRequirementRequired
-		descriptor.SupportsBatch = true
-	case applicationNameConstant + " " + repoPullRequestsNamespaceUseNameConstant + " " + prsDeleteCommandUseNameConstant:
-		descriptor.Group = webCommandGroupPullRequestsConstant
-		descriptor.Repository = web.CommandTargetRequirementRequired
-		descriptor.SupportsBatch = true
-	case applicationNameConstant + " " + repoPackagesNamespaceUseNameConstant + " " + packagesDeleteCommandUseNameConstant:
-		descriptor.Group = webCommandGroupPackagesConstant
-		descriptor.Repository = web.CommandTargetRequirementRequired
-		descriptor.SupportsBatch = true
-	case applicationNameConstant + " " + repoFilesNamespaceUseNameConstant + " " + filesAddCommandUseNameConstant:
-		descriptor.Group = webCommandGroupFilesConstant
-		descriptor.Repository = web.CommandTargetRequirementRequired
-		descriptor.Path = web.CommandTargetRequirementRequired
-		descriptor.SupportsBatch = true
-		descriptor.DraftTemplate = webDraftTemplateFilesAddConstant
-	case applicationNameConstant + " " + repoFilesNamespaceUseNameConstant + " " + filesReplaceCommandUseNameConstant:
-		descriptor.Group = webCommandGroupFilesConstant
-		descriptor.Repository = web.CommandTargetRequirementRequired
-		descriptor.Ref = web.CommandTargetRequirementOptional
-		descriptor.Path = web.CommandTargetRequirementRequired
-		descriptor.SupportsBatch = true
-		descriptor.DraftTemplate = webDraftTemplateFilesReplaceConstant
-	case applicationNameConstant + " " + repoFilesNamespaceUseNameConstant + " " + removeCommandUseNameConstant:
-		descriptor.Group = webCommandGroupFilesConstant
-		descriptor.Repository = web.CommandTargetRequirementRequired
-		descriptor.Path = web.CommandTargetRequirementRequired
-		descriptor.SupportsBatch = true
-		descriptor.DraftTemplate = webDraftTemplateFilesRemoveConstant
-	case applicationNameConstant + " " + workflowCommandOperationNameConstant:
-		descriptor.Group = webCommandGroupGeneralConstant
-		descriptor.Repository = web.CommandTargetRequirementRequired
-		descriptor.SupportsBatch = true
-	case applicationNameConstant + " " + versionCommandUseNameConstant:
-		descriptor.Group = webCommandGroupGeneralConstant
-	}
-
-	return descriptor
-}
-
-func commandIsActionable(command *cobra.Command) bool {
-	if command == nil || !command.Runnable() {
-		return false
-	}
-
-	commandPath := strings.TrimSpace(command.CommandPath())
-	if _, excluded := nonActionableCommandPaths[commandPath]; excluded {
-		return false
-	}
-
-	return commandSupportsBareExecution(command)
-}
-
-func commandSupportsBareExecution(command *cobra.Command) bool {
-	if command == nil {
-		return false
-	}
-
-	if validationError := command.ValidateArgs([]string{}); validationError != nil {
-		return false
-	}
-
-	if validationError := command.ValidateRequiredFlags(); validationError != nil {
-		return false
-	}
-
-	if validationError := command.ValidateFlagGroups(); validationError != nil {
-		return false
-	}
-
-	return true
-}
-
-func visibleSubcommands(command *cobra.Command) []*cobra.Command {
-	if command == nil {
-		return nil
-	}
-
-	visibleCommands := make([]*cobra.Command, 0)
-	for _, subcommand := range command.Commands() {
-		if subcommand == nil || subcommand.Hidden {
-			continue
-		}
-		visibleCommands = append(visibleCommands, subcommand)
-	}
-
-	sort.Slice(visibleCommands, func(leftIndex int, rightIndex int) bool {
-		return visibleCommands[leftIndex].CommandPath() < visibleCommands[rightIndex].CommandPath()
-	})
-
-	return visibleCommands
-}
-
-func collectFlagDescriptors(command *cobra.Command) []web.FlagDescriptor {
-	if command == nil {
-		return nil
-	}
-
-	flagDescriptorsByName := map[string]web.FlagDescriptor{}
-	collectFromFlagSet := func(flagSet *pflag.FlagSet) {
-		if flagSet == nil {
-			return
-		}
-		flagSet.VisitAll(func(flag *pflag.Flag) {
-			if flag == nil || flag.Hidden {
-				return
-			}
-			flagDescriptorsByName[flag.Name] = web.FlagDescriptor{
-				Name:         flag.Name,
-				Shorthand:    flag.Shorthand,
-				Usage:        strings.TrimSpace(flag.Usage),
-				Type:         flag.Value.Type(),
-				Default:      strings.TrimSpace(flag.DefValue),
-				NoOptDefault: strings.TrimSpace(flag.NoOptDefVal),
-				Required:     flagIsRequired(flag),
-			}
-		})
-	}
-
-	collectFromFlagSet(command.NonInheritedFlags())
-	collectFromFlagSet(command.InheritedFlags())
-
-	flagDescriptors := make([]web.FlagDescriptor, 0, len(flagDescriptorsByName))
-	for _, flagDescriptor := range flagDescriptorsByName {
-		flagDescriptors = append(flagDescriptors, flagDescriptor)
-	}
-
-	sort.Slice(flagDescriptors, func(leftIndex int, rightIndex int) bool {
-		return flagDescriptors[leftIndex].Name < flagDescriptors[rightIndex].Name
-	})
-
-	return flagDescriptors
-}
-
-func flagIsRequired(flag *pflag.Flag) bool {
-	if flag == nil {
-		return false
-	}
-	if flag.Annotations == nil {
-		return false
-	}
-	_, required := flag.Annotations[cobra.BashCompOneRequiredFlag]
-	return required
-}
-
-func sortedStrings(values []string) []string {
-	if len(values) == 0 {
-		return nil
-	}
-
-	sanitizedValues := make([]string, 0, len(values))
-	for _, value := range values {
-		trimmedValue := strings.TrimSpace(value)
-		if len(trimmedValue) == 0 {
-			continue
-		}
-		sanitizedValues = append(sanitizedValues, trimmedValue)
-	}
-
-	sort.Strings(sanitizedValues)
-	return sanitizedValues
 }

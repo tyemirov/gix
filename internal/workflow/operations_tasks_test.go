@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -1357,7 +1358,7 @@ func TestTaskExecutorAppliesChanges(testInstance *testing.T) {
 
 	require.Contains(testInstance, collected, []string{"status", "--porcelain=v1", "-z"})
 	require.Contains(testInstance, collected, []string{"checkout", "-B", "feature-sample-docs", "main"})
-	require.Contains(testInstance, collected, []string{"add", "docs/sample.md"})
+	require.Contains(testInstance, collected, []string{"add", "--", "docs/sample.md"})
 	require.Contains(testInstance, collected, []string{"commit", "-m", "docs: update Add Docs"})
 	require.Contains(testInstance, collected, []string{"push", "--set-upstream", "origin", "feature-sample-docs"})
 }
@@ -1386,7 +1387,7 @@ func TestTaskExecutorSkipsWhenSafeguardFails(testInstance *testing.T) {
 
 	task := TaskDefinition{
 		Name:       "Guarded Task",
-		Safeguards: map[string]any{"branch": "main"},
+		Safeguards: map[string]any{"hard_stop": map[string]any{"branch": "main"}},
 		Actions: []TaskActionDefinition{
 			{Type: taskActionFileReplace, Options: map[string]any{"pattern": "*.md", "find": "foo", "replace": "bar"}},
 		},
@@ -1526,6 +1527,42 @@ func (system *fakeFileSystem) WriteFile(path string, data []byte, permissions fs
 	return nil
 }
 
+func (system *fakeFileSystem) OpenRepository(path string) (shared.RepositoryFileSystem, error) {
+	return fakeRepositoryFileSystem{system: system, root: path}, nil
+}
+
+type fakeRepositoryFileSystem struct {
+	system *fakeFileSystem
+	root   string
+}
+
+func (system fakeRepositoryFileSystem) Stat(path string) (fs.FileInfo, error) {
+	return system.system.Stat(filepath.Join(system.root, path))
+}
+func (system fakeRepositoryFileSystem) ReadFile(path string) ([]byte, error) {
+	return system.system.ReadFile(filepath.Join(system.root, path))
+}
+func (system fakeRepositoryFileSystem) WriteFile(path string, content []byte, permissions fs.FileMode) error {
+	if !filepath.IsLocal(path) {
+		return errors.New("path leaves repository")
+	}
+	return system.system.WriteFile(filepath.Join(system.root, path), content, permissions)
+}
+func (system fakeRepositoryFileSystem) MkdirAll(path string, permissions fs.FileMode) error {
+	return system.system.MkdirAll(filepath.Join(system.root, path), permissions)
+}
+func (system fakeRepositoryFileSystem) Close() error { return nil }
+func (system fakeRepositoryFileSystem) FS() fs.FS {
+	files := fstest.MapFS{}
+	for path, content := range system.system.files {
+		relative, err := filepath.Rel(system.root, path)
+		if err == nil && filepath.IsLocal(relative) {
+			files[filepath.ToSlash(relative)] = &fstest.MapFile{Data: content}
+		}
+	}
+	return files
+}
+
 type fakeFileInfo struct {
 	name string
 	size int64
@@ -1568,6 +1605,12 @@ func (executor *recordingGitExecutor) ExecuteGit(_ context.Context, details exec
 			return execshell.ExecutionResult{StandardOutput: testNULTerminatedStatusOutput(strings.Join(executor.worktreeEntries, "\n"))}, nil
 		}
 		return execshell.ExecutionResult{StandardOutput: testNULTerminatedStatusOutput(" M file.txt")}, nil
+	case "symbolic-ref":
+		branch := executor.currentBranch
+		if len(branch) == 0 {
+			branch = "master"
+		}
+		return execshell.ExecutionResult{StandardOutput: branch}, nil
 	case "rev-parse":
 		if len(details.Arguments) >= 2 {
 			switch details.Arguments[1] {

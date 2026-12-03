@@ -242,55 +242,64 @@ func (service worktreeAdoptionService) adoptExistingBranchWorktree(ctx context.C
 
 func listRepositoryWorktrees(ctx context.Context, executor shared.GitExecutor, repositoryPath string, branchName string) ([]listedWorktree, error) {
 	result, listErr := executor.ExecuteGit(ctx, execshell.CommandDetails{
-		Arguments:        []string{gitWorktreeSubcommandConstant, gitWorktreeListSubcommandConstant, gitPorcelainFlagConstant},
+		Arguments:        []string{gitWorktreeSubcommandConstant, gitWorktreeListSubcommandConstant, gitPorcelainFlagConstant, gitNullOutputFlagConstant},
 		WorkingDirectory: repositoryPath,
 	})
 	if listErr != nil {
 		return nil, fmt.Errorf(worktreeListFailureTemplate, branchName, listErr)
 	}
-	return parseListedWorktrees(result.StandardOutput), nil
+	worktrees, parseError := parseListedWorktrees(result.StandardOutput)
+	if parseError != nil {
+		return nil, fmt.Errorf(worktreeListFailureTemplate, branchName, parseError)
+	}
+	return worktrees, nil
 }
 
-func parseListedWorktrees(output string) []listedWorktree {
+func parseListedWorktrees(output string) ([]listedWorktree, error) {
+	if output != "" && !strings.HasSuffix(output, "\x00") {
+		return nil, errors.New("worktree listing is not NUL terminated")
+	}
 	var worktrees []listedWorktree
 	current := listedWorktree{}
-	flushCurrent := func() {
-		if strings.TrimSpace(current.Path) == "" {
-			current = listedWorktree{}
-			return
+	flush := func() {
+		if current.Path != "" {
+			worktrees = append(worktrees, current)
 		}
-		worktrees = append(worktrees, current)
 		current = listedWorktree{}
 	}
-
-	lines := strings.Split(output, "\n")
-	for lineIndex := range lines {
-		line := strings.TrimSpace(lines[lineIndex])
-		if line == "" {
-			flushCurrent()
+	for _, record := range strings.Split(output, "\x00") {
+		if record == "" {
+			flush()
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
+		name, value, hasValue := strings.Cut(record, " ")
+		if name == "worktree" {
+			if !hasValue || value == "" {
+				return nil, errors.New("worktree listing has an empty path")
+			}
+			flush()
+			current.Path = value
 			continue
 		}
-		switch fields[0] {
-		case "worktree":
-			flushCurrent()
-			current.Path = strings.TrimSpace(strings.TrimPrefix(line, "worktree"))
+		if current.Path == "" {
+			return nil, errors.New("worktree listing has a field without its worktree path")
+		}
+		switch name {
 		case "HEAD":
-			current.Commit = strings.TrimSpace(strings.TrimPrefix(line, "HEAD"))
+			current.Commit = value
 		case "branch":
-			referenceName := strings.TrimSpace(strings.TrimPrefix(line, "branch"))
-			current.BranchName = strings.TrimPrefix(referenceName, gitBranchReferencePrefix)
+			current.BranchName = strings.TrimPrefix(value, gitBranchReferencePrefix)
 		case "locked":
 			current.Locked = true
 		case "prunable":
 			current.Prunable = true
+		case "bare", "detached":
+		default:
+			return nil, fmt.Errorf("unsupported worktree listing field %q", name)
 		}
 	}
-	flushCurrent()
-	return worktrees
+	flush()
+	return worktrees, nil
 }
 
 func (service worktreeAdoptionService) adoptSiblingWorktree(ctx context.Context, worktree listedWorktree, options worktreeAdoptionOptions) error {
@@ -639,8 +648,8 @@ func executeGitDetails(ctx context.Context, executor shared.GitExecutor, details
 }
 
 func sameFilesystemPath(firstPath string, secondPath string) bool {
-	firstInfo, firstInfoErr := os.Stat(strings.TrimSpace(firstPath))
-	secondInfo, secondInfoErr := os.Stat(strings.TrimSpace(secondPath))
+	firstInfo, firstInfoErr := os.Stat(firstPath)
+	secondInfo, secondInfoErr := os.Stat(secondPath)
 	if firstInfoErr == nil && secondInfoErr == nil {
 		return os.SameFile(firstInfo, secondInfo)
 	}
@@ -648,19 +657,19 @@ func sameFilesystemPath(firstPath string, secondPath string) bool {
 	normalizedFirst := normalizeFilesystemPath(firstPath)
 	normalizedSecond := normalizeFilesystemPath(secondPath)
 	if normalizedFirst == "" || normalizedSecond == "" {
-		return strings.TrimSpace(firstPath) == strings.TrimSpace(secondPath)
+		return firstPath == secondPath
 	}
 	return normalizedFirst == normalizedSecond
 }
 
 func normalizeFilesystemPath(path string) string {
-	trimmedPath := strings.TrimSpace(path)
-	if trimmedPath == "" {
+	literalPath := path
+	if literalPath == "" {
 		return ""
 	}
-	absolutePath, absoluteErr := filepath.Abs(trimmedPath)
+	absolutePath, absoluteErr := filepath.Abs(literalPath)
 	if absoluteErr != nil {
-		return filepath.Clean(trimmedPath)
+		return filepath.Clean(literalPath)
 	}
 	return filepath.Clean(absolutePath)
 }

@@ -140,7 +140,7 @@ The child operation returns a nonzero exit code after it preserves local work an
 
 An explicit target still rejects dirty auto-commit when its current tip matches a merged pull request. The merged commits are already accounted for. Sync preserves the original checkout and pending files. The user decides how to proceed.
 
-Sync gets the default branch name from the selected remote symbolic `HEAD`. Names such as `main`, `master`, `qqq`, and `default` have no special function. Pull requests remain ready for review when created. Their GitHub requirements do not define the local branch-selection rule.
+Sync gets the default branch name from the selected Git remote's symbolic `HEAD`. Names such as `main`, `master`, `qqq`, and `default` have no special function. Review branches require a GitHub remote. Sync queries GitHub when it needs to resolve or publish a pull request. New pull requests are ready for review.
 
 Tracked files remain authoritative dirty work even when their paths match `.gitignore`. Sync stages those exact tracked paths, while ordinary untracked files continue through Git's normal ignore-respecting behavior; sync never restores a tracked path merely because an ignore rule also matches it.
 
@@ -234,13 +234,13 @@ gix remote update-protocol --from https --to ssh --roots ~/Development --yes
 
 Switch entire directory trees over to the protocol that matches your credential strategy.
 
-### Prune branches that already merged
+### Prune branches from closed pull requests
 
 ```shell
 gix prs delete --roots ~/Development --limit 100
 ```
 
-Delete local and remote branches whose pull requests are already closed.
+Delete a remote branch when a closed pull request from that repository records its current head commit. Gix preserves the default branch, checked-out branches, and unpublished local work. It reports local branches that Git retains.
 
 ### Clear out stale GHCR images
 
@@ -319,6 +319,8 @@ gix workflow maintenance.yml --roots ~/Development --yes
 
 Workflows reuse repository discovery, confirmation prompts, and logging so you can hand teammates a repeatable playbook.
 
+Repository roots and values rendered from `files[].path` preserve literal spaces, including leading and trailing spaces.
+
 ### Workflow output
 
 `gix workflow` emits an initial discovery summary for each repository, then YAML step summaries and a final summary line at the end of the run. The summary includes event counters, per-step outcomes (`STEP_<STEP>_<OUTCOME>`), WARN/ERROR counts, and a human duration. Other commands keep the existing human-readable console logs.
@@ -341,6 +343,7 @@ Embedded workflows ship with the binary so you can hand teammates a stable comma
 Workflows can now compose individual git/file operations as standalone steps:
 
 - `tasks apply` with `steps: ["files.apply"]` — perform only the file mutation stage (no automatic stage/commit/push); add `safeguards.soft_skip.paths` to insist the file already exists.
+- `branch.sync` runs the sync transaction. `branch.switch` prepares a checkout for other workflow steps and supports captured branch or commit restoration.
 - `git stage-commit` — run `git add` for templated paths and immediately commit with a templated message (optionally `allow_empty`).
 - `git push` — push a templated branch to a templated remote with remote validation (useful when you truly need a push without a PR).
 - `pull-request open` — push (warning when no remote) and open a PR in one step, using templated title/body/base/head values.
@@ -554,7 +557,7 @@ workflow:
     tasks:
      - name: "Switch to master if clean"
       actions:
-       - type: branch.sync
+       - type: branch.switch
         options:
          branch: master
          remote: origin
@@ -571,7 +574,7 @@ workflow:
     tasks:
      - name: "Create namespace branch"
       actions:
-       - type: branch.sync
+       - type: branch.switch
         options:
          branch: "automation/ns-rewrite/{{ .Repository.Name }}-{{ index .Environment \"workflow_run_id\" }}"
          remote: origin
@@ -657,9 +660,9 @@ Schema highlights:
 - Actions: `{ type, options }` where `type` is one of:
  - `repo.remote.update`, `repo.remote.convert-protocol`, `repo.folder.rename`, `branch.default`, `repo.release.tag`, `audit.report`, `repo.history.purge`, `repo.files.replace`, `repo.namespace.rewrite`
 - LLM: optional `{ llm_proxy: { provider, model }, timeout_seconds, max_completion_tokens, effort }` block. When the block is present, `llm_proxy.provider` is required and `llm_proxy.model` is optional. The nested selection overrides only the configured llm-proxy upstream; connection endpoints, credentials, and priority cannot be declared inside workflow tasks.
-- Commit: `{ message }` (templated). Defaults to `Apply task <name>` when empty.
+- Commit: `{ message }` (templated). Gix uses `Apply task` when the commit message is empty.
 - Pull request: `{ title, body, base, draft }` (templated; optional).
-- Safeguards: `{ hard_stop: {...}, soft_skip: {...} }` blocks that control whether a violation aborts the repository (`hard_stop`) or just skips the current task/action (`soft_skip`).
+- Safeguards: `{ hard_stop: {...}, soft_skip: {...} }` blocks that control whether a violation aborts the repository for the rest of the run (`hard_stop`) or skips the current task or action (`soft_skip`). Gix rejects unknown safeguard keys and invalid values before execution.
 - Steps: optional ordered list (`branch.prepare`, `files.apply`, `git.stage`, `git.commit`, `git.push`, `pull-request.create`, `actions`) that restricts which internal actions run. When omitted, file-backed tasks run the entire branch/commit/push pipeline by default.
 - Execution steps are now explicit actions: `git.branch.prepare` (creates the work branch), `files.apply`, `git.stage`, `git.commit`, `git.push`, and `pull-request.create`. Each action evaluates its own safeguards so workflows fail fast with actionable errors (for example, dirty worktrees or missing remotes).
 
@@ -748,7 +751,7 @@ Top-level commands and their subcommands. Aliases are shown in parentheses.
  - Starts a local HTTP server on `127.0.0.1:8080` by default and serves the embedded browser UI plus JSON API for running gix commands in-process.
  - Use `--bind` and `--port` to expose the UI on a different interface or port, for example `gix --web --bind 0.0.0.0 --port 8081`.
  - Use `--roots` to pre-scope the initial left-pane repository catalog, for example `gix --web --roots ~/Development/fleet`.
- - The UI exposes the command catalog, accepts one argument per line, and captures stdout/stderr for each run. Its audit workspace uses typed inspection rows and a review-before-apply remediation queue; [the web audit workspace guide](docs/web-audit-workspace.md) defines its actions and deletion confirmation.
+ - The audit workspace displays typed inspection rows and queues remediation actions for review. The [web audit workspace guide](docs/web-audit-workspace.md) defines the supported actions and their results.
 
 - `gix audit [--roots <dir>...] [--all] [--format <table|csv|html>] [-y]` (alias `a`)
 
@@ -766,7 +769,7 @@ Top-level commands and their subcommands. Aliases are shown in parentheses.
 - `gix remote update-protocol --from <git|ssh|https> --to <git|ssh|https> [--roots <dir>...] [-y]` (alias `convert`)
  - Converts remote protocols in bulk.
 - `gix prs delete [--limit <N>] [--remote <name>] [--roots <dir>...] [-y]` (alias `purge`)
- - Deletes branches whose pull requests are closed. Flags: `--limit`, `--remote`.
+ - Checks closed pull requests on the GitHub repository selected by `--remote`. Gix deletes a verified remote head and reports the local branch result separately. `--limit` sets the number of pull requests to inspect.
 - `gix packages delete --keep <count> [--package <name>] [--roots <dir>...] [-y]` (alias `prune`)
  - Preserves the newest positive `--keep` count by `created_at` and deletes every older tagged or untagged GHCR version. Equal timestamps are ordered by version ID, newest first. Flag: `--package` optionally overrides the container name.
 - `gix files replace --find <string> [--replace <string>] [--pattern <glob>...] [--command "<shell>"] [--require-clean] [--branch <name>] [--require-path <rel>...] [--roots <dir>...] [-y]` (alias `sub`)
@@ -778,19 +781,19 @@ Top-level commands and their subcommands. Aliases are shown in parentheses.
 - `gix workflow namespace --var namespace_old=... --var namespace_new=... [--roots <dir>...] [-y]`
  - Runs the embedded namespace rewrite preset; see “Namespace preset variables” for supported options.
 - `gix files rm <path>... [--remote <name>] [--push] [--restore] [--push-missing] [--roots <dir>...] [-y]` (alias `purge`)
- - Purges paths from history using git-filter-repo and optionally force-pushes updates.
+ - Purges paths from history using git-filter-repo and can publish the rewritten branches and tags. The selected remote must have one effective fetch URL and the same push URL. Gix requests separate atomic pushes for branches and tags. A publication failure reports which groups completed and which ref changes Git confirmed.
 - `gix release <tag> [--message <text>] [--remote <name>] [--roots <dir>...] [-y]` (alias `rel`)
  - Creates and pushes an annotated tag for each repository root.
 - `gix release next <semver|calver> [--fixed-major <major>] [--format text|json] [--release-timestamp <RFC3339>] [--exclude-tag <tag>...] [--previous-release-output <sha256>] [--candidate-release-output <sha256>]`
  - Selects the next canonical version from the explicit invocation policy. The release output flags require SemVer, different SHA-256 identities, and the latest tag at `HEAD`. `--fixed-major` applies only to SemVer. `--release-timestamp` applies only to CalVer. JSON output records the complete applied policy in `mprlab.version-decision/v2`.
 - `gix release retag --map <tag=ref> [--map <tag=ref>...] [--message-template <text>] [--remote <name>] [--roots <dir>...] [-y]` (alias `fix`)
- - Reassigns existing release tags to provided commits and force-pushes updates.
+ - Reassigns existing unsigned annotated release tags to verified commits and publishes each update with a lease. The selected remote must resolve to one URL for both fetch and push. Gix uses that destination throughout the operation. For each mapped tag that exists on the remote, Gix requires the local tag to point to the same tag object. Gix validates all mappings before replacement and reports local and remote progress separately. Gix preserves the original tags and reports an error when tag signing is configured or a tag is signed.
 - `gix message changelog [--version <v>] [--release-date YYYY-MM-DD] [--since-tag <ref>] [--since-date <ts>] [--max-tokens <N>] [--effort <low|medium|high>] [--provider <provider>] [--model <id>] [--timeout-seconds <N>] [--roots <dir>...]` (aliases `section`)
  - Generates a changelog section from git history using the configured LLM.
 - `gix message commit [--diff-source staged|worktree] [--max-tokens <N>] [--effort <low|medium|high>] [--provider <provider>] [--model <id>] [--timeout-seconds <N>] [--roots <dir>...]` (alias `msg`)
  - Drafts Conventional Commit subjects and optional bullets using the configured LLM.
 - `gix default <target-branch> [--roots <dir>...] [-y]`
- - Promotes the default branch across repositories. Gix closes a pull request only when its head repository and head branch match the target repository and branch. Gix changes the base of other pull requests. Gix fetches the remote source and target before it evaluates deletion safety. The delete request includes the verified source commit. Git rejects deletion if the source changes. After all safety gates pass, Gix deletes the local and remote source branches. Gix retains a source branch that contains changes absent from the target branch. The result reports both `safe_to_delete` and `source_deleted`.
+ - Promotes the default branch across repositories. Gix closes a pull request only when its head repository and head branch match the target repository and branch. Gix changes the base of other pull requests. Gix verifies the fetched remote tips and checks the local source independently before deletion. Git checks the verified remote source commit when applying deletion. Gix preserves source changes absent from the target. The result reports safety and the local and remote deletion outcomes. Git can retain the local source of a squash merge after Gix deletes the verified remote source.
 - `gix sync [remote-url|branch] [--remote <name>] [--title <text>] [--body <markdown>] [--stash | --commit] [--require-clean] [--roots <dir>...]` (alias `switch`)
  - Uses the [sync contract](#the-sync-flow). An explicit argument selects the branch. Without an argument on the default branch, sync creates a branch only for uncommitted changes or unpublished local commits. Otherwise, sync updates the current branch. It pulls remote changes, merges pending changes, commits the result, and pushes the selected branch. GitHub push rejection preserves completed local work and returns a nonzero exit code with rejection guidance. I023 records this publication result.
 ## Release evidence

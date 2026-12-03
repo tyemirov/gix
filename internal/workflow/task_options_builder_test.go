@@ -55,7 +55,7 @@ func TestTasksApplyDefinitionOptionsSerializesTaskDefinition(t *testing.T) {
 	taskEntry, ok := encodedTasks[0].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "Add repository file README.md", taskEntry[optionTaskNameKeyConstant])
-	require.Equal(t, "docs: update README", taskEntry[optionTaskCommitMessageKeyConstant])
+	require.Equal(t, "docs: update README", taskEntry[optionTaskCommitKeyConstant].(map[string]any)[optionTaskCommitNestedMessageKeyConstant])
 
 	branchEntry, ok := taskEntry[optionTaskBranchKeyConstant].(map[string]any)
 	require.True(t, ok)

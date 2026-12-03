@@ -212,6 +212,44 @@ func TestSyncSkipsWorkAlreadyPresentInDestination(testInstance *testing.T) {
 	require.Zero(testInstance, requests)
 }
 
+func TestSyncPublishesLiteralDirtyPaths(testInstance *testing.T) {
+	binaryPath := buildIntegrationBinary(testInstance, integrationRepositoryRoot(testInstance))
+	root := testInstance.TempDir()
+	remote, repository := filepath.Join(root, "remote.git"), filepath.Join(root, "project")
+	createSyncGitHubBackedRepository(testInstance, remote, repository)
+
+	const literal = " project plan "
+	file, err := os.Create(filepath.Join(repository, literal))
+	require.NoError(testInstance, err)
+	_, err = io.WriteString(file, "initial plan\n")
+	require.NoError(testInstance, err)
+	require.NoError(testInstance, file.Close())
+	runGit(testInstance, repository, "add", "--", literal)
+	runGit(testInstance, repository, "commit", "-m", "initial plan")
+	runGit(testInstance, repository, "push", "-u", "origin", "master")
+
+	file, err = os.Create(filepath.Join(repository, literal))
+	require.NoError(testInstance, err)
+	_, err = io.WriteString(file, "revised plan\n")
+	require.NoError(testInstance, err)
+	require.NoError(testInstance, file.Close())
+
+	server := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		responseWriter.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(responseWriter, `{"choices":[{"message":{"role":"assistant","content":"fix: update the project plan"}}]}`)
+	}))
+	testInstance.Cleanup(server.Close)
+	config := writeDirtySyncMergedBranchConfiguration(testInstance, server.URL)
+	output, err := runBinaryIntegrationCommand(testInstance, binaryPath, repository, map[string]string{
+		pathEnvironmentVariableNameConstant: buildSyncMergedBranchExecutablePath(testInstance),
+	}, syncStateTransitionTimeout, []string{"--config", config, "--roots", repository, "sync", "master"})
+
+	require.NoError(testInstance, err, output)
+	require.Contains(testInstance, output, "SYNCED:")
+	require.Equal(testInstance, "revised plan\n", runGit(testInstance, remote, "show", "master:"+literal))
+	require.Empty(testInstance, runGit(testInstance, repository, "status", "--porcelain"))
+}
+
 // Keep the injected command at the Git boundary; all sync logic remains real.
 func syncPrepareInterferenceScript() string {
 	return `

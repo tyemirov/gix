@@ -22,10 +22,10 @@ func (runner TaskRunner) Run(ctx context.Context, roots []string, definitions []
 		return ExecutionOutcome{StartTime: now, EndTime: now}, nil
 	}
 
-	tasks := make([]TaskDefinition, len(definitions))
-	copy(tasks, definitions)
-
-	operation := &TaskOperation{tasks: tasks}
+	operation, err := buildTaskOperation((TasksApplyDefinition{Tasks: definitions}).Options())
+	if err != nil {
+		return ExecutionOutcome{}, err
+	}
 	executor := NewExecutor([]Operation{operation}, runner.dependencies)
 	return executor.Execute(ctx, roots, options)
 }

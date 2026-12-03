@@ -260,11 +260,11 @@ func (transaction *strictSyncTransaction) markWorktreeMutated(worktreePath strin
 	if transaction.worktreeMutations == nil {
 		transaction.worktreeMutations = make(map[string]struct{})
 	}
-	transaction.worktreeMutations[filepath.Clean(strings.TrimSpace(worktreePath))] = struct{}{}
+	transaction.worktreeMutations[filepath.Clean(worktreePath)] = struct{}{}
 }
 
 func (transaction *strictSyncTransaction) worktreeMutated(worktreePath string) bool {
-	_, mutated := transaction.worktreeMutations[filepath.Clean(strings.TrimSpace(worktreePath))]
+	_, mutated := transaction.worktreeMutations[filepath.Clean(worktreePath)]
 	return mutated
 }
 

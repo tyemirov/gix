@@ -359,7 +359,7 @@ operations:
 	gitLog := readTextFile(testInstance, gitLogPath)
 	require.NotContains(testInstance, gitLog, "switch -c gix/")
 	require.Contains(testInstance, gitLog, "push origin master")
-	require.NotContains(testInstance, readTextFile(testInstance, githubLogPath), "pr create ")
+	require.NoFileExists(testInstance, githubLogPath)
 }
 
 func TestSyncRejectsRemoteWithoutDefaultBeforeCommitting(testInstance *testing.T) {
@@ -522,7 +522,7 @@ func TestSyncFetchesRemoteDefaultBranchForSingleBranchClone(testInstance *testin
 	require.Equal(testInstance, 1, strings.Count(githubLog, "created-pr --base "+defaultBranch+" --head "+cloneBranch))
 }
 
-func TestSyncUsesRemoteDefaultWhenAuditFallsBackToCurrentBranch(testInstance *testing.T) {
+func TestSyncUsesRemoteDefaultWithoutAuditMetadata(testInstance *testing.T) {
 	testInstance.Parallel()
 
 	const (
@@ -622,7 +622,7 @@ func TestSyncUsesRemoteDefaultWhenAuditFallsBackToCurrentBranch(testInstance *te
 	require.Contains(testInstance, gitLog, "push -u origin "+targetBranch+" --porcelain")
 
 	githubLog := readTextFile(testInstance, githubLogPath)
-	require.Contains(testInstance, githubLog, "repo view owner/project")
+	require.NotContains(testInstance, githubLog, "repo view owner/project")
 	require.Contains(testInstance, githubLog, "pr create --repo owner/project --base "+defaultBranch+" --head "+targetBranch)
 }
 
@@ -1133,8 +1133,7 @@ operations:
 	require.Contains(testInstance, gitLog, "commit -m docs: commit dirty work to explicit master")
 	require.Contains(testInstance, gitLog, "push origin master")
 
-	githubLog := readTextFile(testInstance, githubLogPath)
-	require.NotContains(testInstance, githubLog, "pr create ")
+	require.NoFileExists(testInstance, githubLogPath)
 }
 
 func TestSyncRejectsTruncatedLongFileMergeResolutionBeforeCommitOrPush(testInstance *testing.T) {

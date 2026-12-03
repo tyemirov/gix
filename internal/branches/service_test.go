@@ -36,13 +36,13 @@ const (
 	deletingLocalLogMessageConstant        = "Deleting local branch"
 	skippingMissingLogMessageConstant      = "Skipping branch (already gone)"
 	deletionDeclinedLogMessageConstant     = "Skipping branch deletion (user declined)"
-	pullRequestJSONFieldNameConstant       = "headRefName"
+	pullRequestJSONFieldNameConstant       = "headRefName,headRefOid,headRepository"
 	gitListRemoteSubcommandConstant        = "ls-remote"
 	gitHeadsFlagConstant                   = "--heads"
 	gitPushSubcommandConstant              = "push"
 	gitDeleteFlagConstant                  = "--delete"
 	gitBranchSubcommandConstant            = "branch"
-	gitForceDeleteFlagConstant             = "-D"
+	gitForceDeleteFlagConstant             = "-d"
 	githubPullRequestSubcommandConstant    = "pr"
 	githubListSubcommandConstant           = "list"
 	githubStateFlagConstant                = "--state"
@@ -84,6 +84,7 @@ func (prompter *stubBranchPrompter) Confirm(prompt string) (shared.ConfirmationR
 }
 
 type fakeCommandExecutor struct {
+	localAbsent         bool
 	responses           map[string]fakeCommandResponse
 	repositoryResponses map[string]map[string]fakeCommandResponse
 	executedCommands    []executedCommandRecord
@@ -114,6 +115,21 @@ func (executor *fakeCommandExecutor) executeCommand(toolName string, details exe
 		executor.responses = map[string]fakeCommandResponse{}
 	}
 
+	arguments := strings.Join(details.Arguments, " ")
+	if toolName == "git" {
+		switch {
+		case strings.HasPrefix(arguments, "config --get remote.") || strings.HasPrefix(arguments, "remote get-url"):
+			return execshell.ExecutionResult{StandardOutput: "git@github.com:owner/selected.git\n"}, nil
+		case strings.HasPrefix(arguments, "ls-remote --symref"):
+			return execshell.ExecutionResult{StandardOutput: "ref: refs/heads/main\tHEAD\n"}, nil
+		case strings.HasPrefix(arguments, "for-each-ref"):
+			if executor.localAbsent {
+				return execshell.ExecutionResult{}, nil
+			}
+			reference := details.Arguments[len(details.Arguments)-1]
+			return execshell.ExecutionResult{StandardOutput: reference + "\x00" + remoteCommitPlaceholderConstant + "\x00\n"}, nil
+		}
+	}
 	commandKey := buildCommandKey(toolName, details.Arguments)
 	executor.executedCommands = append(executor.executedCommands, executedCommandRecord{
 		key:              commandKey,
@@ -144,6 +160,10 @@ func (executor *fakeCommandExecutor) executeCommand(toolName string, details exe
 }
 
 func buildCommandKey(toolName string, arguments []string) string {
+	if toolName == gitCommandLabelConstant && len(arguments) == 4 && arguments[0] == "push" && arguments[2] == "--delete" {
+		reference := "refs/heads/" + arguments[3]
+		arguments = []string{"push", "--force-with-lease=" + reference + ":" + remoteCommitPlaceholderConstant, arguments[1], arguments[2], reference}
+	}
 	return fmt.Sprintf(commandKeyTemplateConstant, toolName, commandKeySeparatorConstant, strings.Join(arguments, commandKeySeparatorConstant))
 }
 
@@ -164,12 +184,14 @@ func buildRemoteOutput(branchNames []string) string {
 
 func buildPullRequestJSON(branchNames []string) (string, error) {
 	type pullRequestPayload struct {
-		HeadRefName string `json:"headRefName"`
+		HeadRefName    string            `json:"headRefName"`
+		HeadRefOID     string            `json:"headRefOid"`
+		HeadRepository map[string]string `json:"headRepository"`
 	}
 
 	payload := make([]pullRequestPayload, 0, len(branchNames))
 	for branchIndex := range branchNames {
-		payload = append(payload, pullRequestPayload{HeadRefName: branchNames[branchIndex]})
+		payload = append(payload, pullRequestPayload{HeadRefName: branchNames[branchIndex], HeadRefOID: remoteCommitPlaceholderConstant, HeadRepository: map[string]string{"nameWithOwner": "owner/selected"}})
 	}
 
 	encodedBytes, encodingError := json.Marshal(payload)
@@ -214,6 +236,7 @@ func TestServiceCleanupScenarios(testInstance *testing.T) {
 					githubClosedStateConstant,
 					githubJSONFlagConstant,
 					pullRequestJSONFieldNameConstant,
+					"--repo", "owner/selected",
 					githubLimitFlagConstant,
 					strconv.Itoa(testPullRequestLimitConstant),
 				}),
@@ -245,6 +268,7 @@ func TestServiceCleanupScenarios(testInstance *testing.T) {
 					githubClosedStateConstant,
 					githubJSONFlagConstant,
 					pullRequestJSONFieldNameConstant,
+					"--repo", "owner/selected",
 					githubLimitFlagConstant,
 					strconv.Itoa(testPullRequestLimitConstant),
 				}),
@@ -274,6 +298,7 @@ func TestServiceCleanupScenarios(testInstance *testing.T) {
 					githubClosedStateConstant,
 					githubJSONFlagConstant,
 					pullRequestJSONFieldNameConstant,
+					"--repo", "owner/selected",
 					githubLimitFlagConstant,
 					strconv.Itoa(testPullRequestLimitConstant),
 				}),
@@ -305,6 +330,7 @@ func TestServiceCleanupScenarios(testInstance *testing.T) {
 					githubClosedStateConstant,
 					githubJSONFlagConstant,
 					pullRequestJSONFieldNameConstant,
+					"--repo", "owner/selected",
 					githubLimitFlagConstant,
 					strconv.Itoa(testPullRequestLimitConstant),
 				}),
@@ -335,6 +361,7 @@ func TestServiceCleanupScenarios(testInstance *testing.T) {
 				githubClosedStateConstant,
 				githubJSONFlagConstant,
 				pullRequestJSONFieldNameConstant,
+				"--repo", "owner/selected",
 				githubLimitFlagConstant,
 				strconv.Itoa(testCase.options.PullRequestLimit),
 			}
@@ -450,6 +477,7 @@ func TestServiceCleanupFailures(testInstance *testing.T) {
 					githubClosedStateConstant,
 					githubJSONFlagConstant,
 					pullRequestJSONFieldNameConstant,
+					"--repo", "owner/selected",
 					githubLimitFlagConstant,
 					strconv.Itoa(testPullRequestLimitConstant),
 				}
@@ -474,6 +502,7 @@ func TestServiceCleanupFailures(testInstance *testing.T) {
 					githubClosedStateConstant,
 					githubJSONFlagConstant,
 					pullRequestJSONFieldNameConstant,
+					"--repo", "owner/selected",
 					githubLimitFlagConstant,
 					strconv.Itoa(testPullRequestLimitConstant),
 				}
@@ -508,7 +537,7 @@ func TestServiceCleanupFailures(testInstance *testing.T) {
 
 func TestServiceCleanupTreatsMissingLocalBranchAsNoop(testInstance *testing.T) {
 	branchName := "feature/remote-only"
-	fakeExecutorInstance := &fakeCommandExecutor{}
+	fakeExecutorInstance := &fakeCommandExecutor{localAbsent: true}
 
 	remoteOutput := buildRemoteOutput([]string{branchName})
 	pullRequestJSON, jsonError := buildPullRequestJSON([]string{branchName})
@@ -524,6 +553,7 @@ func TestServiceCleanupTreatsMissingLocalBranchAsNoop(testInstance *testing.T) {
 		githubClosedStateConstant,
 		githubJSONFlagConstant,
 		pullRequestJSONFieldNameConstant,
+		"--repo", "owner/selected",
 		githubLimitFlagConstant,
 		strconv.Itoa(testPullRequestLimitConstant),
 	}
@@ -580,6 +610,7 @@ func TestServiceCleanupCapturesFailureDetails(testInstance *testing.T) {
 		githubClosedStateConstant,
 		githubJSONFlagConstant,
 		pullRequestJSONFieldNameConstant,
+		"--repo", "owner/selected",
 		githubLimitFlagConstant,
 		strconv.Itoa(testPullRequestLimitConstant),
 	}

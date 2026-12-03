@@ -36,7 +36,7 @@ const (
 	doubleStarPatternToken               = "**"
 )
 
-func handleFileReplaceAction(ctx context.Context, environment *Environment, repository *RepositoryState, parameters map[string]any) error {
+func handleFileReplaceAction(ctx context.Context, environment *Environment, repository *RepositoryState, parameters map[string]any) (returnedError error) {
 	if environment == nil || repository == nil {
 		return nil
 	}
@@ -78,7 +78,10 @@ func handleFileReplaceAction(ctx context.Context, environment *Environment, repo
 		return safeguardsError
 	}
 
-	hardSafeguards, softSafeguards := splitSafeguardSets(safeguardMap, safeguardDefaultSoftSkip)
+	hardSafeguards, softSafeguards, safeguardParseError := splitSafeguardSets(safeguardMap)
+	if safeguardParseError != nil {
+		return safeguardParseError
+	}
 	if len(hardSafeguards) > 0 {
 		pass, reason, evaluationError := EvaluateSafeguards(ctx, environment, repository, hardSafeguards)
 		if evaluationError != nil {
@@ -100,12 +103,17 @@ func handleFileReplaceAction(ctx context.Context, environment *Environment, repo
 		}
 	}
 
-	matchingFiles, matchError := collectReplacementTargets(repository.Path, patterns)
+	fileSystem, openError := openRepositoryFileSystem(environment, repository.Path)
+	if openError != nil {
+		return openError
+	}
+	defer func() { returnedError = errors.Join(returnedError, fileSystem.Close()) }()
+	matchingFiles, matchError := collectRepositoryReplacementTargets(fileSystem, patterns)
 	if matchError != nil {
 		return matchError
 	}
 
-	plans, planningError := buildReplacementPlans(environment.FileSystem, repository.Path, matchingFiles, findValue, replaceValue)
+	plans, planningError := buildReplacementPlans(fileSystem, matchingFiles, findValue, replaceValue)
 	if planningError != nil {
 		return planningError
 	}
@@ -116,7 +124,7 @@ func handleFileReplaceAction(ctx context.Context, environment *Environment, repo
 	}
 	describeReplacementPlan(environment, repository.Path, plans)
 
-	if applyError := applyReplacementPlans(environment.FileSystem, plans); applyError != nil {
+	if applyError := applyReplacementPlans(fileSystem, plans); applyError != nil {
 		return applyError
 	}
 
@@ -218,47 +226,6 @@ func parseReplacementCommand(raw any) ([]string, error) {
 	return parseShellCommandArguments(raw, replacementCommandDescriptorConstant)
 }
 
-func collectReplacementTargets(repositoryPath string, patterns []string) ([]string, error) {
-	matches := []string{}
-	seen := map[string]struct{}{}
-
-	walkError := filepath.WalkDir(repositoryPath, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			return nil
-		}
-
-		relativePath, relError := filepath.Rel(repositoryPath, path)
-		if relError != nil {
-			return relError
-		}
-
-		normalizedPath := filepath.ToSlash(relativePath)
-		for _, pattern := range patterns {
-			matched, matchError := matchReplacementPattern(pattern, normalizedPath)
-			if matchError != nil {
-				return matchError
-			}
-			if matched {
-				if _, exists := seen[path]; !exists {
-					seen[path] = struct{}{}
-					matches = append(matches, path)
-				}
-				break
-			}
-		}
-		return nil
-	})
-	if walkError != nil {
-		return nil, walkError
-	}
-
-	sort.Strings(matches)
-	return matches, nil
-}
-
 func matchReplacementPattern(pattern string, value string) (bool, error) {
 	normalizedPattern := filepath.ToSlash(pattern)
 	normalizedValue := filepath.ToSlash(value)
@@ -356,7 +323,7 @@ func matchDoubleStarSegments(patternSegments []string, valueSegments []string, p
 	return result, nil
 }
 
-func buildReplacementPlans(fileSystem shared.FileSystem, repositoryPath string, files []string, find string, replace string) ([]replacementPlan, error) {
+func buildReplacementPlans(fileSystem shared.RepositoryFileSystem, files []string, find string, replace string) ([]replacementPlan, error) {
 	plans := make([]replacementPlan, 0, len(files))
 
 	for _, absolutePath := range files {
@@ -372,14 +339,9 @@ func buildReplacementPlans(fileSystem shared.FileSystem, repositoryPath string, 
 		}
 
 		updated := strings.ReplaceAll(original, find, replace)
-		relativePath, relError := filepath.Rel(repositoryPath, absolutePath)
-		if relError != nil {
-			return nil, relError
-		}
-
 		plans = append(plans, replacementPlan{
 			absolutePath: absolutePath,
-			relativePath: relativePath,
+			relativePath: absolutePath,
 			replacements: occurrences,
 			content:      []byte(updated),
 		})
@@ -392,7 +354,7 @@ func buildReplacementPlans(fileSystem shared.FileSystem, repositoryPath string, 
 	return plans, nil
 }
 
-func applyReplacementPlans(fileSystem shared.FileSystem, plans []replacementPlan) error {
+func applyReplacementPlans(fileSystem shared.RepositoryFileSystem, plans []replacementPlan) error {
 	for _, plan := range plans {
 		info, statError := fileSystem.Stat(plan.absolutePath)
 		if statError != nil && !errors.Is(statError, fs.ErrNotExist) {

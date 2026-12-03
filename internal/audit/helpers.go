@@ -3,6 +3,9 @@ package audit
 import (
 	"errors"
 	"fmt"
+	"net/url"
+	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/tyemirov/gix/internal/repos/shared"
@@ -22,7 +25,6 @@ const (
 	gitAbbrevRefFlagConstant           = "--abbrev-ref"
 	gitSymbolicFullNameFlagConstant    = "--symbolic-full-name"
 	gitSymbolicRefSubcommandConstant   = "symbolic-ref"
-	gitShortFlagConstant               = "--short"
 	gitTagSubcommandConstant           = "tag"
 	gitPointsAtFlagConstant            = "--points-at"
 	gitHeadReferenceConstant           = "HEAD"
@@ -31,45 +33,66 @@ const (
 	gitReferenceSeparator              = "\t"
 )
 
-var errOwnerRepoNotDetected = errors.New("owner repository not detected")
+var (
+	errInvalidOriginRemote = errors.New("invalid origin remote URL")
+	errNonGitHubOrigin     = errors.New("origin is outside GitHub")
+	scpRemotePattern       = regexp.MustCompile(`^(?:([^@:/\s]+)@)?(\[[^\]\s]+\]|[^:/@\s]+):(.+)$`)
+)
 
-func detectRemoteProtocol(remote string) RemoteProtocolType {
-	switch {
-	case strings.HasPrefix(remote, shared.GitProtocolURLPrefixConstant):
-		return RemoteProtocolSSH
-	case strings.HasPrefix(remote, shared.SSHProtocolURLPrefixConstant):
-		return RemoteProtocolSSH
-	case strings.HasPrefix(remote, shared.HTTPSProtocolURLPrefixConstant):
-		return RemoteProtocolHTTPS
-	default:
-		return RemoteProtocolOther
+func parseGitHubOrigin(remote string) (string, RemoteProtocolType, error) {
+	path, protocol, err := gitHubOriginPath(strings.TrimSpace(remote))
+	if err != nil {
+		return "", RemoteProtocolOther, err
 	}
+	project := strings.TrimSuffix(path, gitSuffixConstant)
+	ownerRepo, err := shared.NewOwnerRepository(project)
+	if err != nil {
+		return "", RemoteProtocolOther, err
+	}
+	if ownerRepo.String() != project {
+		return "", RemoteProtocolOther, errInvalidOriginRemote
+	}
+	return project, protocol, nil
 }
 
-func canonicalizeOwnerRepo(remote string) (string, error) {
-	trimmed := strings.TrimSpace(remote)
-	switch {
-	case strings.HasPrefix(trimmed, shared.GitProtocolURLPrefixConstant):
-		trimmed = strings.TrimPrefix(trimmed, shared.GitProtocolURLPrefixConstant)
-	case strings.HasPrefix(trimmed, shared.SSHProtocolURLPrefixConstant):
-		trimmed = strings.TrimPrefix(trimmed, shared.SSHProtocolURLPrefixConstant)
-	case strings.HasPrefix(trimmed, shared.HTTPSProtocolURLPrefixConstant):
-		trimmed = strings.TrimPrefix(trimmed, shared.HTTPSProtocolURLPrefixConstant)
-	default:
-		return "", errOwnerRepoNotDetected
+func gitHubOriginPath(remote string) (string, RemoteProtocolType, error) {
+	prefix, path, hasColon := strings.Cut(remote, ":")
+	if !hasColon || strings.Contains(prefix, "/") || filepath.VolumeName(remote) != "" {
+		return "", RemoteProtocolOther, errNonGitHubOrigin
 	}
-
-	trimmed = strings.TrimSuffix(trimmed, gitSuffixConstant)
-	segments := strings.Split(trimmed, repositoryOwnerSeparatorConstant)
-	if len(segments) < 2 {
-		return "", errOwnerRepoNotDetected
+	if strings.HasPrefix(path, "//") && !strings.Contains(prefix, "@") {
+		parsed, err := url.Parse(remote)
+		if err != nil || parsed.Scheme == "" {
+			return "", RemoteProtocolOther, errInvalidOriginRemote
+		}
+		if parsed.Scheme == "file" && parsed.Path != "" {
+			return "", RemoteProtocolOther, errNonGitHubOrigin
+		}
+		if parsed.Scheme == "file" || parsed.Hostname() == "" {
+			return "", RemoteProtocolOther, errInvalidOriginRemote
+		}
+		if !strings.EqualFold(parsed.Hostname(), githubHostConstant) {
+			return "", RemoteProtocolOther, errNonGitHubOrigin
+		}
+		if !strings.EqualFold(parsed.Host, githubHostConstant) || parsed.ForceQuery || parsed.RawQuery != "" || strings.Contains(remote, "#") {
+			return "", RemoteProtocolOther, errInvalidOriginRemote
+		}
+		project := strings.TrimPrefix(parsed.EscapedPath(), "/")
+		switch {
+		case parsed.Scheme == "https" && parsed.User == nil:
+			return project, RemoteProtocolHTTPS, nil
+		case parsed.Scheme == "ssh" && parsed.User.String() == "git":
+			return project, RemoteProtocolSSH, nil
+		}
+	} else if matches := scpRemotePattern.FindStringSubmatch(remote); matches != nil {
+		if !strings.EqualFold(matches[2], githubHostConstant) {
+			return "", RemoteProtocolOther, errNonGitHubOrigin
+		}
+		if matches[1] == "git" {
+			return matches[3], RemoteProtocolSSH, nil
+		}
 	}
-	owner := segments[0]
-	repository := segments[1]
-	if len(owner) == 0 || len(repository) == 0 {
-		return "", errOwnerRepoNotDetected
-	}
-	return fmt.Sprintf("%s/%s", owner, repository), nil
+	return "", RemoteProtocolOther, errInvalidOriginRemote
 }
 
 func finalRepositoryName(ownerRepo string) string {
@@ -137,13 +160,5 @@ func remoteHeadSymbolicRefArguments() []string {
 	return []string{
 		gitSymbolicRefSubcommandConstant,
 		fmt.Sprintf("refs/remotes/%s/%s", shared.OriginRemoteNameConstant, gitHeadReferenceConstant),
-	}
-}
-
-func localHeadSymbolicRefArguments() []string {
-	return []string{
-		gitSymbolicRefSubcommandConstant,
-		gitShortFlagConstant,
-		gitHeadReferenceConstant,
 	}
 }

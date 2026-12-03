@@ -31,8 +31,8 @@ func TestGitStageOperationStagesPaths(t *testing.T) {
 
 	require.NoError(t, op.Execute(context.Background(), env, state))
 
-	require.True(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "docs/POLICY.md"}))
-	require.True(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "README.md"}))
+	require.True(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "--", "docs/POLICY.md"}))
+	require.True(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "--", "README.md"}))
 }
 
 func TestGitStageOperationRequiresCleanWorktree(t *testing.T) {
@@ -57,7 +57,7 @@ func TestGitStageOperationRequiresCleanWorktree(t *testing.T) {
 	}
 
 	require.ErrorIs(t, op.Execute(context.Background(), env, state), errRepositorySkipped)
-	require.False(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "README.md"}))
+	require.False(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "--", "README.md"}))
 }
 
 func TestGitCommitOperationCommitsWithMessage(t *testing.T) {
@@ -272,7 +272,7 @@ func TestGitStageCommitOperationStagesAndCommits(t *testing.T) {
 
 	require.NoError(t, op.Execute(context.Background(), env, state))
 
-	require.True(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "README.md"}))
+	require.True(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "--", "README.md"}))
 	require.True(t, commandArgumentsExist(gitExecutor.commands, []string{"commit", "-m", "docs: update"}))
 }
 
@@ -294,9 +294,9 @@ func TestGitStageCommitOperationPrefersRecordedMutations(t *testing.T) {
 	env.RecordMutatedFile(repository, "nested/lib.go")
 
 	require.NoError(t, op.Execute(context.Background(), env, state))
-	require.True(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "go.mod"}))
-	require.True(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "nested/lib.go"}))
-	require.False(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "."}))
+	require.True(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "--", "go.mod"}))
+	require.True(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "--", "nested/lib.go"}))
+	require.False(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "--", "."}))
 }
 
 func TestGitStageCommitOperationFiltersMutationsByPatterns(t *testing.T) {
@@ -317,8 +317,8 @@ func TestGitStageCommitOperationFiltersMutationsByPatterns(t *testing.T) {
 	env.RecordMutatedFile(repository, "go.mod")
 
 	require.NoError(t, op.Execute(context.Background(), env, state))
-	require.True(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "docs/guide.md"}))
-	require.False(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "go.mod"}))
+	require.True(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "--", "docs/guide.md"}))
+	require.False(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "--", "go.mod"}))
 }
 
 func TestGitStageCommitOperationRespectsRequireChangesSafeguard(t *testing.T) {
@@ -535,6 +535,6 @@ func TestGitStageCommitOperationRequiresCleanWorktree(t *testing.T) {
 	}
 
 	require.ErrorIs(t, op.Execute(context.Background(), env, state), errRepositorySkipped)
-	require.False(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "README.md"}))
+	require.False(t, commandArgumentsExist(gitExecutor.commands, []string{"add", "--", "README.md"}))
 	require.False(t, commandArgumentsExist(gitExecutor.commands, []string{"commit", "-m", "docs: update"}))
 }

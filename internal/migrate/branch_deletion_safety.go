@@ -35,6 +35,7 @@ type commitOID string
 
 type sourceDeletionSafety struct {
 	SourceCommit         commitOID
+	LocalSourceCommit    commitOID
 	SourceChangesMissing bool
 }
 
@@ -78,8 +79,18 @@ func verifyRemoteSourceDeletionSafety(executionContext context.Context, executor
 		return sourceDeletionSafety{}, sourceChangesError
 	}
 
+	localSourceCommit, localError := resolveRemoteBranchCommit(executionContext, executor, options.RepositoryPath, "refs/heads/"+sourceBranch)
+	if localError != nil {
+		return sourceDeletionSafety{}, localError
+	}
+	localChangesMissing, localError := sourceChangesMissingBetweenReferences(executionContext, executor, options.RepositoryPath, string(localSourceCommit), string(targetCommit))
+	if localError != nil {
+		return sourceDeletionSafety{}, localError
+	}
+	sourceChangesMissing = sourceChangesMissing || localChangesMissing
 	return sourceDeletionSafety{
 		SourceCommit:         sourceCommit,
+		LocalSourceCommit:    localSourceCommit,
 		SourceChangesMissing: sourceChangesMissing,
 	}, nil
 }

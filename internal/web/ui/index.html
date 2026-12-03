@@ -15,41 +15,33 @@
             <h2>Scope</h2>
             <span id="repo-count" class="pill">0</span>
           </div>
-          <p class="panel-note">Choose a folder or check repositories to define the next audit scope.</p>
+          <p class="panel-note">Choose a folder or check repositories to inspect.</p>
           <label class="field-label" for="repo-filter">Filter</label>
           <input id="repo-filter" class="text-input" type="search" placeholder="Find a repository or folder">
-          <div id="repo-tree" class="repo-tree" aria-live="polite"></div>
+          <div id="repo-tree" class="repo-tree"></div>
+          <p id="repo-tree-status" class="error-message" role="status"></p>
         </aside>
 
         <main id="workspace-main" class="workspace-main">
           <section class="panel audit-stage-panel">
             <div class="audit-stage-header">
               <div class="audit-stage-copy">
-                <p class="eyebrow">Single Flow</p>
                 <h1>Audit Workspace</h1>
-                <p class="lede">Choose scope, run an audit, queue only the fixes surfaced by the findings, apply them, and then audit again for a fresh snapshot.</p>
               </div>
               <div class="audit-stage-meta">
                 <span id="audit-selection-badge" class="pill">No target</span>
-                <p id="audit-selection-summary" class="panel-note audit-selection-summary">Select a folder in the tree or check repositories to prepare the next audit run.</p>
+                <p id="audit-selection-summary" class="panel-note audit-selection-summary">Select a folder or check repositories.</p>
               </div>
             </div>
 
             <section class="task-panel audit-stage-controls">
-              <div class="task-copy">
-                <h3>Run Audit</h3>
-                <p class="panel-note">The selected folder or checked repositories define the audit scope.</p>
-              </div>
-              <label class="field-label" for="audit-roots-input">Audit Scope</label>
-              <textarea id="audit-roots-input" class="code-input audit-roots-input" spellcheck="false" placeholder="Select a folder in the tree to define the audit scope." readonly></textarea>
+              <label class="field-label" for="audit-roots-input">Audit scope</label>
+              <output id="audit-roots-input" class="audit-roots-input"></output>
               <label class="checkbox-row" for="audit-include-all">
                 <input id="audit-include-all" type="checkbox">
                 <span>Include non-Git folders in the inspected roots</span>
               </label>
-              <div class="button-row audit-stage-actions">
-                <button id="task-inspect-load" class="primary-button" type="button">Run audit</button>
-                <span id="run-error" class="error-message"></span>
-              </div>
+              <p id="audit-inspection-status" class="panel-note" role="status"></p>
             </section>
           </section>
 
@@ -58,10 +50,11 @@
               <h3>Findings</h3>
               <span id="audit-results-summary" class="panel-note"></span>
             </div>
+            <p id="audit-results-scope" class="panel-note"></p>
             <div class="audit-table-shell">
-              <table class="audit-table">
-                <thead id="audit-results-head"></thead>
-                <tbody id="audit-results-body"></tbody>
+              <table class="audit-table" role="table" aria-describedby="audit-results-scope">
+                <thead id="audit-results-head" role="rowgroup"></thead>
+                <tbody id="audit-results-body" role="rowgroup"></tbody>
               </table>
             </div>
           </section>
@@ -83,9 +76,10 @@
             <section class="panel runner-panel">
               <div class="panel-heading">
                 <h3>Apply Results</h3>
-                <span id="run-status" class="status-pill status-idle">idle</span>
+                <span id="run-status" class="status-pill status-idle" role="status">idle</span>
               </div>
-              <p class="panel-note">Apply the queued actions, review the output here, and re-run the audit to verify the latest state.</p>
+              <p id="audit-apply-scope" class="panel-note"></p>
+              <p id="run-error" class="apply-message" role="status"></p>
               <section class="runner-output">
                 <div class="panel-heading">
                   <h4>Latest Output</h4>

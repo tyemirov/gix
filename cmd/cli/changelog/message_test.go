@@ -98,10 +98,11 @@ func TestMessageCommandOutputsChangelogOnce(t *testing.T) {
 
 	executor := &fakeGitExecutor{
 		responses: map[string]string{
-			"rev-parse --is-inside-work-tree": "true\n",
-			"remote get-url origin":           "",
-			"rev-parse --abbrev-ref HEAD":     "main\n",
-			"describe --tags --abbrev=0":      "v0.9.0\n",
+			"rev-parse --is-inside-work-tree":               "true\n",
+			"rev-parse --is-inside-work-tree --show-prefix": "true\n\n",
+			"remote get-url origin":                         "",
+			"symbolic-ref --quiet --short HEAD":             "main\n",
+			"describe --tags --abbrev=0":                    "v0.9.0\n",
 			"log --no-merges --date=short --pretty=format:%h %ad %an %s --max-count=200 v0.9.0..HEAD": "abc123 2025-10-07 Alice Add feature\n",
 			"diff --stat v0.9.0..HEAD":      " internal/app.go | 5 ++++-\n",
 			"diff --unified=3 v0.9.0..HEAD": "diff --git a/internal/app.go b/internal/app.go\n",

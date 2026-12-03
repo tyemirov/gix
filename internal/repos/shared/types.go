@@ -94,11 +94,10 @@ func NewRepositoryPath(rawValue string) (RepositoryPath, error) {
 	if strings.ContainsAny(rawValue, "\r\n") {
 		return RepositoryPath{}, fmt.Errorf("%w: contains newline", ErrRepositoryPathInvalid)
 	}
-	trimmed := strings.TrimSpace(rawValue)
-	if len(trimmed) == 0 {
+	if strings.TrimSpace(rawValue) == "" {
 		return RepositoryPath{}, fmt.Errorf("%w: empty", ErrRepositoryPathInvalid)
 	}
-	cleaned := filepath.Clean(trimmed)
+	cleaned := filepath.Clean(rawValue)
 	return RepositoryPath{value: cleaned}, nil
 }
 
@@ -120,11 +119,10 @@ func NewRepositoryPathSegment(rawValue string) (RepositoryPathSegment, error) {
 	if strings.ContainsAny(rawValue, "\r\n") {
 		return RepositoryPathSegment{}, fmt.Errorf("%w: contains newline", ErrRepositoryPathSegmentInvalid)
 	}
-	trimmed := strings.TrimSpace(rawValue)
-	if len(trimmed) == 0 {
+	if strings.TrimSpace(rawValue) == "" {
 		return RepositoryPathSegment{}, fmt.Errorf("%w: empty", ErrRepositoryPathSegmentInvalid)
 	}
-	slashed := strings.ReplaceAll(trimmed, "\\", "/")
+	slashed := strings.ReplaceAll(rawValue, "\\", "/")
 	normalized := path.Clean(filepath.ToSlash(slashed))
 	if normalized == "." {
 		return RepositoryPathSegment{}, fmt.Errorf("%w: resolves to current directory", ErrRepositoryPathSegmentInvalid)
@@ -355,6 +353,21 @@ type FileSystem interface {
 	MkdirAll(path string, permissions fs.FileMode) error
 	ReadFile(path string) ([]byte, error)
 	WriteFile(path string, data []byte, permissions fs.FileMode) error
+}
+
+// RepositoryFileSystem confines file operations to one repository directory.
+type RepositoryFileSystem interface {
+	Stat(path string) (fs.FileInfo, error)
+	MkdirAll(path string, permissions fs.FileMode) error
+	ReadFile(path string) ([]byte, error)
+	WriteFile(path string, data []byte, permissions fs.FileMode) error
+	FS() fs.FS
+	Close() error
+}
+
+// RepositoryFileSystemOpener opens an anchored repository filesystem.
+type RepositoryFileSystemOpener interface {
+	OpenRepository(path string) (RepositoryFileSystem, error)
 }
 
 // ConfirmationResult captures the outcome of a user confirmation prompt.

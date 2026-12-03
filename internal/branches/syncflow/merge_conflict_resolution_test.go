@@ -22,11 +22,11 @@ func (executor *mergeConflictIndexCheckExecutor) ExecuteGit(_ context.Context, d
 	executor.commands = append(executor.commands, details)
 	command := strings.Join(details.Arguments, " ")
 	switch command {
-	case "diff --name-only --diff-filter=U":
+	case "diff --name-only --diff-filter=U -z":
 		if executor.conflictsResolved {
 			return execshell.ExecutionResult{}, nil
 		}
-		return execshell.ExecutionResult{StandardOutput: ".mprlab/ISSUES.md\n"}, nil
+		return execshell.ExecutionResult{StandardOutput: ".mprlab/ISSUES.md\x00"}, nil
 	case "ls-files -u -- .mprlab/ISSUES.md":
 		return execshell.ExecutionResult{
 			StandardOutput: "100644 aaaaaaa 1\t.mprlab/ISSUES.md\n100644 bbbbbbb 2\t.mprlab/ISSUES.md\n100644 ccccccc 3\t.mprlab/ISSUES.md\n",

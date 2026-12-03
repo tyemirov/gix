@@ -42,6 +42,10 @@ func runOperationStages(
 			operationOutcomes: make(map[string]OperationOutcome),
 		}
 	}
+	environment.ensureSharedState()
+	for index := range workItems {
+		workItems[index].environment = cloneEnvironmentForRepository(environment, workItems[index].state)
+	}
 
 	result := stageExecutionResult{
 		stageOutcomes:     make([]StageOutcome, 0),
@@ -58,6 +62,7 @@ func runOperationStages(
 	repositoryStages := make([]OperationStage, 0)
 	repositoryStageIndices := make([]int, 0)
 
+	stages = splitMixedOperationStages(stages)
 	for stageIndex := range stages {
 		if ctx.Err() != nil {
 			break
@@ -187,13 +192,13 @@ func runRepositoryPipelines(
 					return
 				}
 
-				repoEnvironment := cloneEnvironmentForRepository(environment, assignment.item.state)
+				repoEnvironment := assignment.item.environment
 				repoResult := repositoryPipelineResult{
 					stageOutcomes:     make([]*StageOutcome, 0, len(stages)),
 					operationOutcomes: make(map[string]OperationOutcome),
 					failures:          make([]recordedOperationFailure, 0),
 				}
-				repositoryFailed := false
+				repositoryFailed := assignment.item.stopped
 
 				for stagePosition := range stages {
 					if repositoryFailed || ctx.Err() != nil {
@@ -222,6 +227,7 @@ func runRepositoryPipelines(
 
 					if stageFailed {
 						repositoryFailed = true
+						assignment.item.stopped = true
 					}
 				}
 
@@ -237,7 +243,7 @@ dispatchingRepositories:
 			break dispatchingRepositories
 		case workChannel <- repositoryWorkAssignment{
 			index: repoIndex,
-			item:  workItems[repoIndex],
+			item:  &workItems[repoIndex],
 		}:
 		}
 	}
@@ -249,13 +255,29 @@ dispatchingRepositories:
 
 type repositoryWorkAssignment struct {
 	index int
-	item  repositoryWorkItem
+	item  *repositoryWorkItem
 }
 
 type repositoryWorkItem struct {
-	repository *RepositoryState
-	state      *State
-	label      string
+	repository  *RepositoryState
+	state       *State
+	label       string
+	environment *Environment
+	stopped     bool
+}
+
+func splitMixedOperationStages(stages []OperationStage) []OperationStage {
+	var scoped []OperationStage
+	for _, stage := range stages {
+		if stageIsRepositoryScoped(stage) {
+			scoped = append(scoped, stage)
+			continue
+		}
+		for _, node := range stage.Operations {
+			scoped = append(scoped, OperationStage{Operations: []*OperationNode{node}})
+		}
+	}
+	return scoped
 }
 
 func buildRepositoryWorkItems(repositories []*RepositoryState) []repositoryWorkItem {
@@ -265,7 +287,7 @@ func buildRepositoryWorkItems(repositories []*RepositoryState) []repositoryWorkI
 		if repository == nil {
 			continue
 		}
-		repositoryPath := strings.TrimSpace(repository.Path)
+		repositoryPath := repositoryStateKey(repository)
 		if repositoryPath != "" {
 			if _, exists := seen[repositoryPath]; exists {
 				continue
@@ -579,8 +601,8 @@ func repositoryLabel(repository *RepositoryState) string {
 	if identifier != "" {
 		return identifier
 	}
-	if trimmedPath := strings.TrimSpace(repository.Path); trimmedPath != "" {
-		return trimmedPath
+	if repository.Path != "" {
+		return repository.Path
 	}
 	return "repository"
 }

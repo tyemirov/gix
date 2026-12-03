@@ -244,6 +244,10 @@ func (builder *FilesAddCommandBuilder) run(command *cobra.Command, arguments []s
 				}
 			}
 
+			fileMode, fileModeError := workflow.ParseTaskFileMode(modeValue)
+			if fileModeError != nil {
+				return workflowcmd.PresetCommandResult{}, fileModeError
+			}
 			taskDefinition := workflow.TaskDefinition{
 				Name:        fmt.Sprintf(filesAddTaskNameTemplate, targetPath),
 				EnsureClean: requireClean,
@@ -255,7 +259,7 @@ func (builder *FilesAddCommandBuilder) run(command *cobra.Command, arguments []s
 					{
 						PathTemplate:    targetPath,
 						ContentTemplate: fileContent,
-						Mode:            workflow.ParseTaskFileMode(modeValue),
+						Mode:            fileMode,
 						Permissions:     os.FileMode(parsedPermissions),
 					},
 				},

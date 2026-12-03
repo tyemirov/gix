@@ -26,6 +26,7 @@ type strictSyncStackPlan struct {
 
 type strictSyncStackPlanningOptions struct {
 	RemoteName       string
+	StartingBranch   string
 	ChildBranch      string
 	DefaultBranch    string
 	ResolutionSource string
@@ -114,7 +115,7 @@ func planStrictSyncStack(ctx context.Context, environment *workflow.Environment,
 		return nil, nil
 	}
 
-	parentBranch := strings.TrimSpace(repository.Inspection.LocalBranch)
+	parentBranch := options.StartingBranch
 	if parentBranch == "" {
 		return nil, fmt.Errorf(strictSyncStackedDetachedHeadTemplate, options.ChildBranch)
 	}

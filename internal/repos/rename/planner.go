@@ -56,5 +56,5 @@ func (plan DirectoryPlan) IsNoop(repositoryPath string, currentFolderName string
 		return strings.HasSuffix(cleanedRepositoryPath, expectedSuffix)
 	}
 
-	return trimmedTarget == strings.TrimSpace(currentFolderName)
+	return trimmedTarget == currentFolderName
 }

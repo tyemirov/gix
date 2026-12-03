@@ -2,7 +2,6 @@ package tests
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,7 +34,7 @@ func TestSyncExplicitBranchNamesHaveEqualBehavior(t *testing.T) {
 				log := readTextFile(t, fixture.githubLog)
 				require.NotContains(t, log, "/branches/", "sync must not query branch protection")
 				if role == "default" {
-					require.NotContains(t, log, "pr create ")
+					require.Empty(t, log)
 					require.NotContains(t, output, "(pull request created)")
 				} else {
 					require.Contains(t, output, "(pull request created)")
@@ -116,8 +115,7 @@ func TestSyncDefaultSelectionAndWorkStates(testInstance *testing.T) {
 				require.NotContains(testInstance, gitLog, "push origin "+scenario.branch+" ")
 			} else {
 				require.Equal(testInstance, scenario.branch, currentBranch)
-				require.NotContains(testInstance, githubLog, "pr create ")
-				require.NotContains(testInstance, githubLog, "api repos/owner/project/branches/"+url.PathEscape(scenario.branch)+" ")
+				require.Empty(testInstance, githubLog)
 			}
 			require.Equal(testInstance, strings.TrimSpace(runGit(testInstance, fixture.remote, "rev-parse", currentBranch)), strings.TrimSpace(runGit(testInstance, fixture.repository, "rev-parse", "HEAD")))
 			runGit(testInstance, fixture.repository, "merge-base", "--is-ancestor", localBefore, currentBranch)

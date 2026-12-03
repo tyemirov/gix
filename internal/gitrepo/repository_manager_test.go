@@ -3,10 +3,14 @@ package gitrepo_test
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
 	"github.com/tyemirov/gix/internal/execshell"
 	"github.com/tyemirov/gix/internal/gitrepo"
@@ -348,6 +352,19 @@ func TestGetCurrentBranch(testInstance *testing.T) {
 			expected: "main",
 		},
 		{
+			name: "detached_HEAD",
+			executor: &stubGitExecutor{executeFunc: func(context.Context, execshell.CommandDetails) (execshell.ExecutionResult, error) {
+				return execshell.ExecutionResult{}, execshell.CommandFailedError{Result: execshell.ExecutionResult{ExitCode: 1}}
+			}},
+			expected: "HEAD",
+		},
+		{
+			name:        "empty_symbolic_HEAD",
+			executor:    &stubGitExecutor{},
+			expectError: true,
+			errorType:   gitrepo.RepositoryOperationError{},
+		},
+		{
 			name: testCurrentBranchErrorCaseNameConstant,
 			executor: &stubGitExecutor{executeFunc: func(context.Context, execshell.CommandDetails) (execshell.ExecutionResult, error) {
 				return execshell.ExecutionResult{}, execshell.CommandExecutionError{Command: execshell.ShellCommand{Name: execshell.CommandGit}, Cause: errors.New("failed")}
@@ -544,4 +561,78 @@ func TestFormatRemoteURL(testInstance *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetCurrentBranchAcrossPrimaryRepositoryStates(t *testing.T) {
+	repository := t.TempDir()
+	runGit := func(arguments ...string) {
+		t.Helper()
+		command := exec.Command("git", append([]string{"-C", repository}, arguments...)...)
+		output, err := command.CombinedOutput()
+		require.NoError(t, err, string(output))
+	}
+	runGit("init", "--initial-branch=feature/unborn")
+	executor, err := execshell.NewShellExecutor(zap.NewNop(), execshell.NewOSCommandRunner(), false)
+	require.NoError(t, err)
+	manager, err := gitrepo.NewRepositoryManager(executor)
+	require.NoError(t, err)
+
+	branch, err := manager.GetCurrentBranch(context.Background(), repository)
+	require.NoError(t, err)
+	require.Equal(t, "feature/unborn", branch)
+
+	runGit("-c", "user.name=Gix Test", "-c", "user.email=gix-test@example.com", "commit", "--allow-empty", "-m", "initial")
+	branch, err = manager.GetCurrentBranch(context.Background(), repository)
+	require.NoError(t, err)
+	require.Equal(t, "feature/unborn", branch)
+
+	runGit("checkout", "--detach")
+	branch, err = manager.GetCurrentBranch(context.Background(), repository)
+	require.NoError(t, err)
+	require.Equal(t, "HEAD", branch)
+
+	_, err = manager.GetCurrentBranch(context.Background(), t.TempDir())
+	require.Error(t, err)
+	var operationError gitrepo.RepositoryOperationError
+	require.ErrorAs(t, err, &operationError)
+}
+
+func TestRepositoryManagerPreservesSelectedDirectory(t *testing.T) {
+	root := t.TempDir()
+	sibling := filepath.Join(root, "project")
+	selected := filepath.Join(root, "project ")
+	runGit := func(directory string, arguments ...string) string {
+		t.Helper()
+		command := exec.Command("git", append([]string{"-C", directory}, arguments...)...)
+		output, err := command.CombinedOutput()
+		require.NoError(t, err, string(output))
+		return strings.TrimSuffix(string(output), "\n")
+	}
+	for path, branch := range map[string]string{sibling: "sibling", selected: "selected"} {
+		runGit(root, "init", "--initial-branch="+branch, path)
+		runGit(path, "remote", "add", "origin", "https://github.com/owner/"+branch+".git")
+	}
+	filePath := filepath.Join(selected, "notes.txt")
+	require.NoError(t, os.WriteFile(filePath, []byte("first\n"), 0o644))
+	runGit(selected, "add", "notes.txt")
+	runGit(selected, "-c", "user.name=Gix Test", "-c", "user.email=gix-test@example.com", "commit", "-m", "initial")
+	require.NoError(t, os.WriteFile(filePath, []byte("second\n"), 0o644))
+
+	executor, err := execshell.NewShellExecutor(zap.NewNop(), execshell.NewOSCommandRunner(), false)
+	require.NoError(t, err)
+	manager, err := gitrepo.NewRepositoryManager(executor)
+	require.NoError(t, err)
+	ctx := context.Background()
+	branch, err := manager.GetCurrentBranch(ctx, selected)
+	require.NoError(t, err)
+	require.Equal(t, "selected", branch)
+	clean, err := manager.CheckCleanWorktree(ctx, selected)
+	require.NoError(t, err)
+	require.False(t, clean)
+	url, err := manager.GetRemoteURL(ctx, selected, "origin")
+	require.NoError(t, err)
+	require.Equal(t, "https://github.com/owner/selected.git", url)
+	require.NoError(t, manager.SetRemoteURL(ctx, selected, "origin", "git@github.com:owner/selected.git"))
+	require.Equal(t, "git@github.com:owner/selected.git", runGit(selected, "remote", "get-url", "origin"))
+	require.Equal(t, "https://github.com/owner/sibling.git", runGit(sibling, "remote", "get-url", "origin"))
 }

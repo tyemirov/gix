@@ -22,7 +22,7 @@ func DefaultCommandConfiguration() CommandConfiguration {
 	}
 }
 
-// Sanitize trims whitespace and applies defaults to unset configuration values.
+// Sanitize normalizes configured repository roots.
 func (configuration CommandConfiguration) Sanitize() CommandConfiguration {
 	sanitized := configuration
 

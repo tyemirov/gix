@@ -1,68 +1,92 @@
 // @ts-check
 
+import { elements, state } from "./shared.js";
 import {
-  elements,
-  setStatus,
-} from "./shared.js";
-import {
-  handleRepositoryTreeCheckboxClick,
+  cancelRepositoryTreeReads,
+  filterRepositoryTree,
   loadInitialState,
   renderRepositoryTree,
+  revalidateRepositoryTree,
   setRepositoryTreeScopeChangeHandler,
 } from "./repo_tree.js";
 import {
   applyAuditQueue,
+  cancelAuditReads,
   clearAuditQueue,
   handleAuditQueueListChange,
   handleAuditQueueListClick,
   handleAuditResultsClick,
   handleAuditResultsHeadChange,
   inspectAuditRoots,
-  renderAuditQueue,
-  renderAuditTaskState,
 } from "./audit.js";
 
-export function reportBootstrapFailure(message) {
-  const failureMessage = String(message || "").trim();
-  if (!failureMessage) {
+let openingWorkspace = false;
+
+export function reportBootstrapFailure(error) {
+  elements.auditInspectionStatus.textContent = "Could not open the audit workspace. " + String(error);
+  elements.auditInspectionStatus.dataset.state = "failed";
+}
+
+export function initializeApp() {
+  bindEvents();
+  setRepositoryTreeScopeChangeHandler(() => { void inspectAuditRoots(); });
+  void openWorkspace();
+}
+
+async function openWorkspace() {
+  if (openingWorkspace) {
     return;
   }
-
-  if (elements.runError instanceof HTMLElement) {
-    elements.runError.textContent = failureMessage;
-  }
-
-  if (elements.runStatus instanceof HTMLElement) {
-    elements.runStatus.textContent = "failed";
-    elements.runStatus.className = "status-pill status-failed";
+  openingWorkspace = true;
+  elements.auditInspectionStatus.textContent = "Loading repository scope…";
+  elements.auditInspectionStatus.dataset.state = "loading";
+  try {
+    await loadInitialState();
+    void inspectAuditRoots();
+    await renderRepositoryTree();
+  } catch (error) {
+    reportBootstrapFailure(error);
+  } finally {
+    openingWorkspace = false;
   }
 }
 
-export async function initializeApp() {
-  bindEvents();
-  setRepositoryTreeScopeChangeHandler(renderAuditTaskState);
-  await loadInitialState();
-  renderAuditTaskState();
-  await renderRepositoryTree("");
-  renderAuditQueue();
-  setStatus("idle");
+function revalidateWorkspace() {
+  if (!state.repositoryCatalog) {
+    void openWorkspace();
+    return;
+  }
+  void inspectAuditRoots(true);
+  void revalidateRepositoryTree();
 }
 
 function bindEvents() {
-  elements.repoFilter?.addEventListener("input", () => {
-    void renderRepositoryTree((elements.repoFilter?.value || "").trim().toLowerCase());
+  elements.repoFilter.addEventListener("input", filterRepositoryTree);
+  elements.auditIncludeAll.addEventListener("change", () => {
+    if (state.repositoryCatalog) {
+      void inspectAuditRoots();
+    }
   });
-  elements.repoTree?.addEventListener("click", handleRepositoryTreeCheckboxClick);
-  elements.auditIncludeAll?.addEventListener("change", renderAuditTaskState);
-  elements.taskInspectLoad?.addEventListener("click", () => {
-    void inspectAuditRoots();
+  elements.auditResultsHead.addEventListener("change", handleAuditResultsHeadChange);
+  elements.auditResultsBody.addEventListener("click", handleAuditResultsClick);
+  elements.auditQueueList.addEventListener("click", handleAuditQueueListClick);
+  elements.auditQueueList.addEventListener("change", handleAuditQueueListChange);
+  elements.auditQueueClear.addEventListener("click", clearAuditQueue);
+  elements.auditQueueApply.addEventListener("click", () => { void applyAuditQueue(); });
+
+  window.addEventListener("online", revalidateWorkspace);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      revalidateWorkspace();
+    }
   });
-  elements.auditResultsHead?.addEventListener("change", handleAuditResultsHeadChange);
-  elements.auditResultsBody?.addEventListener("click", handleAuditResultsClick);
-  elements.auditQueueList?.addEventListener("click", handleAuditQueueListClick);
-  elements.auditQueueList?.addEventListener("change", handleAuditQueueListChange);
-  elements.auditQueueClear?.addEventListener("click", clearAuditQueue);
-  elements.auditQueueApply?.addEventListener("click", () => {
-    void applyAuditQueue();
+  window.addEventListener("pagehide", () => {
+    cancelAuditReads();
+    cancelRepositoryTreeReads();
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+      revalidateWorkspace();
+    }
   });
 }

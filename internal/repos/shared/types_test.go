@@ -18,7 +18,7 @@ func TestNewRepositoryPath(t *testing.T) {
 		expectError bool
 	}{
 		{name: "valid_path", input: "/tmp/repo", expected: "/tmp/repo"},
-		{name: "strips_whitespace", input: "   /tmp/repo  ", expected: "/tmp/repo"},
+		{name: "preserves_literal_spaces", input: "/tmp/ repo  ", expected: "/tmp/ repo  "},
 		{name: "rejects_empty", input: "", expectError: true},
 		{name: "rejects_newline", input: "/tmp/repo\n", expectError: true},
 	}
@@ -48,7 +48,8 @@ func TestNewRepositoryPathSegment(t *testing.T) {
 		expected    string
 		expectError bool
 	}{
-		{name: "normalizes_segment", input: " ./nested/secret.txt ", expected: "nested/secret.txt"},
+		{name: "normalizes_segment", input: "./nested/notes.txt", expected: "nested/notes.txt"},
+		{name: "preserves_literal_spaces", input: "./nested/ notes.txt ", expected: "nested/ notes.txt "},
 		{name: "converts_windows_separator", input: "configs\\prod.env", expected: "configs/prod.env"},
 		{name: "rejects_empty", input: " ", expectError: true},
 		{name: "rejects_current_directory", input: ".", expectError: true},

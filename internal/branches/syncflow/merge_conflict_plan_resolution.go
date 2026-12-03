@@ -66,7 +66,10 @@ func (service mergeConflictResolutionService) resolvePlannedConflictRegion(ctx c
 	count := len(document.ConflictRegions)
 	fullPlacement := mergeRegionPlacement{Before: document.NonConflictingRegions[index], After: document.NonConflictingRegions[index+1]}
 	placement := initialMergeRegionPlacement(fullPlacement)
-	plan := buildMergeDecisionPlan(region)
+	plan, planErr := buildMergeDecisionPlan(ctx, region)
+	if planErr != nil {
+		return "", fmt.Errorf("plan conflict resolution for %s: %w", file.Path, planErr)
+	}
 	readContext := initialMergeReadContext(file, region)
 	var relatedFiles []mergeRelatedFile
 	var candidate *mergePlanCandidate
@@ -81,6 +84,9 @@ func (service mergeConflictResolutionService) resolvePlannedConflictRegion(ctx c
 	feedback := ""
 	var attemptErrors []error
 	for attempt := 1; attempt <= mergeConflictResolutionMaxSemanticAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		phase, systemPrompt := mergePlanResolvePhase, mergePlanSystemPrompt
 		if candidate != nil {
 			phase, systemPrompt = mergePlanReviewPhase, mergePlanReviewPrompt

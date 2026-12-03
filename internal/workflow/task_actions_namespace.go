@@ -17,9 +17,7 @@ const (
 	namespaceOldPrefixOptionKey     = "old"
 	namespaceNewPrefixOptionKey     = "new"
 	namespaceBranchPrefixOptionKey  = "branch_prefix"
-	namespaceBranchPrefixLegacyKey  = "branch-prefix"
 	namespaceCommitMessageOptionKey = "commit_message"
-	namespaceCommitMessageFlagName  = "commit-message"
 	namespacePushOptionKey          = "push"
 	namespaceRemoteOptionKey        = "remote"
 	namespaceSafeguardsOptionKey    = "safeguards"
@@ -27,6 +25,11 @@ const (
 )
 
 func handleNamespaceRewriteAction(ctx context.Context, environment *Environment, repository *RepositoryState, parameters map[string]any) error {
+	for _, obsolete := range []string{"branch-prefix", "commit-message"} {
+		if _, exists := parameters[obsolete]; exists {
+			return fmt.Errorf("namespace option %q is unsupported", obsolete)
+		}
+	}
 	if environment == nil || repository == nil {
 		return nil
 	}
@@ -64,22 +67,10 @@ func handleNamespaceRewriteAction(ctx context.Context, environment *Environment,
 		return newPrefixErr
 	}
 
-	branchPrefix, branchExists, branchErr := reader.stringValue(namespaceBranchPrefixOptionKey)
+	branchPrefix, _, branchErr := reader.stringValue(namespaceBranchPrefixOptionKey)
 	if branchErr != nil {
 		return branchErr
 	}
-	if !branchExists {
-		if value, exists, legacyErr := reader.stringValue(namespaceBranchPrefixLegacyKey); legacyErr != nil {
-			return legacyErr
-		} else if exists {
-			branchPrefix = strings.TrimSpace(value)
-		} else if raw, ok := parameters[namespaceBranchPrefixLegacyKey]; ok {
-			if stringValue, ok := raw.(string); ok {
-				branchPrefix = strings.TrimSpace(stringValue)
-			}
-		}
-	}
-
 	push := true
 	if value, exists, pushErr := reader.boolValue(namespacePushOptionKey); pushErr != nil {
 		return pushErr
@@ -94,22 +85,10 @@ func handleNamespaceRewriteAction(ctx context.Context, environment *Environment,
 		remote = strings.TrimSpace(value)
 	}
 
-	commitMessage, commitExists, commitErr := reader.stringValue(namespaceCommitMessageOptionKey)
+	commitMessage, _, commitErr := reader.stringValue(namespaceCommitMessageOptionKey)
 	if commitErr != nil {
 		return commitErr
 	}
-	if !commitExists {
-		if value, exists, legacyErr := reader.stringValue(namespaceCommitMessageFlagName); legacyErr != nil {
-			return legacyErr
-		} else if exists {
-			commitMessage = strings.TrimSpace(value)
-		} else if raw, ok := parameters[namespaceCommitMessageFlagName]; ok {
-			if stringValue, ok := raw.(string); ok {
-				commitMessage = strings.TrimSpace(stringValue)
-			}
-		}
-	}
-
 	repositoryPath, repoPathErr := shared.NewRepositoryPath(repository.Path)
 	if repoPathErr != nil {
 		return repoPathErr
@@ -120,7 +99,10 @@ func handleNamespaceRewriteAction(ctx context.Context, environment *Environment,
 		return safeguardsErr
 	}
 
-	hardSafeguards, softSafeguards := splitSafeguardSets(safeguards, safeguardDefaultSoftSkip)
+	hardSafeguards, softSafeguards, safeguardParseError := splitSafeguardSets(safeguards)
+	if safeguardParseError != nil {
+		return safeguardParseError
+	}
 	if len(hardSafeguards) > 0 {
 		pass, reason, evalErr := EvaluateSafeguards(ctx, environment, repository, hardSafeguards)
 		if evalErr != nil {
@@ -250,10 +232,10 @@ func recordNamespaceMutations(environment *Environment, repository *RepositorySt
 		environment.RecordMutatedFile(repository, "go.mod")
 	}
 	for _, relativePath := range result.ChangedFiles {
-		if len(strings.TrimSpace(relativePath)) == 0 {
+		if len(relativePath) == 0 {
 			continue
 		}
-		environment.RecordMutatedFile(repository, strings.TrimSpace(relativePath))
+		environment.RecordMutatedFile(repository, relativePath)
 	}
 }
 

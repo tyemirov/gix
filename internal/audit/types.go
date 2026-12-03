@@ -101,7 +101,7 @@ type RepositoryInspection struct {
 	RemoteProtocol         RemoteProtocolType
 	RemoteDefaultBranch    string
 	LocalBranch            string
-	HeadTagged             bool
+	HeadTagStatus          TernaryValue
 	InSyncStatus           TernaryValue
 	OriginMatchesCanonical TernaryValue
 	IsGitRepository        bool
@@ -138,4 +138,19 @@ func (row AuditReportRow) CSVRecord() []string {
 		string(row.WorktreeDirty),
 		row.DirtyFiles,
 	}
+}
+
+// InspectionError records unavailable evidence for one repository inspection.
+type InspectionError struct {
+	Path      string
+	Operation string
+	Cause     error
+}
+
+func (failure InspectionError) Error() string {
+	return fmt.Sprintf("inspect repository %s %s: %s", failure.Path, failure.Operation, failure.Cause)
+}
+
+func (failure InspectionError) Unwrap() error {
+	return failure.Cause
 }

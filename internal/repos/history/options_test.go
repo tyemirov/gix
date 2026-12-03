@@ -12,11 +12,12 @@ import (
 func TestNewPaths(t *testing.T) {
 	t.Parallel()
 
-	segments, err := history.NewPaths([]string{" secrets.txt ", "./nested/creds.env", "nested/creds.env"})
+	segments, err := history.NewPaths([]string{" notes.txt ", "notes.txt", "./nested/example.env", "nested/example.env"})
 	require.NoError(t, err)
-	require.Len(t, segments, 2)
-	require.Equal(t, "nested/creds.env", segments[0].String())
-	require.Equal(t, "secrets.txt", segments[1].String())
+	require.Len(t, segments, 3)
+	require.Equal(t, " notes.txt ", segments[0].String())
+	require.Equal(t, "nested/example.env", segments[1].String())
+	require.Equal(t, "notes.txt", segments[2].String())
 }
 
 func TestNewPathsRejectsInvalid(t *testing.T) {

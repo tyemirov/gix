@@ -55,7 +55,7 @@ const (
 	workflowIntegrationProtocolStepNameLine    = "- stepName: remote update-protocol-1"
 	workflowIntegrationProtocolStepReasonLine  = "  reason: 'origin now git@github.com:canonical/example.git'"
 	workflowIntegrationCanonicalStepNameLine   = "- stepName: remote update-to-canonical-2"
-	workflowIntegrationCanonicalStepReasonLine = "  reason: 'already canonical'"
+	workflowIntegrationCanonicalStepReasonLine = "  reason: 'origin now git@github.com:canonical/example.git'"
 	workflowIntegrationDefaultExpectedTemplate = "WORKFLOW-DEFAULT: %s (main → master)"
 	workflowIntegrationAuditExpectedTemplate   = "WORKFLOW-AUDIT: wrote report to %s\n"
 	workflowIntegrationCSVHeader               = "folder_name,final_github_repo,origin_remote_status,name_matches,remote_default_branch,local_branch,in_sync,remote_protocol,origin_matches_canonical,worktree_dirty,dirty_files\n"
@@ -557,7 +557,6 @@ func TestWorkflowRejectsObsoleteBranchSyncBaseOption(testInstance *testing.T) {
                 options:
                   branch: feature/review
                   remote: origin
-                  require_pull_request: true
                   base_branch: develop
 `
 	require.NoError(testInstance, os.WriteFile(configurationPath, []byte(configurationContent), 0o600))

@@ -37,7 +37,7 @@ const (
 	auditIntegrationRepositoryPrefixConstant      = "audit-integration-repository-"
 	auditIntegrationHomeShortcutPrefixConstant    = "~/"
 	auditIntegrationCSVHeaderConstant             = "folder_name,final_github_repo,origin_remote_status,name_matches,remote_default_branch,local_branch,in_sync,remote_protocol,origin_matches_canonical,worktree_dirty,dirty_files\n"
-	auditIntegrationCSVRowTemplate                = "%[1]s,canonical/example,configured,no,main,,n/a,ssh,no,no,\n"
+	auditIntegrationCSVRowTemplate                = "%[1]s,canonical/example,configured,no,main,main,n/a,ssh,no,no,\n"
 	auditIntegrationCSVTemplate                   = auditIntegrationCSVHeaderConstant + auditIntegrationCSVRowTemplate
 	auditIntegrationTableCaseNameConstant         = "audit_table_default"
 	auditIntegrationCSVCaseNameConstant           = "audit_csv_export"

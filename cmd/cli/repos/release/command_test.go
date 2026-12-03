@@ -186,6 +186,10 @@ func TestRetagCommandBuildsMappings(t *testing.T) {
 			require.Equal(t, "v1.0.0", first["tag"])
 			require.Equal(t, "main", first["target"])
 			require.Equal(t, "Retag v1.0.0 -> main", first["message"])
+			second, ok := mappings[1].(map[string]any)
+			require.True(t, ok)
+			require.Equal(t, "v1.0.0\u00a0", second["tag"])
+			require.Equal(t, "feature\u00a0", second["target"])
 			require.Equal(t, "origin", action.Options["remote"])
 			return recording
 		},
@@ -199,7 +203,7 @@ func TestRetagCommandBuildsMappings(t *testing.T) {
 
 	args := []string{
 		"--" + retagMappingFlagName, "v1.0.0=main",
-		"--" + retagMappingFlagName, "v1.1.0=feature",
+		"--" + retagMappingFlagName, " \tv1.0.0\u00a0 = feature\u00a0\t ",
 	}
 	command.SetArgs(args)
 	command.SetContext(context.Background())

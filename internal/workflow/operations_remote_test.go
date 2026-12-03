@@ -35,6 +35,7 @@ func TestCanonicalRemoteOperationSkipsWhenRemoteMissing(testInstance *testing.T)
 	commandExecutor := &remoteCommandExecutor{
 		responses: map[string]commandResponse{
 			"remote get-url origin": {err: errors.New("remote not found")},
+			"remote":                {result: execshell.ExecutionResult{}},
 		},
 	}
 	repositoryManager, managerError := gitrepo.NewRepositoryManager(commandExecutor)

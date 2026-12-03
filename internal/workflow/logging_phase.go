@@ -78,7 +78,7 @@ func detectPhaseFromWorkflowSteps(steps []workflowAction) LogPhase {
 func phaseForActionType(actionType string) LogPhase {
 	normalized := strings.ToLower(strings.TrimSpace(actionType))
 	switch normalized {
-	case "branch.sync", "branch.default":
+	case "branch.sync", "branch.switch", "branch.default":
 		return LogPhaseBranch
 	case taskActionCanonicalRemote, taskActionProtocolConversion, taskActionRenameDirectories:
 		return LogPhaseRemoteFolder
