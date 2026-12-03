@@ -188,7 +188,7 @@ func runLedgerStashReplay(t *testing.T, providerConfiguration string) {
 	for _, suffix := range []string{"^{tree}", "^2^{tree}", "^3^{tree}"} {
 		require.Equal(t, runGit(t, repository, "rev-parse", references.Stash+suffix), runGit(t, repository, "rev-parse", appliedStash+suffix), "original stash input "+suffix)
 	}
-	require.NotContains(t, readTextFile(t, githubLog), "created-pr")
+	require.NoFileExists(t, githubLog)
 	t.Logf("Verified %d complete file contents, index entries, both intent-to-add paths, source and target refs, and unchanged remote refs.", len(expected.Files))
 }
 

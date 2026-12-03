@@ -133,9 +133,7 @@ func TestSyncRejectsResolvedRevertBeforeMutatingRepository(testInstance *testing
 		require.NotContains(testInstance, gitLog, forbiddenInvocation)
 	}
 
-	githubLogContents, githubLogReadError := os.ReadFile(githubLogPath)
-	require.NoError(testInstance, githubLogReadError)
-	require.NotContains(testInstance, string(githubLogContents), "pr ")
+	require.Empty(testInstance, readTextFile(testInstance, githubLogPath))
 
 	require.Equal(testInstance, headBefore, strings.TrimSpace(runGit(testInstance, repositoryPath, "rev-parse", "HEAD")))
 	require.Equal(testInstance, branchBefore, strings.TrimSpace(runGit(testInstance, repositoryPath, "branch", "--show-current")))
@@ -284,9 +282,7 @@ func TestSyncRejectsResolvedRevertInSiblingBeforeMutatingRepository(testInstance
 		require.NotContains(testInstance, gitLog, forbiddenInvocation)
 	}
 
-	githubLogContents, githubLogReadError := os.ReadFile(githubLogPath)
-	require.NoError(testInstance, githubLogReadError)
-	require.NotContains(testInstance, string(githubLogContents), "pr ")
+	require.Empty(testInstance, readTextFile(testInstance, githubLogPath))
 
 	require.Equal(testInstance, mainHeadBefore, strings.TrimSpace(runGit(testInstance, repositoryPath, "rev-parse", "HEAD")))
 	require.Equal(testInstance, mainBranchBefore, strings.TrimSpace(runGit(testInstance, repositoryPath, "branch", "--show-current")))

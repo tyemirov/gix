@@ -21,6 +21,7 @@ func newSyncFixture(testInstance *testing.T, branch string) syncFixture {
 	testInstance.Helper()
 	workspace := syncHomeWorkspace(testInstance)
 	fixture := syncFixture{workspace: workspace, repository: filepath.Join(workspace, "project"), remote: filepath.Join(workspace, "remote.git"), gitLog: filepath.Join(workspace, "git.log"), githubLog: filepath.Join(workspace, "gh.log"), llmCalls: &atomic.Int64{}}
+	writeFile(testInstance, fixture.githubLog, "")
 	createSyncGitHubBackedRepository(testInstance, fixture.remote, fixture.repository)
 	runGit(testInstance, fixture.repository, "symbolic-ref", "HEAD", "refs/heads/"+branch)
 	runGit(testInstance, fixture.remote, "symbolic-ref", "HEAD", "refs/heads/"+branch)

@@ -401,7 +401,7 @@ func TestBranchDefaultPreservesCaseDistinctReviewBaseBeforeMigration(testInstanc
 	)
 }
 
-func TestBranchDefaultDeletesContentEquivalentMergedSource(testInstance *testing.T) {
+func TestBranchDefaultRetainsLocalContentEquivalentSourceAfterRemoteDeletion(testInstance *testing.T) {
 	workspaceDirectory := testInstance.TempDir()
 	repositoryPath := filepath.Join(workspaceDirectory, "merged-source")
 	initializeRepositoryWithFiles(
@@ -429,11 +429,13 @@ func TestBranchDefaultDeletesContentEquivalentMergedSource(testInstance *testing
 	output := runBranchDefaultMigration(testInstance, repositoryPath, stateDirectory)
 
 	require.Contains(testInstance, output, fmt.Sprintf(
-		"WORKFLOW-DEFAULT: %s (main → master) safe_to_delete=true source_deleted=true",
+		"WORKFLOW-DEFAULT: %s (main → master) safe_to_delete=true source_deleted=false",
 		repositoryPath,
 	))
 	assertBranchReviewBaseMissing(testInstance, repositoryPath, branchDefaultTargetBranch)
-	require.Empty(testInstance, strings.TrimSpace(runGit(testInstance, repositoryPath, "branch", "--list", branchDefaultInitialBranch)))
+	require.Equal(testInstance, verifiedSourceCommit, strings.TrimSpace(runGit(testInstance, repositoryPath, "rev-parse", "refs/heads/"+branchDefaultInitialBranch)))
+	require.Contains(testInstance, output, "remote_source_deleted=true local_source_deleted=false")
+	require.Contains(testInstance, output, "DELETE-SKIP:")
 	gitLog := readTextFile(testInstance, filepath.Join(stateDirectory, "git.log"))
 	require.Contains(testInstance, gitLog, "fetch\n--no-tags\norigin\n+refs/heads/main:refs/remotes/origin/main\n+refs/heads/master:refs/remotes/origin/master\n")
 	require.Contains(testInstance, gitLog, "push\n--force-with-lease=refs/heads/main:"+verifiedSourceCommit+"\norigin\n--delete\nmain\n")
@@ -517,6 +519,51 @@ func TestBranchDefaultRetainsRemoteSourceAheadOfStaleLocalBranch(testInstance *t
 		repositoryPath,
 	))
 	require.Equal(testInstance, remoteSourceCommit, strings.TrimSpace(runGit(testInstance, remotePath, "rev-parse", "refs/heads/"+branchDefaultInitialBranch)))
+	gitLog := readTextFile(testInstance, filepath.Join(stateDirectory, "git.log"))
+	require.Contains(testInstance, gitLog, "fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main +refs/heads/master:refs/remotes/origin/master")
+	require.NotContains(testInstance, gitLog, "--delete "+branchDefaultInitialBranch)
+}
+
+func TestBranchDefaultRetainsUnpublishedLocalSource(testInstance *testing.T) {
+	workspaceDirectory := testInstance.TempDir()
+	remotePath := filepath.Join(workspaceDirectory, "remote.git")
+	repositoryPath := filepath.Join(workspaceDirectory, "stale-checkout")
+	runGitWithDir(testInstance, workspaceDirectory, "init", "--bare", remotePath)
+	runGitWithDir(testInstance, workspaceDirectory, "init", "--initial-branch="+branchDefaultInitialBranch, repositoryPath)
+	configureGitIdentity(testInstance, repositoryPath)
+
+	readmePath := filepath.Join(repositoryPath, "README.md")
+	workflowPath := filepath.Join(repositoryPath, branchDefaultWorkflowRelativePath)
+	require.NoError(testInstance, os.WriteFile(readmePath, []byte("stale checkout repository\n"), 0o644))
+	require.NoError(testInstance, os.MkdirAll(filepath.Dir(workflowPath), 0o755))
+	require.NoError(testInstance, os.WriteFile(workflowPath, []byte(fmt.Sprintf(branchDefaultWorkflowTemplate, branchDefaultInitialBranch)), 0o644))
+	runGit(testInstance, repositoryPath, "add", "README.md", branchDefaultWorkflowRelativePath)
+	runGit(testInstance, repositoryPath, "commit", "-m", branchDefaultInitialCommitMessage)
+	initialCommit := strings.TrimSpace(runGit(testInstance, repositoryPath, "rev-parse", "HEAD"))
+	runGit(testInstance, repositoryPath, "remote", "add", "origin", remotePath)
+	runGit(testInstance, repositoryPath, "push", "-u", "origin", branchDefaultInitialBranch)
+	runGit(testInstance, repositoryPath, "branch", branchDefaultTargetBranch, initialCommit)
+	runGit(testInstance, repositoryPath, "push", "origin", branchDefaultTargetBranch)
+
+	remoteOnlyPath := filepath.Join(repositoryPath, "remote-only.txt")
+	require.NoError(testInstance, os.WriteFile(remoteOnlyPath, []byte("remote source change\n"), 0o644))
+	runGit(testInstance, repositoryPath, "add", filepath.Base(remoteOnlyPath))
+	runGit(testInstance, repositoryPath, "commit", "-m", "add remote source change")
+	remoteSourceCommit := strings.TrimSpace(runGit(testInstance, repositoryPath, "rev-parse", "HEAD"))
+	runGit(testInstance, repositoryPath, "checkout", branchDefaultTargetBranch)
+	runGit(testInstance, remotePath, "symbolic-ref", "HEAD", "refs/heads/"+branchDefaultInitialBranch)
+	runGit(testInstance, repositoryPath, "remote", "set-url", "origin", branchDefaultPromotionRemoteURL)
+
+	stateDirectory := testInstance.TempDir()
+	initializeStubStateFile(testInstance, stateDirectory, branchDefaultPromotionRemoteRepository, branchDefaultInitialBranch)
+	output := runBranchDefaultMigrationWithRemote(testInstance, repositoryPath, stateDirectory, remotePath)
+
+	require.Contains(testInstance, output, fmt.Sprintf(
+		"WORKFLOW-DEFAULT: %s (main → master) safe_to_delete=false source_deleted=false",
+		repositoryPath,
+	))
+	require.Equal(testInstance, initialCommit, strings.TrimSpace(runGit(testInstance, remotePath, "rev-parse", "refs/heads/"+branchDefaultInitialBranch)))
+	require.Equal(testInstance, remoteSourceCommit, strings.TrimSpace(runGit(testInstance, repositoryPath, "rev-parse", "refs/heads/"+branchDefaultInitialBranch)))
 	gitLog := readTextFile(testInstance, filepath.Join(stateDirectory, "git.log"))
 	require.Contains(testInstance, gitLog, "fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main +refs/heads/master:refs/remotes/origin/master")
 	require.NotContains(testInstance, gitLog, "--delete "+branchDefaultInitialBranch)
