@@ -62,10 +62,9 @@ func TestWebInterfaceBrowserAuditsWithoutExternalAssets(t *testing.T) {
 		chromedp.Navigate(httpServer.URL),
 	), "navigate to the offline workspace")
 	require.NoError(t, chromedp.Run(scenarioContext, chromedp.WaitVisible(repoTreeSelectorConstant+" .wb-node-list .wb-row", chromedp.ByQuery)), "show the offline tree row")
-	require.NoError(t, chromedp.Run(scenarioContext, chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery)), "show the audit button")
+	require.NoError(t, chromedp.Run(scenarioContext, chromedp.WaitVisible(auditInspectionStatusSelectorConstant, chromedp.ByQuery)), "show the inspection status")
 	waitForAuditRoots(t, scenarioContext, []string{repositoryCatalog.ExplorerRoot})
 	require.NoError(t, chromedp.Run(scenarioContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
 		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
 	), "run the offline audit")
 	results, resultsError := readTextContent(scenarioContext, auditResultsBodySelectorConstant)

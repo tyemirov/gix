@@ -240,88 +240,6 @@ func TestExecuteWithOptionsRejectsWebNetworkFlagsWithoutWeb(t *testing.T) {
 	require.EqualError(t, executionError, webNetworkFlagsRequireWebConstant)
 }
 
-func TestCommandCatalogMarksInactionableCommands(t *testing.T) {
-	application := NewApplication()
-	catalog := application.commandCatalog()
-
-	versionCommand := findCatalogCommand(catalog, "gix version")
-	require.NotNil(t, versionCommand)
-	require.True(t, versionCommand.Actionable)
-	require.Equal(t, web.CommandTargetRequirementNone, versionCommand.Target.Repository)
-
-	messageNamespace := findCatalogCommand(catalog, "gix message")
-	require.NotNil(t, messageNamespace)
-	require.False(t, messageNamespace.Actionable)
-
-	workflowCommand := findCatalogCommand(catalog, "gix workflow")
-	require.NotNil(t, workflowCommand)
-	require.False(t, workflowCommand.Actionable)
-	require.Equal(t, web.CommandTargetRequirementRequired, workflowCommand.Target.Repository)
-	require.True(t, workflowCommand.Target.SupportsBatch)
-
-	defaultCommand := findCatalogCommand(catalog, "gix default")
-	require.NotNil(t, defaultCommand)
-	require.True(t, defaultCommand.Actionable)
-	require.Equal(t, web.CommandTargetRequirementRequired, defaultCommand.Target.Repository)
-	require.Equal(t, web.CommandTargetRequirementRequired, defaultCommand.Target.Ref)
-	require.True(t, defaultCommand.Target.SupportsBatch)
-
-	protocolCommand := findCatalogCommand(catalog, "gix remote update-protocol")
-	require.NotNil(t, protocolCommand)
-	require.False(t, protocolCommand.Actionable)
-
-	retagCommand := findCatalogCommand(catalog, "gix release retag")
-	require.NotNil(t, retagCommand)
-	require.False(t, retagCommand.Actionable)
-
-	releaseCommand := findCatalogCommand(catalog, "gix release")
-	require.NotNil(t, releaseCommand)
-	require.False(t, releaseCommand.Actionable)
-
-	commitMessageCommand := findCatalogCommand(catalog, "gix message commit")
-	require.NotNil(t, commitMessageCommand)
-	require.False(t, commitMessageCommand.Actionable)
-
-	changelogMessageCommand := findCatalogCommand(catalog, "gix message changelog")
-	require.NotNil(t, changelogMessageCommand)
-	require.False(t, changelogMessageCommand.Actionable)
-
-	filesReplaceCommand := findCatalogCommand(catalog, "gix files replace")
-	require.NotNil(t, filesReplaceCommand)
-	require.False(t, filesReplaceCommand.Actionable)
-	require.Equal(t, "files", filesReplaceCommand.Target.Group)
-	require.Equal(t, web.CommandTargetRequirementRequired, filesReplaceCommand.Target.Repository)
-	require.Equal(t, web.CommandTargetRequirementOptional, filesReplaceCommand.Target.Ref)
-	require.Equal(t, web.CommandTargetRequirementRequired, filesReplaceCommand.Target.Path)
-	require.True(t, filesReplaceCommand.Target.SupportsBatch)
-	require.Equal(t, "files_replace", filesReplaceCommand.Target.DraftTemplate)
-
-	filesAddCommand := findCatalogCommand(catalog, "gix files add")
-	require.NotNil(t, filesAddCommand)
-	require.False(t, filesAddCommand.Actionable)
-	require.Equal(t, "files", filesAddCommand.Target.Group)
-	require.Equal(t, web.CommandTargetRequirementRequired, filesAddCommand.Target.Repository)
-	require.Equal(t, web.CommandTargetRequirementNone, filesAddCommand.Target.Ref)
-	require.Equal(t, web.CommandTargetRequirementRequired, filesAddCommand.Target.Path)
-	require.True(t, filesAddCommand.Target.SupportsBatch)
-	require.Equal(t, "files_add", filesAddCommand.Target.DraftTemplate)
-
-	filesRemoveCommand := findCatalogCommand(catalog, "gix files rm")
-	require.NotNil(t, filesRemoveCommand)
-	require.False(t, filesRemoveCommand.Actionable)
-	require.Equal(t, "files", filesRemoveCommand.Target.Group)
-	require.Equal(t, web.CommandTargetRequirementRequired, filesRemoveCommand.Target.Repository)
-	require.Equal(t, web.CommandTargetRequirementNone, filesRemoveCommand.Target.Ref)
-	require.Equal(t, web.CommandTargetRequirementRequired, filesRemoveCommand.Target.Path)
-	require.True(t, filesRemoveCommand.Target.SupportsBatch)
-	require.Equal(t, "files_remove", filesRemoveCommand.Target.DraftTemplate)
-
-	renameCommand := findCatalogCommand(catalog, "gix folder rename")
-	require.NotNil(t, renameCommand)
-	require.True(t, renameCommand.Actionable)
-	require.Equal(t, "repository", renameCommand.Target.Group)
-}
-
 func TestRepositoryCatalogUsesCurrentRepositoryContext(t *testing.T) {
 	rootPath := t.TempDir()
 	repositoryPath := createTestRepository(t, filepath.Join(rootPath, "workspace", "example"))
@@ -475,25 +393,6 @@ func TestWebDirectoryBrowserShowsOnlyRepositoryBranches(t *testing.T) {
 	}
 }
 
-func TestLoadRepositoryBranchesReturnsLocalBranches(t *testing.T) {
-	repositoryPath := createTestRepository(t, filepath.Join(t.TempDir(), "workspace", "example"))
-	createTestBranch(t, repositoryPath, "feature/demo")
-
-	application := NewApplication()
-	branchCatalog := application.loadRepositoryBranches(context.Background(), web.RepositoryDescriptor{
-		ID:   "repo-001",
-		Path: repositoryPath,
-	})
-
-	require.Empty(t, branchCatalog.Error)
-	require.Equal(t, "repo-001", branchCatalog.RepositoryID)
-	require.Equal(t, repositoryPath, branchCatalog.RepositoryPath)
-	require.Len(t, branchCatalog.Branches, 2)
-	require.Equal(t, "feature/demo", branchCatalog.Branches[0].Name)
-	require.True(t, branchCatalog.Branches[0].Current)
-	require.Equal(t, "master", branchCatalog.Branches[1].Name)
-}
-
 func TestWebServerServesAuditWorkspaceAndRemovesLegacyEndpoints(t *testing.T) {
 	server, serverError := web.NewServer(web.ServerOptions{
 		Address: "127.0.0.1:8080",
@@ -552,6 +451,7 @@ func TestWebServerServesAuditWorkspaceAndRemovesLegacyEndpoints(t *testing.T) {
 						OriginMatchesCanonical: "yes",
 						WorktreeDirty:          "no",
 						DirtyFiles:             "",
+						AvailableActions:       []web.AuditChangeKind{web.AuditChangeKindConvertProtocol},
 					},
 				},
 			}
@@ -586,7 +486,8 @@ func TestWebServerServesAuditWorkspaceAndRemovesLegacyEndpoints(t *testing.T) {
 	require.Contains(t, indexDocument.String(), "<title>gix Audit Workspace</title>")
 	require.Contains(t, indexDocument.String(), "Audit Workspace")
 	require.Contains(t, indexDocument.String(), "<h2>Scope</h2>")
-	require.Contains(t, indexDocument.String(), "Run audit")
+	require.Contains(t, indexDocument.String(), "Audit scope")
+	require.Contains(t, indexDocument.String(), `id="audit-inspection-status"`)
 	require.Contains(t, indexDocument.String(), "Queued Actions")
 	require.Contains(t, indexDocument.String(), "Apply Results")
 	require.NotContains(t, indexDocument.String(), "Workflow Actions")
@@ -650,7 +551,7 @@ func TestWebServerServesAuditWorkspaceAndRemovesLegacyEndpoints(t *testing.T) {
 	require.Equal(t, "/tmp/example", folders.Folders[0].Path)
 
 	auditBody := strings.NewReader(`{"roots":["/tmp/custom"],"include_all":true}`)
-	auditResponse, auditError := http.Post(httpServer.URL+"/api/audit/inspect", "application/json", auditBody)
+	auditResponse, auditError := http.Post(httpServer.URL+"/api/audit/inspections", "application/json", auditBody)
 	require.NoError(t, auditError)
 	defer auditResponse.Body.Close()
 	require.Equal(t, http.StatusOK, auditResponse.StatusCode)
@@ -660,12 +561,17 @@ func TestWebServerServesAuditWorkspaceAndRemovesLegacyEndpoints(t *testing.T) {
 	require.Equal(t, []string{"/tmp/custom"}, auditInspection.Roots)
 	require.Len(t, auditInspection.Rows, 1)
 	require.Equal(t, "/tmp/custom/example", auditInspection.Rows[0].Path)
+	require.Equal(t, []web.AuditChangeKind{web.AuditChangeKindConvertProtocol}, auditInspection.Rows[0].AvailableActions)
 
 	applyBody := strings.NewReader(`{"changes":[{"id":"chg-001","kind":"rename_folder","path":"/tmp/custom/example","require_clean":true}]}`)
-	applyResponse, applyError := http.Post(httpServer.URL+"/api/audit/apply", "application/json", applyBody)
+	applyRequest, createRequestError := http.NewRequest(http.MethodPost, httpServer.URL+"/api/audit/operations", applyBody)
+	require.NoError(t, createRequestError)
+	applyRequest.Header.Set("Content-Type", "application/json")
+	applyRequest.Header.Set("Idempotency-Key", "audit-test-change")
+	applyResponse, applyError := http.DefaultClient.Do(applyRequest)
 	require.NoError(t, applyError)
 	defer applyResponse.Body.Close()
-	require.Equal(t, http.StatusOK, applyResponse.StatusCode)
+	require.Equal(t, http.StatusCreated, applyResponse.StatusCode)
 
 	var applyInspection web.AuditChangeApplyResponse
 	require.NoError(t, json.NewDecoder(applyResponse.Body).Decode(&applyInspection))
@@ -701,10 +607,8 @@ func TestWebAuditChangeExecutorRejectsRelativePaths(t *testing.T) {
 		},
 	})
 
-	require.Empty(t, response.Error)
-	require.Len(t, response.Results, 1)
-	require.Equal(t, "failed", response.Results[0].Status)
-	require.Contains(t, response.Results[0].Error, "absolute")
+	require.Contains(t, response.Error, "absolute")
+	require.Empty(t, response.Results)
 }
 
 func TestWebAuditChangeExecutorCommitChangesCommitsDirtyWorktree(t *testing.T) {
@@ -744,7 +648,7 @@ func TestWebAuditChangeExecutorCommitChangesCommitsDirtyWorktree(t *testing.T) {
 	require.Equal(t, "succeeded", response.Results[0].Status)
 	require.Equal(t, "Changes committed", response.Results[0].Message)
 	require.Contains(t, response.Results[0].Stdout, "Generated commit message:")
-	require.Contains(t, stubClient.lastRequest.Messages[1].Content, "Diff source: ALL")
+	require.Contains(t, stubClient.lastRequest.Messages[1].Content, "Diff source: STAGED")
 
 	commitMessage := strings.TrimSpace(runGitCommandOutput(t, repositoryPath, "log", "-1", "--pretty=%B"))
 	require.Equal(t, "feat: commit pending changes", commitMessage)
@@ -753,6 +657,8 @@ func TestWebAuditChangeExecutorCommitChangesCommitsDirtyWorktree(t *testing.T) {
 
 func TestWebAuditChangeExecutorUpdateChangelogInsertsNextVersionSection(t *testing.T) {
 	repositoryPath := createTestRepository(t, filepath.Join(t.TempDir(), "workspace", "example"))
+	configureWebAuditChangelogOrigin(t, repositoryPath)
+	runGitCommand(t, repositoryPath, "update-ref", "--no-deref", "-d", "refs/remotes/origin/HEAD")
 	runGitCommand(t, repositoryPath, "tag", "v1.2.3")
 	require.NoError(t, os.WriteFile(filepath.Join(repositoryPath, "committed.txt"), []byte("released change\n"), 0o644))
 	runGitCommand(t, repositoryPath, "add", "committed.txt")
@@ -807,6 +713,7 @@ func TestWebAuditChangeExecutorUpdateChangelogInsertsNextVersionSection(t *testi
 
 func TestWebAuditChangeExecutorUpdateChangelogRejectsTaggedHead(t *testing.T) {
 	repositoryPath := createTestRepository(t, filepath.Join(t.TempDir(), "workspace", "example"))
+	configureWebAuditChangelogOrigin(t, repositoryPath)
 	runGitCommand(t, repositoryPath, "tag", "v1.2.3")
 	require.NoError(t, os.WriteFile(filepath.Join(repositoryPath, "feature.txt"), []byte("pending feature\n"), 0o644))
 
@@ -833,16 +740,14 @@ func TestWebAuditChangeExecutorUpdateChangelogRejectsTaggedHead(t *testing.T) {
 
 func TestWebAuditChangeExecutorUpdateChangelogRejectsNonDefaultBranch(t *testing.T) {
 	repositoryPath := createTestRepository(t, filepath.Join(t.TempDir(), "workspace", "example"))
-	remotePath := filepath.Join(t.TempDir(), "origin.git")
-	runGitCommand(t, "", "init", "--bare", remotePath)
-	runGitCommand(t, repositoryPath, "remote", "add", "origin", remotePath)
-	runGitCommand(t, repositoryPath, "push", "-u", "origin", "master")
-	runGitCommand(t, repositoryPath, "remote", "set-head", "origin", "master")
+	configureWebAuditChangelogOrigin(t, repositoryPath)
 	runGitCommand(t, repositoryPath, "tag", "v1.2.3")
 	require.NoError(t, os.WriteFile(filepath.Join(repositoryPath, "committed.txt"), []byte("released change\n"), 0o644))
 	runGitCommand(t, repositoryPath, "add", "committed.txt")
 	runGitCommand(t, repositoryPath, "commit", "-m", "feat: add released change")
 	runGitCommand(t, repositoryPath, "checkout", "-b", "feature/demo")
+	runGitCommand(t, repositoryPath, "update-ref", "refs/remotes/origin/feature/demo", "HEAD")
+	runGitCommand(t, repositoryPath, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature/demo")
 	require.NoError(t, os.WriteFile(filepath.Join(repositoryPath, "feature.txt"), []byte("pending feature\n"), 0o644))
 
 	t.Setenv("OPENAI_API_KEY", "test-token")
@@ -864,6 +769,25 @@ func TestWebAuditChangeExecutorUpdateChangelogRejectsNonDefaultBranch(t *testing
 	require.Len(t, response.Results, 1)
 	require.Equal(t, "failed", response.Results[0].Status)
 	require.Contains(t, response.Results[0].Error, webAuditChangeChangelogBranchRejected)
+}
+
+func TestWebAuditChangelogAcceptsRemoteDefaultWithStaleLocalOriginHead(t *testing.T) {
+	repositoryPath := createTestRepository(t, filepath.Join(t.TempDir(), "example"))
+	configureWebAuditChangelogOrigin(t, repositoryPath)
+	runGitCommand(t, repositoryPath, "update-ref", "refs/remotes/origin/previous-default", "HEAD")
+	runGitCommand(t, repositoryPath, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/previous-default")
+
+	executor, _, err := NewApplication().webGitDependencies()
+	require.NoError(t, err)
+	require.NoError(t, validateWebAuditChangelogEligibility(context.Background(), executor, repositoryPath))
+}
+
+func configureWebAuditChangelogOrigin(t *testing.T, repositoryPath string) {
+	t.Helper()
+	remotePath := filepath.Join(t.TempDir(), "origin.git")
+	runGitCommand(t, "", "init", "--bare", "--initial-branch=master", remotePath)
+	runGitCommand(t, repositoryPath, "remote", "add", "origin", remotePath)
+	runGitCommand(t, repositoryPath, "push", "origin", "master")
 }
 
 func TestUpsertWebChangelogSectionReplacesExistingHeading(t *testing.T) {
@@ -891,16 +815,6 @@ func TestWebAuditChangeResultStatusMarksSkippedOutcomes(t *testing.T) {
 	require.Equal(t, webAuditChangeStatusSkippedConstant, webAuditChangeResultStatus(outcome, nil))
 	require.Equal(t, webAuditChangeStatusSucceededConstant, webAuditChangeResultStatus(workflow.ExecutionOutcome{}, nil))
 	require.Equal(t, webAuditChangeStatusFailedConstant, webAuditChangeResultStatus(workflow.ExecutionOutcome{}, errors.New("boom")))
-}
-
-func findCatalogCommand(catalog web.CommandCatalog, commandPath string) *web.CommandDescriptor {
-	for _, command := range catalog.Commands {
-		if command.Path == commandPath {
-			commandCopy := command
-			return &commandCopy
-		}
-	}
-	return nil
 }
 
 func withWorkingDirectory(testingInstance *testing.T, workingDirectory string, callback func()) {

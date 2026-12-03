@@ -32,7 +32,7 @@ const (
 	auditSelectionSummarySelectorConstant = "#audit-selection-summary"
 	auditRootsInputSelectorConstant       = "#audit-roots-input"
 	auditIncludeAllSelectorConstant       = "#audit-include-all"
-	auditRunButtonSelectorConstant        = "#task-inspect-load"
+	auditInspectionStatusSelectorConstant = "#audit-inspection-status"
 	runErrorSelectorConstant              = "#run-error"
 	runStatusSelectorConstant             = "#run-status"
 
@@ -88,7 +88,7 @@ func TestWebInterfaceBrowserShowsAuditWorkspaceOnly(t *testing.T) {
 	browserContext := newBrowserTestContext(t)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Navigate(httpServer.URL),
-		chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant, chromedp.ByQuery),
 	))
 	waitForAuditWorkspaceReady(t, browserContext, repositoryCatalog.ExplorerRoot)
 
@@ -96,7 +96,7 @@ func TestWebInterfaceBrowserShowsAuditWorkspaceOnly(t *testing.T) {
 	require.NoError(t, bodyTextError)
 	require.Contains(t, bodyText, "Scope")
 	require.Contains(t, bodyText, "Audit Workspace")
-	require.Contains(t, bodyText, "Run Audit")
+	require.Contains(t, bodyText, "Audit scope")
 	require.Contains(t, bodyText, "Findings")
 	require.Contains(t, bodyText, "Queued Actions")
 	require.Contains(t, bodyText, "Apply Results")
@@ -109,9 +109,10 @@ func TestWebInterfaceBrowserShowsAuditWorkspaceOnly(t *testing.T) {
 	require.NoError(t, auditSelectionSummaryError)
 	assertTextContainsPath(t, auditSelectionSummary, repositoryCatalog.ExplorerRoot)
 
+	startAuditLifecycleInspection(t, browserContext)
 	auditResultsHidden, auditResultsHiddenError := readHiddenState(browserContext, auditResultsPanelSelectorConstant)
 	require.NoError(t, auditResultsHiddenError)
-	require.True(t, auditResultsHidden)
+	require.False(t, auditResultsHidden)
 
 	auditQueueHidden, auditQueueHiddenError := readHiddenState(browserContext, auditQueuePanelSelectorConstant)
 	require.NoError(t, auditQueueHiddenError)
@@ -173,14 +174,13 @@ func TestWebInterfaceBrowserInspectsAuditRootsAndDisplaysTable(t *testing.T) {
 	browserContext := newBrowserTestContext(t)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Navigate(httpServer.URL),
-		chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant, chromedp.ByQuery),
 	))
 	waitForAuditWorkspaceReady(t, browserContext, repositoryCatalog.ExplorerRoot)
 
 	require.NoError(t, chromedp.Run(browserContext,
 		setCheckboxValue(auditIncludeAllSelectorConstant, true),
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
 	))
 
 	auditSummary, auditSummaryError := readTextContent(browserContext, auditResultsSummarySelectorConstant)
@@ -194,15 +194,16 @@ func TestWebInterfaceBrowserInspectsAuditRootsAndDisplaysTable(t *testing.T) {
 	require.Contains(t, auditResultsText, "missing")
 	assertTextContainsPath(t, auditResultsText, repositoryPath)
 
-	runStatusText, runStatusError := readTextContent(browserContext, runStatusSelectorConstant)
-	require.NoError(t, runStatusError)
-	require.Equal(t, "succeeded", runStatusText)
+	inspectionStatus, inspectionError := readTextContent(browserContext, auditInspectionStatusSelectorConstant)
+	require.NoError(t, inspectionError)
+	require.Equal(t, "Findings are current.", inspectionStatus)
 
 	var auditLayout struct {
-		DocumentScrollWidth float64 `json:"documentScrollWidth"`
-		DocumentClientWidth float64 `json:"documentClientWidth"`
-		TableScrollWidth    float64 `json:"tableScrollWidth"`
-		TableClientWidth    float64 `json:"tableClientWidth"`
+		DocumentScrollWidth float64  `json:"documentScrollWidth"`
+		DocumentClientWidth float64  `json:"documentClientWidth"`
+		TableScrollWidth    float64  `json:"tableScrollWidth"`
+		TableClientWidth    float64  `json:"tableClientWidth"`
+		OverflowingElements []string `json:"overflowingElements"`
 	}
 	require.NoError(t, chromedp.Run(browserContext, chromedp.Evaluate(`(() => {
 		const documentElement = document.documentElement;
@@ -214,10 +215,13 @@ func TestWebInterfaceBrowserInspectsAuditRootsAndDisplaysTable(t *testing.T) {
 			documentScrollWidth: documentElement.scrollWidth,
 			documentClientWidth: documentElement.clientWidth,
 			tableScrollWidth: tableShell.scrollWidth,
-			tableClientWidth: tableShell.clientWidth
+			tableClientWidth: tableShell.clientWidth,
+			overflowingElements: Array.from(document.querySelectorAll("body *"))
+				.filter(element => element.getBoundingClientRect().right > documentElement.clientWidth)
+				.map(element => element.id || element.className || element.localName)
 		};
 	})()`, &auditLayout)))
-	require.LessOrEqual(t, auditLayout.DocumentScrollWidth, auditLayout.DocumentClientWidth+2)
+	require.LessOrEqual(t, auditLayout.DocumentScrollWidth, auditLayout.DocumentClientWidth+2, "%v", auditLayout.OverflowingElements)
 	require.LessOrEqual(t, auditLayout.TableScrollWidth, auditLayout.TableClientWidth+2)
 }
 
@@ -257,13 +261,12 @@ func TestWebInterfaceBrowserDirtyFilesPreviewCanExpand(t *testing.T) {
 	browserContext := newBrowserTestContext(t)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Navigate(httpServer.URL),
-		chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant, chromedp.ByQuery),
 	))
 	waitForAuditWorkspaceReady(t, browserContext, repositoryCatalog.ExplorerRoot)
 
 	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
 		chromedp.WaitVisible(auditDirtyFilesToggleSelectorConstant, chromedp.ByQuery),
 	))
 
@@ -315,6 +318,7 @@ func TestWebInterfaceBrowserDirtyRowsShowCommitAndChangelogActions(t *testing.T)
 					NameMatches:            "yes",
 					RemoteDefaultBranch:    "main",
 					LocalBranch:            "main",
+					HeadTagged:             new(false),
 					InSync:                 "yes",
 					RemoteProtocol:         "ssh",
 					OriginMatchesCanonical: "yes",
@@ -332,13 +336,12 @@ func TestWebInterfaceBrowserDirtyRowsShowCommitAndChangelogActions(t *testing.T)
 	browserContext := newBrowserTestContext(t)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Navigate(httpServer.URL),
-		chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant, chromedp.ByQuery),
 	))
 	waitForAuditWorkspaceReady(t, browserContext, repositoryCatalog.ExplorerRoot)
 
 	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
 	))
 
 	auditResultsText, auditResultsError := readTextContent(browserContext, auditResultsBodySelectorConstant)
@@ -355,7 +358,7 @@ func TestWebInterfaceBrowserDirtyRowsShowCommitAndChangelogActions(t *testing.T)
 	require.True(t, commitExists)
 }
 
-func TestWebInterfaceBrowserDirtyMasterRepoWithoutOriginShowsChangelogAction(t *testing.T) {
+func TestWebInterfaceBrowserRequiresVerifiedDefaultForChangelog(t *testing.T) {
 	repositoryPath := createTestRepository(t, filepath.Join(t.TempDir(), "workspace", "example"))
 	require.NoError(t, os.WriteFile(filepath.Join(repositoryPath, "feature.txt"), []byte("pending feature\n"), 0o644))
 
@@ -365,23 +368,22 @@ func TestWebInterfaceBrowserDirtyMasterRepoWithoutOriginShowsChangelogAction(t *
 	browserContext := newBrowserTestContext(t)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Navigate(httpServer.URL),
-		chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant, chromedp.ByQuery),
 	))
 	waitForAuditWorkspaceReady(t, browserContext, repositoryPath)
 
 	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
 	))
 
 	auditResultsText, auditResultsError := readTextContent(browserContext, auditResultsBodySelectorConstant)
 	require.NoError(t, auditResultsError)
-	require.Contains(t, auditResultsText, "Update changelog")
+	require.NotContains(t, auditResultsText, "Update changelog")
 	require.Contains(t, auditResultsText, "Commit changes")
 
 	changelogExists, changelogExistsError := readSelectorExists(browserContext, auditQueueChangelogSelectorConstant)
 	require.NoError(t, changelogExistsError)
-	require.True(t, changelogExists)
+	require.False(t, changelogExists)
 
 	commitExists, commitExistsError := readSelectorExists(browserContext, auditQueueCommitSelectorConstant)
 	require.NoError(t, commitExistsError)
@@ -421,13 +423,12 @@ func TestWebInterfaceBrowserDirtyRowsHideChangelogActionOffDefaultBranch(t *test
 	browserContext := newBrowserTestContext(t)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Navigate(httpServer.URL),
-		chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant, chromedp.ByQuery),
 	))
 	waitForAuditWorkspaceReady(t, browserContext, repositoryCatalog.ExplorerRoot)
 
 	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
 	))
 
 	auditResultsText, auditResultsError := readTextContent(browserContext, auditResultsBodySelectorConstant)
@@ -516,13 +517,12 @@ func TestWebInterfaceBrowserFindingsRowsRenderCorrectiveAndOperatorActions(t *te
 	browserContext := newBrowserTestContext(t)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Navigate(httpServer.URL),
-		chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant, chromedp.ByQuery),
 	))
 	waitForAuditWorkspaceReady(t, browserContext, repositoryCatalog.ExplorerRoot)
 
 	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
 		chromedp.WaitVisible(auditQueueRenameSelectorConstant, chromedp.ByQuery),
 	))
 
@@ -592,13 +592,12 @@ func TestWebInterfaceBrowserCleanRowsHideSyncAction(t *testing.T) {
 	browserContext := newBrowserTestContext(t)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Navigate(httpServer.URL),
-		chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant, chromedp.ByQuery),
 	))
 	waitForAuditWorkspaceReady(t, browserContext, repositoryCatalog.ExplorerRoot)
 
 	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
 	))
 
 	auditResultsText, auditResultsError := readTextContent(browserContext, auditResultsBodySelectorConstant)
@@ -678,13 +677,12 @@ func TestWebInterfaceBrowserProtocolActionsQueueAndApply(t *testing.T) {
 	browserContext := newBrowserTestContext(t)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Navigate(httpServer.URL),
-		chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant, chromedp.ByQuery),
 	))
 	waitForAuditWorkspaceReady(t, browserContext, repositoryCatalog.ExplorerRoot)
 
 	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
 	))
 
 	protocolButtonLabel, protocolButtonLabelError := readTextContent(browserContext, auditQueueProtocolSelectorConstant)
@@ -776,13 +774,12 @@ func TestWebInterfaceBrowserNonGitRowsCanQueueDeleteActions(t *testing.T) {
 	browserContext := newBrowserTestContext(t)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Navigate(httpServer.URL),
-		chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant, chromedp.ByQuery),
 	))
 	waitForAuditWorkspaceReady(t, browserContext, repositoryCatalog.ExplorerRoot)
 
 	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
 		chromedp.WaitVisible(auditQueueDeleteSelectorConstant, chromedp.ByQuery),
 		chromedp.Click(auditQueueDeleteSelectorConstant, chromedp.ByQuery),
 		chromedp.WaitVisible(auditQueuePanelSelectorConstant, chromedp.ByQuery),
@@ -840,13 +837,12 @@ func TestWebInterfaceBrowserQueueOptionsOnlyExistInQueuedItems(t *testing.T) {
 	browserContext := newBrowserTestContext(t)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Navigate(httpServer.URL),
-		chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant, chromedp.ByQuery),
 	))
 	waitForAuditWorkspaceReady(t, browserContext, repositoryCatalog.ExplorerRoot)
 
 	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
 	))
 
 	includeOwnerExists, includeOwnerExistsError := readSelectorExists(browserContext, auditQueueIncludeOwnerSelectorConstant)
@@ -965,13 +961,12 @@ func TestWebInterfaceBrowserApplyRemovesSucceededActionsAndKeepsFailuresQueued(t
 	browserContext := newBrowserTestContext(t)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Navigate(httpServer.URL),
-		chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant, chromedp.ByQuery),
 	))
 	waitForAuditWorkspaceReady(t, browserContext, repositoryCatalog.ExplorerRoot)
 
 	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
 		chromedp.Click(auditQueueRenameSelectorConstant, chromedp.ByQuery),
 		chromedp.Click(auditQueueSyncSelectorConstant, chromedp.ByQuery),
 		chromedp.WaitVisible(auditQueuePanelSelectorConstant, chromedp.ByQuery),
@@ -1014,76 +1009,6 @@ func TestWebInterfaceBrowserApplyRemovesSucceededActionsAndKeepsFailuresQueued(t
 	syncButtonLabel, syncButtonLabelError := readTextContent(browserContext, auditQueueSyncSelectorConstant)
 	require.NoError(t, syncButtonLabelError)
 	require.Equal(t, "Remove Sync with remote", syncButtonLabel)
-}
-
-func TestWebInterfaceBrowserReauditClearsQueuedActions(t *testing.T) {
-	repositoryPath := createTestRepository(t, filepath.Join(t.TempDir(), "workspace", "example"))
-
-	httpServer, repositoryCatalog := newBrowserTestServerWithInspector(t, repositoryPath, func(_ context.Context, request web.AuditInspectionRequest) web.AuditInspectionResponse {
-		return web.AuditInspectionResponse{
-			Roots: request.Roots,
-			Rows: []web.AuditInspectionRow{
-				{
-					Path:                   filepath.Join(request.Roots[0], "example"),
-					FolderName:             "example",
-					IsGitRepository:        true,
-					FinalGitHubRepository:  "canonical/example",
-					OriginRemoteStatus:     "configured",
-					NameMatches:            "no",
-					RemoteDefaultBranch:    "main",
-					LocalBranch:            "main",
-					InSync:                 "yes",
-					RemoteProtocol:         "ssh",
-					OriginMatchesCanonical: "yes",
-					WorktreeDirty:          "no",
-					DirtyFiles:             "",
-				},
-			},
-		}
-	})
-	defer httpServer.Close()
-
-	browserContext := newBrowserTestContext(t)
-	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Navigate(httpServer.URL),
-		chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery),
-	))
-	waitForAuditWorkspaceReady(t, browserContext, repositoryCatalog.ExplorerRoot)
-
-	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
-		chromedp.Click(auditQueueRenameSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditQueuePanelSelectorConstant, chromedp.ByQuery),
-	))
-
-	queueSummary, queueSummaryError := readTextContent(browserContext, auditQueueSummarySelectorConstant)
-	require.NoError(t, queueSummaryError)
-	require.Equal(t, "1 queued action", queueSummary)
-
-	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-	))
-
-	require.Eventually(t, func() bool {
-		nextQueueSummary, nextQueueSummaryError := readTextContent(browserContext, auditQueueSummarySelectorConstant)
-		if nextQueueSummaryError != nil {
-			return false
-		}
-		return nextQueueSummary == "0 queued actions"
-	}, browserReadyTimeoutConstant, browserReadyPollIntervalConstant)
-
-	queueText, queueTextError := readTextContent(browserContext, auditQueueListSelectorConstant)
-	require.NoError(t, queueTextError)
-	require.Contains(t, queueText, "No actions queued from the latest audit snapshot.")
-
-	runErrorText, runErrorError := readTextContent(browserContext, runErrorSelectorConstant)
-	require.NoError(t, runErrorError)
-	require.Contains(t, runErrorText, "Cleared 1 queued action")
-
-	renameButtonLabel, renameButtonLabelError := readTextContent(browserContext, auditQueueRenameSelectorConstant)
-	require.NoError(t, renameButtonLabelError)
-	require.Equal(t, "Rename folder", renameButtonLabel)
 }
 
 func TestWebInterfaceBrowserSupportsMultiRootAuditsFromCheckedRepos(t *testing.T) {
@@ -1141,8 +1066,7 @@ func TestWebInterfaceBrowserSupportsMultiRootAuditsFromCheckedRepos(t *testing.T
 	assertTextContainsPath(t, auditSelectionSummary, secondRepositoryPath)
 
 	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
 	))
 
 	auditSummary, auditSummaryError := readTextContent(browserContext, auditResultsSummarySelectorConstant)
@@ -1209,8 +1133,7 @@ func TestWebInterfaceBrowserSingleCheckedRepoOverridesSelectedFolderScope(t *tes
 	require.NotContains(t, auditSelectionSummary, secondRepositoryPath)
 
 	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
 	))
 
 	auditSummary, auditSummaryError := readTextContent(browserContext, auditResultsSummarySelectorConstant)
@@ -1268,15 +1191,19 @@ func TestWebInterfaceBrowserFiltersAuditRowsByColumnValue(t *testing.T) {
 	browserContext := newBrowserTestContext(t)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Navigate(httpServer.URL),
-		chromedp.WaitVisible(auditRunButtonSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant, chromedp.ByQuery),
 	))
 	waitForAuditWorkspaceReady(t, browserContext, repositoryCatalog.ExplorerRoot)
 
 	require.NoError(t, chromedp.Run(browserContext,
-		chromedp.Click(auditRunButtonSelectorConstant, chromedp.ByQuery),
-		chromedp.WaitVisible(auditResultsPanelSelectorConstant, chromedp.ByQuery),
+		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
+		chromedp.Focus(auditNameMatchesFilterSelectorConstant, chromedp.ByQuery),
+		chromedp.Evaluate("window.focusedAuditFilter = document.activeElement", nil),
 		setControlValue(auditNameMatchesFilterSelectorConstant, "no"),
 	))
+	var sameFilter bool
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Evaluate("document.activeElement === window.focusedAuditFilter", &sameFilter)))
+	require.True(t, sameFilter)
 
 	auditSummary, auditSummaryError := readTextContent(browserContext, auditResultsSummarySelectorConstant)
 	require.NoError(t, auditSummaryError)
@@ -1432,6 +1359,16 @@ func newBrowserTestServerWithOptions(
 		auditInspector := inspectAudit
 		if auditInspector == nil {
 			auditInspector = application.newWebAuditInspector()
+		} else {
+			auditInspector = func(ctx context.Context, request web.AuditInspectionRequest) web.AuditInspectionResponse {
+				response := inspectAudit(ctx, request)
+				for index, row := range response.Rows {
+					if row.AvailableActions == nil {
+						response.Rows[index].AvailableActions = webAuditActionOffers(row)
+					}
+				}
+				return response
+			}
 		}
 
 		auditChangeExecutor := applyAuditChanges
