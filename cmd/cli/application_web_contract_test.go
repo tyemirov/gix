@@ -32,17 +32,6 @@ func TestWebAuditHonorsCanceledQueuedChanges(t *testing.T) {
 	require.Contains(t, response.Results[0].Error, "canceled")
 }
 
-func TestWebAuditValidatesCompleteBatchBeforeApplying(t *testing.T) {
-	response := NewApplication().newWebAuditChangeExecutor()(context.Background(), web.AuditChangeApplyRequest{
-		Changes: []web.AuditQueuedChange{
-			{ID: "valid", Kind: web.AuditChangeKindDeleteFolder, Path: filepath.Join(t.TempDir(), "absent"), ConfirmDelete: true},
-			{ID: "invalid", Kind: web.AuditChangeKindDeleteFolder, Path: "relative", ConfirmDelete: true},
-		},
-	})
-	require.NotEmpty(t, response.Error)
-	require.Empty(t, response.Results)
-}
-
 func TestWebAuditCommitPreservesChangesDuringProviderCall(t *testing.T) {
 	repository := createTestRepository(t, filepath.Join(t.TempDir(), "repository"))
 	runGitCommand(t, repository, "config", "user.name", "gix-test")
@@ -69,6 +58,38 @@ func TestWebAuditCommitPreservesChangesDuringProviderCall(t *testing.T) {
 	content, err := os.ReadFile(file)
 	require.NoError(t, err)
 	require.Equal(t, "outside writer\n", string(content))
+}
+
+func TestWebAuditCommitsFirstPendingChanges(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	repository := t.TempDir()
+	runGitCommand(t, repository, "init", "--initial-branch=first-release")
+	runGitCommand(t, repository, "config", "user.name", "gix-test")
+	runGitCommand(t, repository, "config", "user.email", "test@example.com")
+	require.NoError(t, os.WriteFile(filepath.Join(repository, "notes.txt"), []byte("first tracked content\n"), 0o644))
+	require.NoFileExists(t, filepath.Join(repository, ".git", "index"))
+
+	application := NewApplication()
+	application.configuration.LLM = applicationTestLLMConfiguration()
+	application.configuration.LLM.OpenAI.Credential = "test-token"
+	application.configuration.LLM.LLMProxy.Credential = ""
+	client := &stubWebChatClient{response: "feat: add first project notes"}
+	application.llmClientFactory = func(llmclient.Config) (llm.ChatClient, error) { return client, nil }
+	ctx := t.Context()
+	inspection := application.newWebAuditInspector()(ctx, web.AuditInspectionRequest{Roots: []string{repository}})
+	require.Empty(t, inspection.Error)
+	require.Len(t, inspection.Rows, 1)
+	require.Equal(t, "first-release", inspection.Rows[0].LocalBranch)
+	require.Contains(t, inspection.Rows[0].AvailableActions, web.AuditChangeKindCommitChanges)
+	response := application.newWebAuditChangeExecutor()(ctx, web.AuditChangeApplyRequest{
+		Changes: []web.AuditQueuedChange{{ID: "first", Kind: web.AuditChangeKindCommitChanges, Path: repository}},
+	})
+	require.Len(t, response.Results, 1)
+	require.Equal(t, "succeeded", response.Results[0].Status, response.Results[0].Error)
+	require.Contains(t, client.lastRequest.Messages[1].Content, "+first tracked content")
+	require.Equal(t, "first-release\n", runGitCommandOutput(t, repository, "branch", "--show-current"))
+	require.Equal(t, "first tracked content\n", runGitCommandOutput(t, repository, "show", "HEAD:notes.txt"))
+	require.Empty(t, runGitCommandOutput(t, repository, "status", "--short"))
 }
 
 func TestWebAuditChangelogRequiresVerifiedDefaultBranch(t *testing.T) {

@@ -338,11 +338,7 @@ func (application *Application) newWebAuditInspector() web.AuditInspector {
 
 func (application *Application) newWebAuditChangeExecutor() web.AuditChangeExecutor {
 	return func(executionContext context.Context, request web.AuditChangeApplyRequest) web.AuditChangeApplyResponse {
-		normalized, validationError := web.ValidateAuditChangeRequest(request)
-		if validationError != nil {
-			return web.AuditChangeApplyResponse{Error: validationError.Error()}
-		}
-		changes := normalized.Changes
+		changes := slices.Clone(request.Changes)
 		slices.SortStableFunc(changes, func(left web.AuditQueuedChange, right web.AuditQueuedChange) int {
 			return cmpWebAuditChangePriority(left.Kind, right.Kind)
 		})

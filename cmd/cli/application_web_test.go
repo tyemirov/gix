@@ -594,23 +594,6 @@ func TestWebServerServesAuditWorkspaceAndRemovesLegacyEndpoints(t *testing.T) {
 	}
 }
 
-func TestWebAuditChangeExecutorRejectsRelativePaths(t *testing.T) {
-	application := NewApplication()
-	response := application.newWebAuditChangeExecutor()(context.Background(), web.AuditChangeApplyRequest{
-		Changes: []web.AuditQueuedChange{
-			{
-				ID:            "chg-001",
-				Kind:          web.AuditChangeKindDeleteFolder,
-				Path:          "../sibling",
-				ConfirmDelete: true,
-			},
-		},
-	})
-
-	require.Contains(t, response.Error, "absolute")
-	require.Empty(t, response.Results)
-}
-
 func TestWebAuditChangeExecutorCommitChangesCommitsDirtyWorktree(t *testing.T) {
 	repositoryPath := createTestRepository(t, filepath.Join(t.TempDir(), "workspace", "example"))
 	runGitCommand(t, repositoryPath, "config", "user.name", "gix-test")

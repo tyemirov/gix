@@ -20,6 +20,7 @@ const (
 	retagCommandAlias            = "fix"
 	retagMappingFlagName         = "map"
 	retagMappingFlagUsage        = "Mapping of tag=target (repeatable)"
+	retagMappingPadding          = " \t\r\n\v\f"
 	retagMessageTemplateFlagName = "message-template"
 	retagMessageTemplateUsage    = "Optional template for retag messages (placeholders: {{tag}}, {{target}})"
 	retagPresetName              = "release-retag"
@@ -182,8 +183,8 @@ func buildRetagMappings(rawMappings []string, messageTemplate string) ([]any, er
 		if len(parts) != 2 {
 			return nil, fmt.Errorf("invalid --map value %q: expected <tag=target>", raw)
 		}
-		tag := strings.TrimSpace(parts[0])
-		target := strings.TrimSpace(parts[1])
+		tag := strings.Trim(parts[0], retagMappingPadding)
+		target := strings.Trim(parts[1], retagMappingPadding)
 		if len(tag) == 0 || len(target) == 0 {
 			return nil, fmt.Errorf("invalid --map value %q: tag and target are required", raw)
 		}
