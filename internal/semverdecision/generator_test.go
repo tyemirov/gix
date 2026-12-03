@@ -99,7 +99,8 @@ func TestGenerateDoesNotTreatConventionalCommitLabelsAsPublicContractEvidence(t 
 
 func TestGenerateExcludesHistoricalUnreleasedEntriesFromChangelogEvidence(t *testing.T) {
 	executor := newDecisionGitExecutor("fix(audit): preserve nested checkout folder identity\n\x1e")
-	executor.responses["cat-file blob source456:CHANGELOG.md"] = strings.Join([]string{
+	executor.responses["diff --name-only -z --no-renames "+testRange] = "CHANGELOG.md\x00"
+	executor.setSource("source456:CHANGELOG.md", gitBlobType, strings.Join([]string{
 		"# Changelog",
 		"",
 		"## [Unreleased]",
@@ -109,7 +110,7 @@ func TestGenerateExcludesHistoricalUnreleasedEntriesFromChangelogEvidence(t *tes
 		"",
 		"### Bug Fixes",
 		"- Preserved containing audit roots for nested linked checkouts.",
-	}, "\n")
+	}, "\n"))
 	executor.responses["diff --unified=0 "+testRange+" -- CHANGELOG.md"] = strings.Join([]string{
 		"diff --git a/CHANGELOG.md b/CHANGELOG.md",
 		"@@ -27,0 +28 @@",
@@ -135,7 +136,7 @@ func TestGenerateExcludesHistoricalUnreleasedEntriesFromChangelogEvidence(t *tes
 	require.Contains(t, requestContents(client.requests), "Preserved containing audit roots")
 	require.NotContains(t, requestContents(client.requests), "Added historical public feature")
 	require.Contains(t, executor.calls, "diff --unified=0 "+testRange+" -- CHANGELOG.md")
-	require.NotContains(t, executor.calls, "cat-file blob source456:CHANGELOG.md")
+	require.Contains(t, executor.calls, "cat-file --batch --buffer")
 }
 
 func TestGenerateAuditCorrectsModulePathImplementationCandidate(t *testing.T) {
@@ -246,12 +247,20 @@ func TestGenerateClassifiesEveryCompleteRangeEvidencePacket(t *testing.T) {
 	require.Contains(t, allRequests, changelogSentinel)
 	require.Contains(t, executor.calls, "log --pretty=format:%s%n%b%x1e "+testRange)
 	require.Contains(t, executor.calls, "diff --unified=0 "+testRange+" -- CHANGELOG.md")
-	require.NotContains(t, executor.calls, "cat-file blob source456:CHANGELOG.md")
+	require.NotContains(t, executor.calls, "cat-file --batch --buffer")
 }
 
 type decisionGitExecutor struct {
 	responses map[string]string
 	calls     []string
+	sources   map[string]decisionSourceFixture
+	objects   map[string]string
+}
+
+type decisionSourceFixture struct {
+	objectID   string
+	objectType string
+	content    string
 }
 
 func newDecisionGitExecutor(commitLog string) *decisionGitExecutor {
@@ -260,13 +269,45 @@ func newDecisionGitExecutor(commitLog string) *decisionGitExecutor {
 		"diff --stat " + testRange:                                       " config.yml | 1 -\n",
 		"diff --unified=3 " + testRange + " -- . :(exclude)CHANGELOG.md": "diff --git a/config.yml b/config.yml\n-old_key: true\n",
 		"diff --unified=0 " + testRange + " -- CHANGELOG.md":             "@@ -4,0 +5 @@\n+- Removed the old key.\n",
-	}}
+	}, sources: make(map[string]decisionSourceFixture), objects: make(map[string]string)}
+}
+
+func (executor *decisionGitExecutor) setSource(referencePath, objectType, content string) {
+	objectID := textDigest(referencePath)
+	executor.sources[referencePath] = decisionSourceFixture{objectID, objectType, content}
+	if objectType == gitBlobType {
+		executor.objects[objectID] = content
+	}
 }
 
 func (executor *decisionGitExecutor) ExecuteGit(_ context.Context, details execshell.CommandDetails) (execshell.ExecutionResult, error) {
 	key := strings.Join(details.Arguments, " ")
 	executor.calls = append(executor.calls, key)
-	return execshell.ExecutionResult{StandardOutput: executor.responses[key]}, nil
+	if response, exists := executor.responses[key]; exists {
+		return execshell.ExecutionResult{StandardOutput: response}, nil
+	}
+	var output strings.Builder
+	if strings.HasPrefix(key, "-c core.quotePath=true ls-tree ") {
+		for _, path := range details.Arguments[7:] {
+			if source, exists := executor.sources[details.Arguments[5]+":"+path]; exists {
+				size := "-"
+				if source.objectType == gitBlobType {
+					size = fmt.Sprint(len(source.content))
+				}
+				fmt.Fprintf(&output, "%s %s %s\t%s\x00", source.objectID, source.objectType, size, path)
+			}
+		}
+	}
+	if key == "cat-file --batch --buffer" {
+		for _, id := range strings.Split(strings.TrimSuffix(string(details.StandardInput), "\n"), "\n") {
+			if content, exists := executor.objects[id]; exists {
+				fmt.Fprintf(&output, "%s blob %d\n%s\n", id, len(content), content)
+			} else {
+				fmt.Fprintf(&output, "%s missing\n", id)
+			}
+		}
+	}
+	return execshell.ExecutionResult{StandardOutput: output.String()}, nil
 }
 
 func (executor *decisionGitExecutor) ExecuteGitHubCLI(context.Context, execshell.CommandDetails) (execshell.ExecutionResult, error) {
@@ -337,26 +378,29 @@ func TestGenerateAccountsForUnicodeSingleLineAndLateDiff(t *testing.T) {
 
 func TestGenerateRetrievesCommittedCrossFileContextForCandidateAndAudit(t *testing.T) {
 	executor := newDecisionGitExecutor("fix: repair behavior\n\x1e")
-	executor.responses["ls-tree -z --name-only base123 -- docs/contract.txt"] = "docs/contract.txt\x00"
-	executor.responses["cat-file -t base123:docs/contract.txt"] = "blob\n"
-	executor.responses["cat-file blob base123:docs/contract.txt"] = "Supported command accepts old_key.\nOther line.\n"
+	executor.setSource("base123:docs/contract.txt", gitBlobType, "Supported command accepts old_key.\nOther line.\n")
+	executor.setSource("source456:docs/migration.txt", gitBlobType, "Ignored first line.\nMigration résumé")
 	client := &decisionChatClient{responseForRequest: func(request llm.ChatRequest) string {
 		if strings.Contains(request.Messages[1].Content, "Supported command accepts old_key.") {
 			return `{"impact":"incompatible","public_contract":"old_key","reason":"Existing supported inputs now require migration."}`
 		}
-		return `{"impact":"unresolved","public_contract":"","reason":"The previous supported inputs need source evidence.","context_requests":[{"path":"docs/contract.txt","source":"old","start_line":1,"line_count":1}]}`
+		return `{"impact":"unresolved","public_contract":"","reason":"The previous supported inputs need source evidence.","context_requests":[{"path":"docs/migration.txt","source":"new","start_line":2,"line_count":1},{"path":"docs/contract.txt","source":"old","start_line":1,"line_count":1}]}`
 	}}
 	result, err := (Generator{GitExecutor: executor, Client: client}).Generate(context.Background(), decisionOptions())
 	require.NoError(t, err)
 	require.Equal(t, BumpMajor, result.Bump)
 	require.Len(t, result.Requests, 3)
-	require.Len(t, result.Context, 1)
+	require.Len(t, result.Context, 2)
+	require.Equal(t, "Migration résumé", result.Context[0].Content)
+	require.Equal(t, "Supported command accepts old_key.\n", result.Context[1].Content)
 	require.Len(t, result.Findings, 3)
 	require.Equal(t, "unresolved", result.Findings[0].Impact)
 	require.Contains(t, result.Requests[2].Messages[1].Content, "Supported command accepts old_key.")
 	require.NotContains(t, result.Requests[2].Messages[1].Content, "Other line.")
-	require.Contains(t, executor.calls, "cat-file blob base123:docs/contract.txt")
-	require.Equal(t, textDigest(result.Context[0].Content), result.Context[0].SHA256)
+	require.Equal(t, 1, strings.Count(strings.Join(executor.calls, "\n"), "cat-file --batch --buffer"))
+	for _, evidence := range result.Context {
+		require.Equal(t, textDigest(evidence.Content), evidence.SHA256)
+	}
 }
 
 func TestGenerateRejectsUnsafeAndInvalidCommittedContext(t *testing.T) {
@@ -371,9 +415,7 @@ func TestGenerateRejectsUnsafeAndInvalidCommittedContext(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			executor := newDecisionGitExecutor("fix: repair behavior\n\x1e")
-			executor.responses["ls-tree -z --name-only base123 -- docs/contract.txt"] = "docs/contract.txt\x00"
-			executor.responses["cat-file -t base123:docs/contract.txt"] = "blob\n"
-			executor.responses["cat-file blob base123:docs/contract.txt"] = "One line.\n"
+			executor.setSource("base123:docs/contract.txt", gitBlobType, "One line.\n")
 			response := fmt.Sprintf(`{"impact":"unresolved","public_contract":"","reason":"Need source context.","context_requests":[{"path":%q,"source":%q,"start_line":%d,"line_count":%d}]}`, testCase.path, testCase.source, testCase.start, testCase.count)
 			result, err := (Generator{GitExecutor: executor, Client: &decisionChatClient{response: response}}).Generate(context.Background(), decisionOptions())
 			require.Error(t, err)
@@ -396,7 +438,7 @@ func TestGenerateRecordsAbsentCommittedSource(t *testing.T) {
 	result, err := (Generator{GitExecutor: executor, Client: client}).Generate(context.Background(), decisionOptions())
 	require.NoError(t, err)
 	require.True(t, result.Context[0].Absent)
-	require.NotContains(t, executor.calls, "cat-file blob base123:new.txt")
+	require.NotContains(t, executor.calls, "cat-file --batch --buffer")
 }
 
 func TestGenerateFailsClosedForUnresolvedAndBinaryEvidence(t *testing.T) {
@@ -436,9 +478,7 @@ func TestGenerateEnforcesContextRoundAndRuneBudgets(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			executor := newDecisionGitExecutor("fix: behavior\n\x1e")
-			executor.responses["ls-tree -z --name-only source456 -- context.txt"] = "context.txt\x00"
-			executor.responses["cat-file -t source456:context.txt"] = "blob\n"
-			executor.responses["cat-file blob source456:context.txt"] = testCase.content
+			executor.setSource("source456:context.txt", gitBlobType, testCase.content)
 			response := `{"impact":"unresolved","public_contract":"","reason":"Need context.","context_requests":[{"path":"context.txt","source":"new","start_line":1,"line_count":1}]}`
 			result, err := (Generator{GitExecutor: executor, Client: &decisionChatClient{response: response}}).Generate(context.Background(), decisionOptions())
 			require.Error(t, err)
@@ -452,9 +492,7 @@ func TestGenerateEnforcesContextRoundAndRuneBudgets(t *testing.T) {
 func TestGenerateEnforcesGlobalProviderCallLimit(t *testing.T) {
 	executor := newDecisionGitExecutor("fix: behavior\n\x1e")
 	executor.responses["diff --unified=3 "+testRange+" -- . :(exclude)CHANGELOG.md"] = "diff --git a/noise.txt b/noise.txt\n@@ -1 +1 @@\n+" + strings.Repeat("x", 1500000) + "\n"
-	executor.responses["ls-tree -z --name-only source456 -- context.txt"] = "context.txt\x00"
-	executor.responses["cat-file -t source456:context.txt"] = "blob\n"
-	executor.responses["cat-file blob source456:context.txt"] = "Known source.\n"
+	executor.setSource("source456:context.txt", gitBlobType, "Known source.\n")
 	client := &decisionChatClient{responseForRequest: func(request llm.ChatRequest) string {
 		if strings.Contains(request.Messages[0].Content, "Independently audit") || !strings.Contains(request.Messages[1].Content, "context_rounds_used=0 ") {
 			return `{"impact":"compatible","public_contract":"","reason":"The supported behavior is preserved."}`
@@ -512,13 +550,12 @@ func TestGenerateRejectsNonBlobContextWithoutReadingContent(t *testing.T) {
 	for _, objectType := range []string{"tree", "commit"} {
 		t.Run(objectType, func(t *testing.T) {
 			executor := newDecisionGitExecutor("fix: behavior\n\x1e")
-			executor.responses["ls-tree -z --name-only source456 -- docs"] = "docs\x00"
-			executor.responses["cat-file -t source456:docs"] = objectType + "\n"
+			executor.setSource("source456:docs", objectType, "")
 			response := `{"impact":"unresolved","public_contract":"","reason":"Need committed context.","context_requests":[{"path":"docs","source":"new","start_line":1,"line_count":1}]}`
 			result, err := (Generator{GitExecutor: executor, Client: &decisionChatClient{response: response}}).Generate(context.Background(), decisionOptions())
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "not a committed blob")
-			require.NotContains(t, executor.calls, "cat-file blob source456:docs")
+			require.NotContains(t, executor.calls, "cat-file --batch --buffer")
 			require.Len(t, result.Findings, 1)
 			require.Empty(t, result.Context)
 		})

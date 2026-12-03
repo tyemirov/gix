@@ -27,28 +27,34 @@ func (generator Generator) changedSourceCatalog(ctx context.Context, options Opt
 	}
 	paths := strings.Split(strings.TrimSuffix(names, "\x00"), "\x00")
 	sort.Strings(paths)
-	var catalog strings.Builder
-	catalog.WriteString("Changed-file source catalog (complete; related unchanged-file context may also be requested):\n")
-	catalog.WriteString("JSONL rows [path,old,new]; snapshot tuple [present,line_count,rune_count,max_line_runes,format_overhead_runes]\n")
+	requests := make([]ContextRequest, 0, len(paths)*2)
 	for index, path := range paths {
 		if path == "" || (index > 0 && path == paths[index-1]) {
 			continue
 		}
-		var snapshots [2]sourceBounds
-		for sourceIndex, source := range []string{"old", "new"} {
-			request := ContextRequest{Path: path, Source: source, StartLine: 1, LineCount: 1}
-			content, present, err := generator.committedSource(ctx, options, request)
-			if err != nil {
-				return "", fmt.Errorf("changed source catalog %s %q: %w", source, path, err)
-			}
-			bounds := committedSourceBounds(request, content, present)
-			snapshots[sourceIndex] = bounds
+		for _, source := range []string{oldSource, newSource} {
+			requests = append(requests, ContextRequest{Path: path, Source: source, StartLine: 1, LineCount: 1})
 		}
-		encodedPath, err := json.Marshal(path)
+	}
+	var catalog strings.Builder
+	catalog.WriteString("Changed-file source catalog (complete; related unchanged-file context may also be requested):\n")
+	catalog.WriteString("JSONL rows [path,old,new]; snapshot tuple [present,line_count,rune_count,max_line_runes,format_overhead_runes]\n")
+	var previous sourceBounds
+	err = generator.readCommittedSources(ctx, options, requests, func(request ContextRequest, content string, present bool) error {
+		bounds := committedSourceBounds(request, content, present)
+		if request.Source == oldSource {
+			previous = bounds
+			return nil
+		}
+		encodedPath, err := json.Marshal(request.Path)
 		if err != nil {
-			return "", fmt.Errorf("encode changed source path: %w", err)
+			return fmt.Errorf("encode changed source path: %w", err)
 		}
-		fmt.Fprintf(&catalog, "[%s,%s,%s]\n", encodedPath, formatSourceTuple(snapshots[0]), formatSourceTuple(snapshots[1]))
+		fmt.Fprintf(&catalog, "[%s,%s,%s]\n", encodedPath, formatSourceTuple(previous), formatSourceTuple(bounds))
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("changed source catalog: %w", err)
 	}
 	return catalog.String(), nil
 }
