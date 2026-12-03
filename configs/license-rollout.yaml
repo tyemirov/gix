@@ -7,7 +7,7 @@ workflow:
           - name: "Capture and synchronize the default branch"
             ensure_clean: true
             actions:
-              - type: branch.sync
+              - type: branch.switch
                 options:
                   branch: "{{ .Repository.DefaultBranch }}"
                   remote: origin
@@ -25,7 +25,7 @@ workflow:
           - name: "Create the reviewed license branch"
             ensure_clean: true
             actions:
-              - type: branch.sync
+              - type: branch.switch
                 options:
                   branch: "automation/license/{{ .Environment.license_profile }}"
                   remote: origin
@@ -113,7 +113,7 @@ workflow:
           - name: "Restore the initial branch"
             ensure_clean: true
             actions:
-              - type: branch.sync
+              - type: branch.switch
                 options:
                   restore:
                     from: initial_branch
