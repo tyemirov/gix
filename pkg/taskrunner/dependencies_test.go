@@ -10,6 +10,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/tyemirov/gix/internal/execshell"
+	"github.com/tyemirov/gix/internal/githubcli"
 )
 
 func TestBuildDependenciesSkipsGitHubResolver(t *testing.T) {
@@ -88,6 +89,23 @@ func TestBuildDependenciesAlwaysEnablesHumanLogging(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.True(t, result.Workflow.HumanReadableLogging)
+}
+
+func TestBuildDependenciesPreservesInjectedManagerAndMetadataResolver(t *testing.T) {
+	manager := stubRepositoryManager{}
+	resolver := stubMetadataResolver{}
+	result, err := BuildDependencies(DependenciesConfig{
+		GitExecutor: stubGitExecutor{}, GitRepositoryManager: manager, GitHubResolver: resolver,
+	}, DependenciesOptions{Output: &bytes.Buffer{}, Errors: &bytes.Buffer{}})
+	require.NoError(t, err)
+	require.Equal(t, manager, result.Workflow.RepositoryManager)
+	require.Equal(t, resolver, result.GitHubResolver)
+}
+
+type stubMetadataResolver struct{}
+
+func (stubMetadataResolver) ResolveRepoMetadata(context.Context, string) (githubcli.RepositoryMetadata, error) {
+	return githubcli.RepositoryMetadata{NameWithOwner: "owner/example", DefaultBranch: "main"}, nil
 }
 
 type stubGitExecutor struct{}

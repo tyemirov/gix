@@ -10,7 +10,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/tyemirov/gix/internal/githubcli"
-	"github.com/tyemirov/gix/internal/gitrepo"
 	"github.com/tyemirov/gix/internal/repos/dependencies"
 	"github.com/tyemirov/gix/internal/repos/prompt"
 	"github.com/tyemirov/gix/internal/repos/shared"
@@ -60,7 +59,7 @@ type GitExecutionEnvironment struct {
 	Logger                    *zap.Logger
 	HumanReadableLogging      bool
 	GitExecutor               shared.GitExecutor
-	WorkflowRepositoryManager *gitrepo.RepositoryManager
+	WorkflowRepositoryManager shared.GitRepositoryManager
 	ResolvedRepositoryManager shared.GitRepositoryManager
 	GitHubResolver            shared.GitHubMetadataResolver
 	GitHubClient              *githubcli.Client
@@ -94,16 +93,17 @@ func BuildDependencies(config DependenciesConfig, options DependenciesOptions) (
 	}
 
 	workflowDependencies := workflow.Dependencies{
-		Logger:               gitEnvironment.Logger,
-		RepositoryDiscoverer: repositoryEnvironment.Discoverer,
-		GitExecutor:          gitEnvironment.GitExecutor,
-		RepositoryManager:    gitEnvironment.WorkflowRepositoryManager,
-		GitHubClient:         gitEnvironment.GitHubClient,
-		FileSystem:           repositoryEnvironment.FileSystem,
-		Prompter:             promptEnvironment.Prompter,
-		Output:               promptEnvironment.Output,
-		Errors:               promptEnvironment.Errors,
-		HumanReadableLogging: true,
+		Logger:                 gitEnvironment.Logger,
+		RepositoryDiscoverer:   repositoryEnvironment.Discoverer,
+		GitExecutor:            gitEnvironment.GitExecutor,
+		RepositoryManager:      gitEnvironment.WorkflowRepositoryManager,
+		GitHubClient:           gitEnvironment.GitHubClient,
+		GitHubMetadataResolver: gitEnvironment.GitHubResolver,
+		FileSystem:             repositoryEnvironment.FileSystem,
+		Prompter:               promptEnvironment.Prompter,
+		Output:                 promptEnvironment.Output,
+		Errors:                 promptEnvironment.Errors,
+		HumanReadableLogging:   true,
 	}
 
 	if options.EventFormatter != nil {
@@ -142,18 +142,6 @@ func NewGitExecutionEnvironment(config DependenciesConfig, options DependenciesO
 		return GitExecutionEnvironment{}, fmt.Errorf("taskrunner.dependencies.git_manager: %w", managerError)
 	}
 
-	var repositoryManager *gitrepo.RepositoryManager
-	if typedManager, ok := resolvedManager.(*gitrepo.RepositoryManager); ok && typedManager != nil {
-		repositoryManager = typedManager
-	} else {
-		constructedManager, constructedManagerError := gitrepo.NewRepositoryManager(gitExecutor)
-		if constructedManagerError != nil {
-			return GitExecutionEnvironment{}, fmt.Errorf("taskrunner.dependencies.git_manager_construct: %w", constructedManagerError)
-		}
-		repositoryManager = constructedManager
-		resolvedManager = repositoryManager
-	}
-
 	var resolvedGitHubResolver shared.GitHubMetadataResolver
 	var githubClient *githubcli.Client
 	if options.SkipGitHubResolver {
@@ -176,7 +164,7 @@ func NewGitExecutionEnvironment(config DependenciesConfig, options DependenciesO
 		Logger:                    logger,
 		HumanReadableLogging:      humanReadable,
 		GitExecutor:               gitExecutor,
-		WorkflowRepositoryManager: repositoryManager,
+		WorkflowRepositoryManager: resolvedManager,
 		ResolvedRepositoryManager: resolvedManager,
 		GitHubResolver:            resolvedGitHubResolver,
 		GitHubClient:              githubClient,
