@@ -2,7 +2,7 @@
 
 ## Overview
 
-gix is a Go 1.25 command-line application built with Cobra and a strict YAML configuration loader. The binary exposed by `main.go` delegates all setup to `cmd/cli`, which wires logging, configuration, and command registration before executing user-facing operations. Domain logic lives in `internal` packages, each focused on a cohesive maintenance capability. Shared libraries that may be reused by external programs are published under `pkg/`.
+gix is a Go command-line application built with Cobra and a strict YAML configuration loader. The binary exposed by `main.go` delegates all setup to `cmd/cli`, which wires logging, configuration, and command registration before executing user-facing operations. Domain logic lives in `internal` packages, each focused on a cohesive maintenance capability. Shared libraries that may be reused by external programs are published under `pkg/`.
 
 ```
 .
@@ -79,6 +79,8 @@ The rejection does not start rollback or count as successful remote publication.
 If restoration or cleanup fails, Gix keeps completed commits and recovery snapshots and reports both failures through `SYNC_SWITCH_HANDOFF`.
 I023 records the publication result and acceptance tests.
 
+The CLI and the web audit workspace construct the same `branch.sync` task. This task always uses the strict sync transaction. Workflows use `branch.switch` for checkout preparation and capture or restore steps.
+
 The stack planner resolves merged review bases for children without a pull request. Empty parents remain valid Git destinations.
 Parent publication returns its outcome to the caller. A rejected prerequisite defers dependent publication while the selected child retains local work.
 Pull request creation requires a file diff. Commit ancestry alone does not establish review work.
@@ -110,6 +112,7 @@ The internal `all` source retains complete pending status for branch-name genera
 Binary changes and empty-file additions remain valid changes.
 
 The checkpoint includes the active checkout, `HEAD`, index path, semantic index entries, intent-to-add state, and resolve-undo records.
+Sync retains literal filename bytes from Git status and passes paths with literal pathspec semantics. The web commit action prepares one private index before it requests a commit message. It commits that snapshot after checking checkout and index ownership. Changes made to worktree files during the provider request remain in the worktree.
 Gix verifies this checkpoint after the model request through a bounded context that remains available after cancellation.
 Before commit, Gix holds the canonical index lock, checks ownership, and commits the verified index through `GIT_INDEX_FILE`.
 Ownership loss retains outside work and transaction snapshots and emits `SYNC_SWITCH_HANDOFF`.
@@ -222,9 +225,9 @@ The `workflow` command is special-cased: without a positional configuration, it 
 
 `gix --web` is an explicitly local browser surface. `cmd/cli` validates the bind/port flags, assembles the repository catalog, and injects the typed audit collaborators; `internal/web` owns the embedded HTTP server, static UI, and JSON boundary. The default bind is `127.0.0.1:8080`. Supplying a non-loopback bind deliberately makes the same mutating surface reachable over the network, so deployments must keep it inside a trusted boundary.
 
-The web server exposes the repository catalog and folder browser along with `POST /api/audit/inspect` and `POST /api/audit/apply`. Inspection accepts explicit roots and returns typed rows, including explicit origin-remote status; the browser never reconstructs audit state from command stdout. The repository tree presents selectable top-level repositories and folders, while the typed audit workspace is independently scoped to the roots the operator selects.
+The web server exposes the repository catalog, folder browser, audit inspections, and audit operations. Inspection accepts explicit roots and returns typed rows with origin-remote status and available actions. The browser renders those actions for review, and the executor checks live repository state on apply. A failed inspection returns repository and operation context. The repository tree presents selectable top-level repositories and folders. The audit workspace uses the roots the operator selects.
 
-Audit remediations are represented as typed queued changes rather than argv text. Canonical-remote updates, protocol conversion, sync, rename, changelog, and commit actions reuse owned application/workflow primitives. The web-only `delete_folder` action requires an absolute path, an explicit `confirm_delete` value, and cannot target a filesystem root. Queue conflicts are deterministic: a repeated kind/path replaces its earlier item, deletion is exclusive for a path, successful changes leave the queue, and skipped or failed changes remain visible for operator review. After apply, the browser re-inspects the last audited roots so the table reflects the operation’s real scope. The user-facing details are maintained in [docs/web-audit-workspace.md](docs/web-audit-workspace.md).
+The HTTP server validates the complete batch of typed changes before applying it. It serializes mutation operations, records each item result, and replays requests with the same idempotency key and normalized content. Operation records last for the server process. Cancellation stops dispatch of pending items. The browser removes successful submitted draft versions and inspects the scope captured when the operator applied the batch. See [the local web audit workspace guide](docs/web-audit-workspace.md) for routes and action requirements.
 
 ## Workflow configuration example
 
