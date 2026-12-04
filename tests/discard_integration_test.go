@@ -148,7 +148,7 @@ func TestDiscardAllFromSubdirectory(t *testing.T) {
 }
 
 func TestDiscardRejectsInvalidSelectorsBeforeMutation(t *testing.T) {
-	for _, args := range [][]string{nil, {"--all", "one.txt"}, {"one.txt", "missing"}, {"untracked.txt"}, {"../outside"}, {"*.txt"}, {"--roots", ".", "--all"}, {"--remote", "origin", "--all"}, {"--web", "--all"}, {"--version", "--all"}} {
+	for _, args := range [][]string{nil, {"--all", "one.txt"}, {"one.txt", "missing"}, {"untracked.txt"}, {"../outside"}, {"*.txt"}, {"--roots", ".", "--all"}, {"--remote", "origin", "--all"}, {"--web", "--all"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			root := discardRepository(t)
 			discardWrite(t, root, "one.txt", "dirty\n")
@@ -171,6 +171,22 @@ func TestDiscardRejectsInvalidSelectorsBeforeMutation(t *testing.T) {
 			require.Error(t, err, output)
 		})
 	}
+}
+
+func TestDiscardVersionFlagPreservesStagedChanges(t *testing.T) {
+	root := discardRepository(t)
+	discardWrite(t, root, "one.txt", "staged\n")
+	runGit(t, root, "add", "one.txt")
+	discardWrite(t, root, "one.txt", "unstaged\n")
+	before := runGit(t, root, "status", "--porcelain=v1", "-z")
+
+	output, err := discardRun(t, root, "--all", "--version")
+
+	require.NoError(t, err, output)
+	require.Contains(t, output, "gix version: ")
+	require.Equal(t, before, runGit(t, root, "status", "--porcelain=v1", "-z"))
+	require.Equal(t, "staged\n", runGit(t, root, "show", ":one.txt"))
+	require.Equal(t, "unstaged\n", readTextFile(t, filepath.Join(root, "one.txt")))
 }
 
 func TestDiscardPreservesUntrackedObstructions(t *testing.T) {

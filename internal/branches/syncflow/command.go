@@ -18,11 +18,15 @@ import (
 )
 
 const (
-	commandUseNameConstant          = "sync"
-	commandUsageTemplateConstant    = commandUseNameConstant + " [remote-url|branch]"
-	commandExampleTemplateConstant  = "gix sync\ngix sync trunk\ngix sync feature/new-branch"
-	commandShortDescriptionConstant = "Pull, merge pending changes, commit, and push the selected branch"
-	commandLongDescriptionConstant  = "sync synchronizes a Git branch with its remote. " +
+	commandUseNameConstant         = "sync"
+	commandUsageTemplateConstant   = commandUseNameConstant + " [remote-url|branch]"
+	commandExampleTemplateConstant = `  gix sync
+  gix sync trunk
+  gix sync feature/new-branch
+  gix sync https://github.com/OWNER/REPO.git`
+	commandShortDescriptionConstant = "Pull and push a branch, commit pending work, and open pull requests when needed"
+	commandLongDescriptionConstant  = "Pass a remote URL to clone into the current directory when it is empty or to verify the current repository's origin.\n\n" +
+		"sync synchronizes a Git branch with its remote. " +
 		"When a branch is specified, sync uses that branch. Without a branch argument on the default branch, sync creates a new branch only when there are uncommitted changes or unpublished local commits. Otherwise, sync updates the current branch. " +
 		"Branch names and default-branch status add no other special behavior. Sync pulls the latest remote changes, merges pending work into the selected branch, commits the result, and pushes that branch. The selected branch stays active. " +
 		"A GitHub push rejection preserves the local commits and selected branch. Sync reports the rejection, suggests removing branch protection or opening a new pull request, and returns a nonzero exit code. " +

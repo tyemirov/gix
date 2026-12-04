@@ -1,14 +1,14 @@
 # Local Web Audit Workspace
 
-`gix --web` provides a local browser workspace for inspecting a repository fleet and reviewing audit remediation before it changes a repository.
+`gix web` provides a local browser workspace for inspecting a repository fleet and reviewing audit remediation before it changes a repository.
 
 ## Launch and scope
 
 ```shell
-gix --web --roots ~/Development
+gix web --roots ~/Development
 ```
 
-The server binds to `127.0.0.1:8080` by default. `--bind` and `--port` change that address, while `--roots` preloads the repository explorer and the initial audit scope. This is a local operator tool, not a multi-user service. A non-loopback bind makes its mutation endpoints reachable on the network, so use one only inside a trusted boundary.
+The server binds to `127.0.0.1:8080` by default and prints the URL when the listener is ready. Use `--bind` and `--port` to change the address. Use `--roots` to set the initial repository explorer and audit scope. The browser shows loading status while Gix discovers repositories. Keep a non-loopback bind inside a trusted network boundary because it exposes repository actions.
 
 The explorer exposes folders and top-level Git repositories. Gix inspects the initial scope when the workspace opens. Selecting a folder, checking repositories, or changing the inclusion option inspects the new scope. The findings identify the inspected roots and show loading or failure status. Gix revalidates the findings and explorer when the browser reconnects or the operator returns to the view.
 
@@ -34,6 +34,8 @@ Gix saves queue drafts in the browser by workspace and scope. Reinspection prese
 Apply queue submits the reviewed options and records the current inspection scope in the workspace. The server validates every item before the first action runs and reports each item as succeeded, skipped, or failed. Cancellation stops dispatch and marks remaining items as skipped. A successful result removes the submitted version of the draft. Newer edits and skipped or failed actions remain for review. Gix then reinspects the submitted scope, even if the operator has selected another scope in the meantime.
 
 ## HTTP resources and retries
+
+The browser reads `GET /api/folders?path=...` for the configured roots and folders within them. The response lists immediate child folders that contain repositories and includes a `repository` descriptor when the requested directory itself is a Git repository.
 
 The browser reads inspections through `POST /api/audit/inspections`. Inspection failures return a typed error with a code, message, and request identifier. Failed worktree or remote reads stop the inspection with repository context.
 

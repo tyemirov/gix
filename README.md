@@ -266,10 +266,10 @@ gix audit --roots ~/Development --all --format html > audit.html
 ### Use the local audit workspace
 
 ```shell
-gix --web --roots ~/Development
+gix web --roots ~/Development
 ```
 
-`gix --web` starts a local browser workspace on `127.0.0.1:8080` by default. It includes a repository explorer and a typed audit table for operator-selected roots; it does not parse terminal output to construct audit results. Remediation actions are queued for review and editing before they run, then the workspace re-inspects the exact audited scope. The web-only folder-deletion action requires an explicit confirmation in that queue. Keep the default loopback bind for local use; a non-loopback `--bind` exposes a mutating local tool to the network. See [the web audit workspace guide](docs/web-audit-workspace.md) for the action, queue, and safety contract.
+`gix web` starts a local browser workspace on `127.0.0.1:8080` by default. It prints the URL after the listener binds. The browser loads the repository explorer and audit results for the selected scope. Review and edit queued actions before applying them. The workspace then re-inspects the same scope. Folder deletion requires explicit confirmation in the queue. Keep the default loopback bind for local use. A non-loopback `--bind` exposes repository actions to the network. See [the web audit workspace guide](docs/web-audit-workspace.md).
 
 ### Draft commit messages and changelog entries
 
@@ -318,6 +318,7 @@ gix workflow maintenance.yml --roots ~/Development --yes
 ```
 
 Workflows reuse repository discovery, confirmation prompts, and logging so you can hand teammates a repeatable playbook.
+Run `gix workflow` without a file or preset to execute the `workflow` block in the selected `config.yml`.
 
 Repository roots and values rendered from `files[].path` preserve literal spaces, including leading and trailing spaces.
 
@@ -710,33 +711,37 @@ Safeguards gate tasks (and are also used internally by some actions). Supported 
 ### Execution model and defaults
 
 - Steps form a DAG: `after` defines dependencies; independent steps run in parallel stages; omitted `after` implies sequential chaining.
-- `` prints plans and skips mutations; confirmations respect `--yes`.
+- Workflow confirmation prompts respect `--yes`.
 - `--require-clean` sets the default `require_clean` for rename operations when not specified in `with`.
-- Repository discovery honors `--roots` and ignores nested repositories by default; certain operations may enable nested processing when appropriate.
+- Repository discovery honors `--roots` and skips nested repositories by default. Folder renaming includes nested repositories.
 
 ## Shared command options
 
-- `--roots <path>` — target one or more directories; nested repositories are ignored automatically.
-- `` — print the proposed actions without mutating anything.
-- `--yes` (`-y`) — accept confirmations when you are ready to apply the plan.
-- `--config path/to/config.yml` — load one explicit canonical configuration instead of performing system/user discovery.
+- `--roots <dir>` — target one or more directories. Repeat the flag for additional roots. Nested roots are skipped by default.
+- `--yes` (`-y`) — automatically accept confirmation prompts. Use `--yes=no` to disable automatic confirmation explicitly.
+- `--config path/to/config.yml` — load the specified configuration file. Gix otherwise checks `/etc/gix/config.yml`, then `$HOME/.gix/config.yml`.
 - `--log-level`, `--log-format` — control Zap logging output (structured JSON or console).
 
 Additional shared flags:
 
 - `--remote <name>` — override the remote name used by commands that push or fetch (default `origin`).
-- `--version` — print the gix version (works at the root or with any command).
-- `--web` — launch the local browser UI on `127.0.0.1:8080` by default.
-- `--bind <host>`, `--port <port>` — override the web bind address or port when used with `--web`.
-- `--roots <dir>...` — when used with `--web`, scope the initial repository tree to the provided roots.
+- `--version` — print the gix version and exit before loading configuration or running a command. The `--version <v>` option on `gix message changelog` sets the release label. Use `gix version` to print the CLI version.
 
 ## Command Reference
 
 Top-level commands and their subcommands. Aliases are shown in parentheses.
 
+- `gix help [command]` or `gix [command] --help`
+
+ - Shows usage, command options, and available subcommands. Help is available before configuration.
+
+- `gix completion <bash|fish|powershell|zsh>`
+
+ - Generates a shell completion script. Run `gix completion <shell> --help` for shell-specific setup.
+
 - `gix version`
 
- - Prints the current release. Also available as `gix --version`.
+ - Prints the gix version without loading configuration. Also available as `gix --version`.
 
 - `gix init [--system] [--force]`
 
@@ -746,24 +751,25 @@ Top-level commands and their subcommands. Aliases are shown in parentheses.
 
  - Restores staged and unstaged tracked changes to `HEAD` in the current repository. The command keeps existing commits and untracked files. See [discard local file changes](#discard-local-file-changes).
 
-- `gix --web [--bind <host>] [--port <port>] [--roots <dir>...]`
+- `gix web [--bind <host>] [--port <port>] [--roots <dir>...]`
 
  - Starts a local HTTP server on `127.0.0.1:8080` by default and serves the embedded browser UI plus JSON API for running gix commands in-process.
- - Use `--bind` and `--port` to expose the UI on a different interface or port, for example `gix --web --bind 0.0.0.0 --port 8081`.
- - Use `--roots` to pre-scope the initial left-pane repository catalog, for example `gix --web --roots ~/Development/fleet`.
+ - Use `--bind` and `--port` to select a different interface or port. For example, `gix web --bind 0.0.0.0 --port 8081`.
+ - Use `--roots` to select the initial repository scope. For example, `gix web --roots ~/Development/fleet`.
  - The audit workspace displays typed inspection rows and queues remediation actions for review. The [web audit workspace guide](docs/web-audit-workspace.md) defines the supported actions and their results.
 
-- `gix audit [--roots <dir>...] [--all] [--format <table|csv|html>] [-y]` (alias `a`)
+- `gix audit [--roots <dir>...] [--all] [--format <table|csv|html>]` (alias `a`)
 
- - Flags: `--roots` (repeatable), `--all` to include non-git folders in output, `--format` to select `table` (default), `csv`, or `html`.
+ - Inspects repositories and generates a table, CSV, or HTML report. The default format is `table`. Use `--all` to include directories without Git repositories.
+ - Open `gix web` to review and apply remediation.
 
-- `gix workflow <configuration> [--roots <dir>...] [--require-clean] [-y]` (alias `w`)
+- `gix workflow [file|preset] [--roots <dir>...] [--require-clean] [-y]` (alias `w`)
 
- - Runs tasks from a YAML/JSON workflow file.
- - Flags: `--require-clean` sets the default safeguard for operations that support it.
+ - Run the workflow defined in `config.yml`, a YAML or JSON file, or an embedded preset. Run `gix workflow --list-presets` to see preset names.
+ - Use `--require-clean` to require clean worktrees for supported rename operations.
 
 - `gix folder rename [--owner] [--require-clean] [--roots <dir>...] [-y]`
- - Renames repository directories to canonical GitHub names. Flags: `--owner` includes the owner segment; `--require-clean` enforces clean worktrees.
+ - Renames repository directories, including nested repositories, to canonical GitHub names. Use `--owner` to include the owner segment and `--require-clean` to require clean worktrees.
 - `gix remote update-to-canonical [--owner <slug>] [--roots <dir>...] [-y]` (alias `canonical`)
  - Updates `origin` URLs to the canonical GitHub repository; optional `--owner` constraint.
 - `gix remote update-protocol --from <git|ssh|https> --to <git|ssh|https> [--roots <dir>...] [-y]` (alias `convert`)
@@ -788,7 +794,7 @@ Top-level commands and their subcommands. Aliases are shown in parentheses.
  - Selects the next canonical version from the explicit invocation policy. The release output flags require SemVer, different SHA-256 identities, and the latest tag at `HEAD`. `--fixed-major` applies only to SemVer. `--release-timestamp` applies only to CalVer. JSON output records the complete applied policy in `mprlab.version-decision/v2`.
 - `gix release retag --map <tag=ref> [--map <tag=ref>...] [--message-template <text>] [--remote <name>] [--roots <dir>...] [-y]` (alias `fix`)
  - Reassigns existing unsigned annotated release tags to verified commits and publishes each update with a lease. The selected remote must resolve to one URL for both fetch and push. Gix uses that destination throughout the operation. For each mapped tag that exists on the remote, Gix requires the local tag to point to the same tag object. Gix validates all mappings before replacement and reports local and remote progress separately. Gix preserves the original tags and reports an error when tag signing is configured or a tag is signed.
-- `gix message changelog [--version <v>] [--release-date YYYY-MM-DD] [--since-tag <ref>] [--since-date <ts>] [--max-tokens <N>] [--effort <low|medium|high>] [--provider <provider>] [--model <id>] [--timeout-seconds <N>] [--roots <dir>...]` (aliases `section`)
+- `gix message changelog [--version <v>] [--release-date YYYY-MM-DD] [--since-tag <ref>] [--since-date <ts>] [--max-tokens <N>] [--effort <low|medium|high>] [--provider <provider>] [--model <id>] [--timeout-seconds <N>] [--roots <dir>...]` (alias `section`)
  - Generates a changelog section from git history using the configured LLM.
 - `gix message commit [--diff-source staged|worktree] [--max-tokens <N>] [--effort <low|medium|high>] [--provider <provider>] [--model <id>] [--timeout-seconds <N>] [--roots <dir>...]` (alias `msg`)
  - Drafts Conventional Commit subjects and optional bullets using the configured LLM.

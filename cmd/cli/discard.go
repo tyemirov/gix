@@ -53,9 +53,14 @@ func (application *Application) newDiscardCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   discardCommandName + " <path>... | --all",
 		Short: "Discard staged and unstaged tracked changes in the current repository",
-		Long:  "Restore tracked paths to the current HEAD commit. Paths are literal and relative to the current directory. --all selects the complete repository. Local commits, refs, and untracked or ignored files are preserved. In-progress operations, sparse paths, and changed submodule entries are rejected. Submodule checkouts are not changed.",
+		Long: `Restore tracked paths to the current HEAD commit.
+Paths are literal and relative to the current directory. --all selects the complete repository.
+Repository scope is the current checkout. --roots and --remote apply to other commands.
+
+Gix preserves local commits, refs, untracked and ignored files, and submodule checkouts.
+Gix rejects in-progress operations, sparse paths, and changed submodule entries.`,
 		Args: func(command *cobra.Command, arguments []string) error {
-			for _, flagName := range []string{flagutils.DefaultRootFlagName, flagutils.RemoteFlagName, webFlagNameConstant, webBindFlagNameConstant, webPortFlagNameConstant, versionFlagNameConstant} {
+			for _, flagName := range []string{flagutils.DefaultRootFlagName, flagutils.RemoteFlagName} {
 				if command.Flags().Changed(flagName) {
 					return fmt.Errorf("discard does not support --%s; it uses the current repository", flagName)
 				}

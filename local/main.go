@@ -193,23 +193,20 @@ func serve(spec specification, ready *os.File) (result error) {
 		return fmt.Errorf("create local application control socket: %w", err)
 	}
 	defer listener.Close()
-	port, err := net.Listen("tcp", net.JoinHostPort(loopbackHost, strconv.Itoa(spec.Port)))
-	if err != nil {
-		return fmt.Errorf("start local application listener: %w", err)
-	}
-	port.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	done := make(chan struct{})
+	listening := make(chan struct{})
 	var applicationError error
 	go func() {
 		defer close(done)
-		arguments := []string{"--web", "--bind", loopbackHost, "--port", strconv.Itoa(spec.Port), "--roots", spec.Root}
+		arguments := []string{"web", "--bind", loopbackHost, "--port", strconv.Itoa(spec.Port), "--roots", spec.Root}
 		if spec.Config != "" {
 			arguments = append(arguments, "--config", spec.Config)
 		}
 		applicationError = cli.NewApplication().ExecuteWithOptions(cli.ExecutionOptions{
 			Arguments: arguments, Context: ctx, StandardInput: os.Stdin, StandardOutput: os.Stdout, StandardError: os.Stderr,
+			WebListenerReady: func() { close(listening) },
 		})
 	}()
 	mux := http.NewServeMux()
@@ -225,7 +222,7 @@ func serve(spec specification, ready *os.File) (result error) {
 	})
 	control := &http.Server{Handler: mux, ReadHeaderTimeout: requestTimeout}
 	defer control.Close()
-	if err := waitForApplication(spec, done, &applicationError); err != nil {
+	if err := waitForApplication(spec, listening, done, &applicationError); err != nil {
 		cancel()
 		<-done
 		return err
@@ -257,21 +254,25 @@ func serve(spec specification, ready *os.File) (result error) {
 	return applicationError
 }
 
-func waitForApplication(spec specification, done <-chan struct{}, applicationError *error) error {
+func waitForApplication(spec specification, listening, done <-chan struct{}, applicationError *error) error {
 	deadline := time.NewTimer(startupTimeout)
 	defer deadline.Stop()
 	poll := time.NewTicker(50 * time.Millisecond)
 	defer poll.Stop()
 	client := &http.Client{Timeout: time.Second}
 	defer client.CloseIdleConnections()
+	var readinessPoll <-chan time.Time
 	for {
 		select {
 		case <-done:
 			return fmt.Errorf("start local Gix: %w", *applicationError)
 		case <-deadline.C:
 			return fmt.Errorf("start local Gix: listener did not become ready at %s", spec.url())
-		case <-poll.C:
-			response, err := client.Get(spec.url() + "/api/repos")
+		case <-listening:
+			listening = nil
+			readinessPoll = poll.C
+		case <-readinessPoll:
+			response, err := client.Get(spec.url() + "/")
 			if err == nil {
 				_, readError := io.Copy(io.Discard, response.Body)
 				response.Body.Close()

@@ -50,6 +50,7 @@ func (builder *ReplaceCommandBuilder) Build() (*cobra.Command, error) {
 		Use:   replaceUseConstant,
 		Short: replaceShortDescription,
 		Long:  replaceLongDescription,
+		Args:  cobra.NoArgs,
 		RunE:  builder.run,
 	}
 

@@ -6,7 +6,7 @@ const (
 	// DefaultRootFlagName exposes the shared repository root flag name.
 	DefaultRootFlagName = "roots"
 	// DefaultRootFlagUsage describes the shared repository root flag purpose.
-	DefaultRootFlagUsage = "Repository roots to scan (repeatable; nested paths ignored)"
+	DefaultRootFlagUsage = "Scan repository root `DIR` (repeatable). Nested roots are skipped by default."
 	// AssumeYesFlagName exposes the shared assume-yes flag name.
 	AssumeYesFlagName = "yes"
 	// AssumeYesFlagShorthand provides the shorthand for the assume-yes flag.
@@ -16,7 +16,7 @@ const (
 	// RemoteFlagName exposes the shared remote flag name.
 	RemoteFlagName = "remote"
 	// RemoteFlagUsage describes the shared remote flag purpose.
-	RemoteFlagUsage = "Remote name to target"
+	RemoteFlagUsage = "Target remote `NAME` for commands that use a remote."
 )
 
 // RepositoryFlagDefinition captures configuration for repository context flags.

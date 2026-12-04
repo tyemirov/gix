@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -19,6 +20,11 @@ func NewFilesystemRepositoryDiscoverer() *FilesystemRepositoryDiscoverer {
 
 // DiscoverRepositories walks the provided roots and returns directories containing a .git entry.
 func (discoverer *FilesystemRepositoryDiscoverer) DiscoverRepositories(roots []string) ([]string, error) {
+	return discoverer.DiscoverRepositoriesContext(context.Background(), roots)
+}
+
+// DiscoverRepositoriesContext walks repository roots until discovery completes or the context is canceled.
+func (discoverer *FilesystemRepositoryDiscoverer) DiscoverRepositoriesContext(executionContext context.Context, roots []string) ([]string, error) {
 	seen := make(map[string]struct{})
 	var repositories []string
 
@@ -29,6 +35,9 @@ func (discoverer *FilesystemRepositoryDiscoverer) DiscoverRepositories(roots []s
 		}
 
 		walkError := filepath.WalkDir(normalizedRoot, func(path string, directoryEntry fs.DirEntry, walkError error) error {
+			if contextError := executionContext.Err(); contextError != nil {
+				return contextError
+			}
 			if walkError != nil {
 				return walkError
 			}

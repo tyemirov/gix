@@ -57,14 +57,26 @@ func TestDiscoverRepositoryFoldersStopsAfterProof(t *testing.T) {
 		"direct repository /nested": errors.New("direct repository already found"),
 		"family/z-other":            errors.New("descendant repository already found"),
 	}}
-	folders, err := discoverRepositoryFolders(context.Background(), ".", filesystem.ReadDir)
+	listing, err := discoverRepositoryFolders(context.Background(), ".", filesystem.ReadDir)
 	require.NoError(t, err)
+	require.True(t, listing.IsRepository)
 	require.Equal(t, []RepositoryFolder{
 		{Name: "direct repository ", IsRepository: true},
 		{Name: "family"},
-	}, folders)
+	}, listing.Folders)
 	require.Equal(t, []string{".", "direct repository ", "family", "family/a-repository", "plain", "plain/data"}, filesystem.reads)
 	t.Logf("Recursive walk read %d directories. Folder listing read %d.", len(baseline.reads), len(filesystem.reads))
+}
+
+func TestDiscoverRepositoryFoldersRecognizesRootGitFile(t *testing.T) {
+	filesystem := &recordingFolderFS{ReadDirFS: fstest.MapFS{
+		".git": {Data: []byte("gitdir: ../git-metadata\n")},
+	}}
+	listing, err := discoverRepositoryFolders(context.Background(), ".", filesystem.ReadDir)
+	require.NoError(t, err)
+	require.True(t, listing.IsRepository)
+	require.Empty(t, listing.Folders)
+	require.Equal(t, []string{"."}, filesystem.reads)
 }
 
 func TestDiscoverRepositoryFoldersReturnsSearchedDirectoryError(t *testing.T) {
@@ -73,10 +85,10 @@ func TestDiscoverRepositoryFoldersReturnsSearchedDirectoryError(t *testing.T) {
 		ReadDirFS: fstest.MapFS{"available/.git": {}, "unavailable/placeholder": {}},
 		failures:  map[string]error{"unavailable": readError},
 	}
-	folders, err := discoverRepositoryFolders(context.Background(), ".", filesystem.ReadDir)
+	listing, err := discoverRepositoryFolders(context.Background(), ".", filesystem.ReadDir)
 	require.ErrorIs(t, err, readError)
 	require.ErrorContains(t, err, "unavailable")
-	require.Empty(t, folders)
+	require.Empty(t, listing)
 	require.Equal(t, []string{".", "available", "unavailable"}, filesystem.reads)
 }
 
@@ -91,9 +103,9 @@ func TestDiscoverRepositoryFoldersStopsWhenCanceledDuringSearch(t *testing.T) {
 			}
 		},
 	}
-	folders, err := discoverRepositoryFolders(ctx, ".", filesystem.ReadDir)
+	listing, err := discoverRepositoryFolders(ctx, ".", filesystem.ReadDir)
 	require.ErrorIs(t, err, context.Canceled)
-	require.Empty(t, folders)
+	require.Empty(t, listing)
 	require.Equal(t, []string{".", "first"}, filesystem.reads)
 }
 
@@ -111,14 +123,18 @@ func TestDiscoverRepositoryFoldersPreservesRootHandling(t *testing.T) {
 	require.NoError(t, os.Rename(metadata, gitDirectory))
 
 	discoverer := NewFilesystemRepositoryDiscoverer()
-	for _, candidate := range []string{root, regular, link, gitDirectory} {
-		folders, err := discoverer.DiscoverRepositoryFolders(context.Background(), candidate)
+	repositoryListing, err := discoverer.DiscoverRepositoryFolders(context.Background(), root)
+	require.NoError(t, err)
+	require.True(t, repositoryListing.IsRepository)
+	require.Empty(t, repositoryListing.Folders)
+	for _, candidate := range []string{regular, link, gitDirectory} {
+		listing, err := discoverer.DiscoverRepositoryFolders(context.Background(), candidate)
 		require.NoError(t, err)
-		require.Empty(t, folders)
+		require.Empty(t, listing)
 	}
 	missing := filepath.Join(root, "missing")
-	folders, err := discoverer.DiscoverRepositoryFolders(context.Background(), missing)
+	listing, err := discoverer.DiscoverRepositoryFolders(context.Background(), missing)
 	require.ErrorIs(t, err, fs.ErrNotExist)
 	require.ErrorContains(t, err, missing)
-	require.Empty(t, folders)
+	require.Empty(t, listing)
 }

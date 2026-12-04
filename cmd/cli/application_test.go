@@ -505,11 +505,13 @@ func TestApplicationConfigurationCliFlagOverridesScopes(t *testing.T) {
 
 	largeDebugArgument := strings.Repeat("diagnostic-output-", 16*1024)
 	testCases := []struct {
-		name      string
-		arguments []string
+		name           string
+		arguments      []string
+		wantOutput     string
+		wantDiagnostic string
 	}{
-		{name: "root help"},
-		{name: "large debug output", arguments: []string{"--", largeDebugArgument}},
+		{name: "workflow preset discovery", arguments: []string{"workflow", "--list-presets"}, wantOutput: "Embedded workflows:"},
+		{name: "large debug output", arguments: []string{"--", largeDebugArgument}, wantDiagnostic: largeDebugArgument},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -529,11 +531,8 @@ func TestApplicationConfigurationCliFlagOverridesScopes(t *testing.T) {
 			actualConfigPath := resolveSymlinkedPath(t, application.ConfigFileUsed())
 			require.Equal(t, expectedConfigPath, actualConfigPath)
 			require.Contains(t, diagnostics, `"level":"debug"`)
-			if len(testCase.arguments) == 0 {
-				require.Contains(t, standardOutput.String(), "Usage:")
-			} else {
-				require.Contains(t, diagnostics, largeDebugArgument)
-			}
+			require.Contains(t, standardOutput.String(), testCase.wantOutput)
+			require.Contains(t, diagnostics, testCase.wantDiagnostic)
 		})
 	}
 }

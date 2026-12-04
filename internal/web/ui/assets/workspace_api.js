@@ -151,9 +151,13 @@ export async function loadRepositoryCatalog(signal) {
 /** @param {string} path @param {AbortSignal} signal */
 export async function loadDirectoryListing(path, signal) {
   const query = new URLSearchParams({ path });
+  /** @type {import("./shared.js").DirectoryListing} */
   const payload = await readPayload(foldersEndpoint + "?" + query, { signal });
   if (payload.path !== path) {
     throw new Error("Directory listing does not match the requested path.");
+  }
+  if (payload.repository !== undefined && (!isRepositoryDescriptor(payload.repository) || payload.repository.path !== path)) {
+    throw new Error("Directory listing has an invalid repository for the requested path.");
   }
   const folders = payload.folders === undefined ? [] : payload.folders;
   if (!Array.isArray(folders)) {
@@ -168,7 +172,7 @@ export async function loadDirectoryListing(path, signal) {
     }
     paths.add(folder.path);
   }
-  return folders;
+  return { folders, repository: payload.repository };
 }
 
 /** @param {unknown} repository */

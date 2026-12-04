@@ -10,6 +10,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func listPresetsArguments(arguments ...string) []string {
+	return append(arguments, "workflow", "--list-presets")
+}
+
 func TestCLIMissingConfigurationOffersUserConfigurationCreation(testInstance *testing.T) {
 	currentWorkingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
@@ -29,7 +33,7 @@ func TestCLIMissingConfigurationOffersUserConfigurationCreation(testInstance *te
 			},
 			integrationCommandTimeout,
 			"n\n",
-			[]string{"version"},
+			listPresetsArguments(),
 		)
 
 		require.Error(subtest, runError)
@@ -52,11 +56,12 @@ func TestCLIMissingConfigurationOffersUserConfigurationCreation(testInstance *te
 			},
 			integrationCommandTimeout,
 			"y\n",
-			[]string{"version"},
+			listPresetsArguments(),
 		)
 
 		require.NoError(subtest, runError, outputText)
 		require.Contains(subtest, outputText, "No gix configuration was found.")
+		require.Contains(subtest, outputText, "Embedded workflows:")
 		require.FileExists(subtest, configurationPath)
 		configurationData, readError := os.ReadFile(configurationPath)
 		require.NoError(subtest, readError)
@@ -102,7 +107,7 @@ operations: []
 		workingDirectory,
 		map[string]string{},
 		integrationCommandTimeout,
-		[]string{"--config", configurationPath, "version"},
+		listPresetsArguments("--config", configurationPath),
 	)
 
 	require.Error(testInstance, runError)
@@ -150,11 +155,12 @@ func TestCLIConfigurationInterpolatesProcessEnvironment(testInstance *testing.T)
 			"LLM_PROXY_SECRET_KEY": "process-secret",
 		},
 		integrationCommandTimeout,
-		[]string{"--config", configurationPath, "version"},
+		listPresetsArguments("--config", configurationPath),
 	)
 
 	require.NoError(testInstance, runError, outputText)
 	require.Contains(testInstance, outputText, "configuration initialized")
+	require.Contains(testInstance, outputText, "Embedded workflows:")
 }
 
 func TestCLIConfigurationIgnoresSiblingDotEnv(testInstance *testing.T) {
@@ -203,7 +209,7 @@ func TestCLIConfigurationIgnoresSiblingDotEnv(testInstance *testing.T) {
 		workingDirectory,
 		map[string]string{},
 		integrationCommandTimeout,
-		[]string{"--config", configurationPath, "version"},
+		listPresetsArguments("--config", configurationPath),
 	)
 
 	require.Error(testInstance, runError)
@@ -235,7 +241,7 @@ func TestCLIConfigurationRejectsMissingRequiredPlaceholder(testInstance *testing
 		workingDirectory,
 		map[string]string{},
 		integrationCommandTimeout,
-		[]string{"--config", configurationPath, "version"},
+		listPresetsArguments("--config", configurationPath),
 	)
 
 	require.Error(testInstance, runError)
@@ -309,7 +315,7 @@ func TestCLIConfigurationRejectsInvalidLLMSelection(testInstance *testing.T) {
 				workingDirectory,
 				map[string]string{},
 				integrationCommandTimeout,
-				[]string{"--config", configurationPath, "version"},
+				listPresetsArguments("--config", configurationPath),
 			)
 
 			require.Error(subtest, runError)

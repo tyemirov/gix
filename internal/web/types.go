@@ -2,9 +2,10 @@ package web
 
 import (
 	"context"
+	"net"
 )
 
-// DirectoryBrowser resolves immediate child folders for one absolute path.
+// DirectoryBrowser reads a directory listing for one absolute path.
 type DirectoryBrowser func(context.Context, string) DirectoryListing
 
 // AuditInspector resolves typed audit rows for explicit roots.
@@ -16,13 +17,15 @@ type AuditChangeExecutor func(context.Context, AuditChangeApplyRequest) AuditCha
 // ServerOptions configures the local web server.
 type ServerOptions struct {
 	Address           string
-	Repositories      RepositoryCatalog
+	LoadRepositories  func(context.Context) RepositoryCatalog
 	BrowseDirectories DirectoryBrowser
 	InspectAudit      AuditInspector
 	ApplyAuditChanges AuditChangeExecutor
+	// OnListening receives the address bound by ListenAndServeContext before it serves requests.
+	OnListening func(net.Addr) error
 }
 
-// RepositoryCatalog describes the repositories visible to the web interface at launch time.
+// RepositoryCatalog describes the repositories visible within the web interface's launch scope.
 type RepositoryCatalog struct {
 	LaunchPath           string                 `json:"launch_path,omitempty"`
 	LaunchRoots          []string               `json:"launch_roots,omitempty"`
@@ -45,11 +48,12 @@ type RepositoryDescriptor struct {
 	Error          string `json:"error,omitempty"`
 }
 
-// DirectoryListing describes the immediate child folders for one browsable path.
+// DirectoryListing describes one browsable path and its immediate child folders.
 type DirectoryListing struct {
-	Path    string             `json:"path,omitempty"`
-	Folders []FolderDescriptor `json:"folders,omitempty"`
-	Error   string             `json:"error,omitempty"`
+	Path       string                `json:"path,omitempty"`
+	Folders    []FolderDescriptor    `json:"folders,omitempty"`
+	Repository *RepositoryDescriptor `json:"repository,omitempty"`
+	Error      string                `json:"error,omitempty"`
 }
 
 // FolderDescriptor captures one immediate child folder entry.

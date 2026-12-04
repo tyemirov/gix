@@ -37,6 +37,7 @@
  * @typedef {{
  *   path?: string,
  *   folders?: FolderDescriptor[],
+ *   repository?: RepositoryDescriptor,
  *   error?: string,
  * }} DirectoryListing
  */

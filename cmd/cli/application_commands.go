@@ -23,6 +23,7 @@ import (
 
 func (application *Application) registerCommands(cobraCommand *cobra.Command) {
 	cobraCommand.AddCommand(application.newDiscardCommand())
+	cobraCommand.AddCommand(application.newWebCommand())
 	auditBuilder := auditcli.CommandBuilder{
 		LoggerProvider: func() *zap.Logger {
 			return application.logger
@@ -180,7 +181,7 @@ func (application *Application) registerCommands(cobraCommand *cobra.Command) {
 	messageNamespaceCommand := newNamespaceCommand(messageNamespaceUseNameConstant, messageNamespaceShortDescriptionConstant, messageNamespaceAliasConstant)
 	changelogMessageCommand, changelogMessageBuildError := changelogMessageBuilder.Build()
 	if changelogMessageBuildError == nil {
-		configureCommandMetadata(changelogMessageCommand, changelogMessageUseNameConstant, changelogMessageCommand.Short, changelogMessageLongDescriptionConstant, changelogMessageAliasConstant)
+		configureCommandMetadata(changelogMessageCommand, changelogMessageUseNameConstant, changelogMessageCommand.Short, changelogMessageLongDescriptionConstant)
 		messageNamespaceCommand.AddCommand(changelogMessageCommand)
 	}
 	commitMessageBuilder := commitcmd.MessageCommandBuilder{
@@ -256,7 +257,7 @@ func (application *Application) registerCommands(cobraCommand *cobra.Command) {
 
 	var releaseCommand *cobra.Command
 	if builtReleaseCommand, releaseBuildError := releaseBuilder.Build(); releaseBuildError == nil {
-		configureCommandMetadata(builtReleaseCommand, repoReleaseCommandUsageTemplateConstant, builtReleaseCommand.Short, repoReleaseCommandLongDescriptionConstant, repoReleaseCommandAliasConstant)
+		configureCommandMetadata(builtReleaseCommand, repoReleaseCommandUsageTemplateConstant, builtReleaseCommand.Short, "", repoReleaseCommandAliasConstant)
 		releaseCommand = builtReleaseCommand
 	}
 	if retagCommand, retagBuildError := retagBuilder.Build(); retagBuildError == nil {
@@ -283,7 +284,7 @@ func (application *Application) registerCommands(cobraCommand *cobra.Command) {
 	}
 
 	if defaultCommand, defaultCommandError := defaultCommandBuilder.Build(); defaultCommandError == nil {
-		configureCommandMetadata(defaultCommand, defaultCommandUsageTemplateConstant, defaultCommand.Short, defaultCommandLongDescriptionConstant)
+		configureCommandMetadata(defaultCommand, defaultCommandUsageTemplateConstant, defaultCommand.Short, "")
 		cobraCommand.AddCommand(defaultCommand)
 	}
 	if branchSyncCommand, branchSyncError := branchSyncBuilder.Build(); branchSyncError == nil {
@@ -359,9 +360,6 @@ func newNamespaceCommand(use string, shortDescription string, aliases ...string)
 		Short:         shortValue,
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmd.Help()
-		},
 	}
 
 	command.Aliases = appendUnique(command.Aliases, aliases...)

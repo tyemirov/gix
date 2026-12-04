@@ -74,4 +74,6 @@ jobs:
         run: make test-unit
 
       - name: Run integration tests
+        env:
+          GIX_TEST_BROWSER: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: make test-integration

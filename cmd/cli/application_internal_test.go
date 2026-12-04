@@ -448,7 +448,9 @@ func TestRootCommandToggleHelpFormatting(t *testing.T) {
 	application := NewApplication()
 	usage := application.rootCommand.PersistentFlags().FlagUsages()
 
-	require.Contains(t, usage, "--yes <yes|NO>")
+	require.Contains(t, usage, "--yes ")
+	require.Contains(t, usage, "(accepts =yes or =no)")
+	require.NotContains(t, usage, "<yes|NO>")
 	require.NotContains(t, usage, "--init")
 	require.NotContains(t, usage, "--init string")
 	require.NotContains(t, usage, "__toggle_true__")
@@ -458,64 +460,13 @@ func TestRootCommandToggleHelpFormatting(t *testing.T) {
 	require.NoError(t, findError)
 	initUsage := initCommand.Flags().FlagUsages()
 
-	require.Contains(t, initUsage, "--system <yes|NO>")
+	require.Contains(t, initUsage, "--system ")
 	require.NotContains(t, initUsage, "--local")
 	require.NotContains(t, initUsage, "--user")
-	require.Contains(t, initUsage, "--force <yes|NO>")
+	require.Contains(t, initUsage, "--force ")
+	require.NotContains(t, initUsage, "<yes|NO>")
 	require.NotContains(t, initUsage, "__toggle_true__")
 	require.NotContains(t, initUsage, "toggle[")
-}
-
-func TestNormalizeWebArguments(t *testing.T) {
-	testCases := []struct {
-		name         string
-		input        []string
-		expectedArgs []string
-	}{
-		{
-			name:         "NoArguments",
-			input:        nil,
-			expectedArgs: nil,
-		},
-		{
-			name:         "PlainWebFlagUnchanged",
-			input:        []string{"--web"},
-			expectedArgs: []string{"--web"},
-		},
-		{
-			name:         "ExplicitPortFlagUnchanged",
-			input:        []string{"--web", "--port", "18080"},
-			expectedArgs: []string{"--web", "--port", "18080"},
-		},
-		{
-			name:         "LegacyPositionalPortPreservedForValidation",
-			input:        []string{"--web", "19090"},
-			expectedArgs: []string{"--web", "--", "19090"},
-		},
-		{
-			name:         "BindFlagUnchanged",
-			input:        []string{"--web", "--bind", "0.0.0.0"},
-			expectedArgs: []string{"--web", "--bind", "0.0.0.0"},
-		},
-		{
-			name:         "RootsFlagUnchanged",
-			input:        []string{"--web", "--roots", "/tmp/fleet"},
-			expectedArgs: []string{"--web", "--roots", "/tmp/fleet"},
-		},
-		{
-			name:         "BindAndPortFlagsUnchanged",
-			input:        []string{"--web", "--port", "8081"},
-			expectedArgs: []string{"--web", "--port", "8081"},
-		},
-	}
-
-	for _, testCase := range testCases {
-		testCase := testCase
-		t.Run(testCase.name, func(t *testing.T) {
-			normalized := normalizeWebArguments(testCase.input)
-			require.Equal(t, testCase.expectedArgs, normalized)
-		})
-	}
 }
 
 func TestApplicationCommandHierarchyAndAliases(t *testing.T) {
@@ -687,6 +638,7 @@ func TestBranchSyncCommandUsageIncludesBranchPlaceholder(t *testing.T) {
 
 	require.True(t, strings.HasPrefix(strings.TrimSpace(branchSyncCommand.Use), branchSyncTopLevelUseNameConstant))
 	require.Contains(t, branchSyncCommand.Use, "[remote-url|branch]")
+	require.Contains(t, branchSyncCommand.Long, "clone into the current directory when it is empty")
 	require.Contains(t, branchSyncCommand.Long, "When a branch is specified, sync uses that branch.")
 	require.Contains(t, branchSyncCommand.Example, "gix "+branchSyncTopLevelUseNameConstant)
 }
@@ -698,8 +650,8 @@ func TestWorkflowCommandUsageIncludesConfigurationPlaceholder(t *testing.T) {
 	workflowCommand, _, workflowError := rootCommand.Find([]string{"w"})
 	require.NoError(t, workflowError)
 
-	require.Contains(t, workflowCommand.Use, "<configuration|preset>")
-	require.Contains(t, workflowCommand.Long, "embedded presets")
+	require.Contains(t, workflowCommand.Use, "[file|preset]")
+	require.Contains(t, workflowCommand.Long, "embedded preset")
 	require.Contains(t, workflowCommand.Example, "gix workflow")
 }
 

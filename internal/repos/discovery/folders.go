@@ -16,6 +16,12 @@ type RepositoryFolder struct {
 	IsRepository bool
 }
 
+// RepositoryFolderListing describes a directory and its immediate children with repositories.
+type RepositoryFolderListing struct {
+	IsRepository bool
+	Folders      []RepositoryFolder
+}
+
 type repositoryLocation uint8
 
 type directoryReader func(string) ([]fs.DirEntry, error)
@@ -26,49 +32,54 @@ const (
 	repositoryBelowFolder
 )
 
-// DiscoverRepositoryFolders finds immediate child folders with Git repositories.
+// DiscoverRepositoryFolders reports whether the root is a Git repository and finds
+// immediate child folders with Git repositories.
 // Each child search stops as soon as its first repository is found.
-func (discoverer *FilesystemRepositoryDiscoverer) DiscoverRepositoryFolders(ctx context.Context, root string) ([]RepositoryFolder, error) {
+func (discoverer *FilesystemRepositoryDiscoverer) DiscoverRepositoryFolders(ctx context.Context, root string) (RepositoryFolderListing, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return RepositoryFolderListing{}, err
 	}
 	absoluteRoot, err := filepath.Abs(root)
 	if err != nil {
-		return nil, fmt.Errorf(repositoryFolderDiscoveryError, root, err)
+		return RepositoryFolderListing{}, fmt.Errorf(repositoryFolderDiscoveryError, root, err)
 	}
 	rootInfo, err := os.Lstat(absoluteRoot)
 	if err != nil {
-		return nil, fmt.Errorf(repositoryFolderDiscoveryError, absoluteRoot, err)
+		return RepositoryFolderListing{}, fmt.Errorf(repositoryFolderDiscoveryError, absoluteRoot, err)
 	}
 	if !rootInfo.IsDir() || rootInfo.Name() == gitMetadataDirectoryNameConstant {
-		return nil, ctx.Err()
+		return RepositoryFolderListing{}, ctx.Err()
 	}
-	folders, err := discoverRepositoryFolders(ctx, absoluteRoot, os.ReadDir)
+	listing, err := discoverRepositoryFolders(ctx, absoluteRoot, os.ReadDir)
 	if err != nil {
-		return nil, fmt.Errorf(repositoryFolderDiscoveryError, absoluteRoot, err)
+		return RepositoryFolderListing{}, fmt.Errorf(repositoryFolderDiscoveryError, absoluteRoot, err)
 	}
-	return folders, nil
+	return listing, nil
 }
 
-func discoverRepositoryFolders(ctx context.Context, root string, readDirectory directoryReader) ([]RepositoryFolder, error) {
+func discoverRepositoryFolders(ctx context.Context, root string, readDirectory directoryReader) (RepositoryFolderListing, error) {
 	entries, err := readRepositoryFolder(ctx, root, readDirectory)
 	if err != nil {
-		return nil, err
+		return RepositoryFolderListing{}, err
 	}
-	var folders []RepositoryFolder
+	var listing RepositoryFolderListing
 	for _, entry := range entries {
-		if !entry.IsDir() || entry.Name() == gitMetadataDirectoryNameConstant {
+		if entry.Name() == gitMetadataDirectoryNameConstant {
+			listing.IsRepository = true
+			continue
+		}
+		if !entry.IsDir() {
 			continue
 		}
 		location, err := findRepository(ctx, filepath.Join(root, entry.Name()), readDirectory)
 		if err != nil {
-			return nil, err
+			return RepositoryFolderListing{}, err
 		}
 		if location != noRepository {
-			folders = append(folders, RepositoryFolder{Name: entry.Name(), IsRepository: location == repositoryAtFolder})
+			listing.Folders = append(listing.Folders, RepositoryFolder{Name: entry.Name(), IsRepository: location == repositoryAtFolder})
 		}
 	}
-	return folders, nil
+	return listing, nil
 }
 
 func findRepository(ctx context.Context, directory string, readDirectory directoryReader) (repositoryLocation, error) {

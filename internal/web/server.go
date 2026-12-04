@@ -30,6 +30,7 @@ const (
 	serverShutdownTimeoutConstant        = 5 * time.Second
 	maximumResourceRequestBytes          = 1 << 20
 	missingServerAddressErrorConstant    = "missing server address"
+	missingCatalogLoaderErrorConstant    = "missing repository catalog loader"
 	missingDirectoryBrowserErrorConstant = "missing directory browser"
 	missingAuditInspectorErrorConstant   = "missing audit inspector"
 	missingAuditChangeExecutorConstant   = "missing audit change executor"
@@ -37,15 +38,16 @@ const (
 	invalidAuditOperationCodeConstant    = "invalid_operation"
 )
 
-//go:embed ui
+//go:embed ui ui/assets/third_party/wunderbaum/wunderbaum.esm.min.js ui/assets/third_party/wunderbaum/wunderbaum.css
 var embeddedUIFiles embed.FS
 
 type serverRuntimeOptions struct {
-	address      string
-	repositories RepositoryCatalog
-	browseDirs   DirectoryBrowser
-	inspectAudit AuditInspector
-	applyAudit   AuditChangeExecutor
+	address          string
+	loadRepositories func(context.Context) RepositoryCatalog
+	browseDirs       DirectoryBrowser
+	inspectAudit     AuditInspector
+	applyAudit       AuditChangeExecutor
+	onListening      func(net.Addr) error
 }
 
 // Server hosts the embedded gix browser interface and JSON API.
@@ -55,6 +57,7 @@ type Server struct {
 	options         serverRuntimeOptions
 	indexHTML       []byte
 	operations      *auditOperationService
+	catalogSlot     chan struct{}
 	requestSequence atomic.Uint64
 }
 
@@ -93,10 +96,11 @@ func NewServer(options ServerOptions) (*Server, error) {
 	}
 
 	server := &Server{
-		engine:     engine,
-		options:    runtimeOptions,
-		indexHTML:  indexHTML,
-		operations: newAuditOperationService(runtimeOptions.applyAudit),
+		engine:      engine,
+		options:     runtimeOptions,
+		indexHTML:   indexHTML,
+		operations:  newAuditOperationService(runtimeOptions.applyAudit),
+		catalogSlot: make(chan struct{}, 1),
 	}
 	server.httpServer = &http.Server{
 		Addr:    runtimeOptions.address,
@@ -119,13 +123,15 @@ func (server *Server) Serve(listener net.Listener) error {
 
 // ListenAndServeContext starts the server on the configured address and shuts it down when the context is canceled.
 func (server *Server) ListenAndServeContext(executionContext context.Context) error {
-	if executionContext == nil {
-		executionContext = context.Background()
-	}
-
 	listener, listenError := net.Listen("tcp", server.httpServer.Addr)
 	if listenError != nil {
-		return listenError
+		return fmt.Errorf("bind web listener %s: %w", server.httpServer.Addr, listenError)
+	}
+	if announce := server.options.onListening; announce != nil {
+		if err := announce(listener.Addr()); err != nil {
+			announcementError := fmt.Errorf("announce web listener %s: %w", listener.Addr(), err)
+			return errors.Join(announcementError, listener.Close())
+		}
 	}
 	return server.serveContext(executionContext, listener)
 }
@@ -168,6 +174,9 @@ func newServerRuntimeOptions(options ServerOptions) (serverRuntimeOptions, error
 	if len(trimmedAddress) == 0 {
 		return serverRuntimeOptions{}, errors.New(missingServerAddressErrorConstant)
 	}
+	if options.LoadRepositories == nil {
+		return serverRuntimeOptions{}, errors.New(missingCatalogLoaderErrorConstant)
+	}
 	if options.BrowseDirectories == nil {
 		return serverRuntimeOptions{}, errors.New(missingDirectoryBrowserErrorConstant)
 	}
@@ -179,11 +188,12 @@ func newServerRuntimeOptions(options ServerOptions) (serverRuntimeOptions, error
 	}
 
 	return serverRuntimeOptions{
-		address:      trimmedAddress,
-		repositories: options.Repositories,
-		browseDirs:   options.BrowseDirectories,
-		inspectAudit: options.InspectAudit,
-		applyAudit:   options.ApplyAuditChanges,
+		address:          trimmedAddress,
+		loadRepositories: options.LoadRepositories,
+		browseDirs:       options.BrowseDirectories,
+		inspectAudit:     options.InspectAudit,
+		applyAudit:       options.ApplyAuditChanges,
+		onListening:      options.OnListening,
 	}, nil
 }
 
@@ -212,7 +222,27 @@ func (server *Server) registerRoutes(assetsFileSystem http.FileSystem) {
 }
 
 func (server *Server) handleRepositories(requestContext *gin.Context) {
-	requestContext.JSON(http.StatusOK, server.options.repositories)
+	catalog, err := server.loadCatalog(requestContext.Request.Context())
+	if err != nil {
+		server.writeError(requestContext, http.StatusServiceUnavailable, "catalog_unavailable", err.Error())
+		return
+	}
+	requestContext.JSON(http.StatusOK, catalog)
+}
+
+func (server *Server) loadCatalog(executionContext context.Context) (RepositoryCatalog, error) {
+	select {
+	case <-executionContext.Done():
+		return RepositoryCatalog{}, executionContext.Err()
+	case server.catalogSlot <- struct{}{}:
+	}
+	defer func() { <-server.catalogSlot }()
+
+	if err := executionContext.Err(); err != nil {
+		return RepositoryCatalog{}, err
+	}
+	catalog := server.options.loadRepositories(executionContext)
+	return catalog, executionContext.Err()
 }
 
 func (server *Server) handleBrowseDirectories(requestContext *gin.Context) {

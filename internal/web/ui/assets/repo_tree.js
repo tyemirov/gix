@@ -1,6 +1,6 @@
 // @ts-check
 
-import { Wunderbaum } from "./vendor/wunderbaum/wunderbaum.esm.min.js";
+import { Wunderbaum } from "./third_party/wunderbaum/wunderbaum.esm.min.js";
 import { loadDirectoryListing, loadRepositoryCatalog } from "./workspace_api.js";
 
 import {
@@ -35,8 +35,12 @@ export function setRepositoryTreeScopeChangeHandler(handler) {
   repositoryTreeScopeChangeHandler = typeof handler === "function" ? handler : () => {};
 }
 
-export async function loadInitialState() {
-  const repositoryCatalog = await loadRepositoryCatalog();
+/** @param {AbortSignal} signal */
+export async function loadInitialState(signal) {
+  const repositoryCatalog = await loadRepositoryCatalog(signal);
+  if (signal.aborted) {
+    return;
+  }
 
   state.repositoryCatalog = repositoryCatalog;
   state.repositories = repositoryCatalog.repositories.slice().sort(compareRepositories);
@@ -410,10 +414,15 @@ function buildFolderExplorerTreeModel(repositories, rootPaths) {
 
   const nodeIndex = new Map();
   const treeModel = [];
+  const launchRoots = configuredLaunchRoots();
 
   normalizedRootPaths.forEach((rootPath) => {
     const rootNode = ensureFolderExplorerRootNode(treeModel, nodeIndex, rootPath);
     populateLoadedFolderExplorerChildren(rootNode, nodeIndex);
+    if (launchRoots.length === 1 && parentDirectoryPath(launchRoots[0]) === rootPath) {
+      const launchRootNode = ensureFolderExplorerChildNode(rootNode, nodeIndex, launchRoots[0]);
+      populateLoadedFolderExplorerChildren(launchRootNode, nodeIndex);
+    }
   });
 
   repositories.forEach((repository) => {
@@ -697,7 +706,7 @@ async function ensureRepositoryTreeDirectoryDataLoaded() {
     return;
   }
 
-  const pathsToLoad = new Set(rootPaths);
+  const pathsToLoad = new Set([...rootPaths, ...configuredLaunchRoots()]);
   const selectedFolderPath = normalizeRepositoryTreePath(state.selectedFolderPath || "");
   if (selectedFolderPath) {
     rootPaths.forEach((rootPath) => {
@@ -723,6 +732,10 @@ async function ensureDirectoryFoldersLoaded(folderPath) {
   if (!normalizedFolderPath) {
     return;
   }
+  const launchRoots = configuredLaunchRoots();
+  if (launchRoots.length > 0 && !launchRoots.some((root) => repositoryTreePathWithin(root, normalizedFolderPath))) {
+    return;
+  }
 
   if (state.directoryFolders.has(normalizedFolderPath)) {
     return;
@@ -737,14 +750,21 @@ async function ensureDirectoryFoldersLoaded(folderPath) {
   const controller = new AbortController();
   const promise = (async () => {
     try {
-      const folders = await loadDirectoryListing(normalizedFolderPath, controller.signal);
+      const { folders, repository: listedRepository } = await loadDirectoryListing(normalizedFolderPath, controller.signal);
       if (controller.signal.aborted) {
         return;
       }
 
-      const childRepositories = folders.flatMap((folder) => folder.repository ? [folder.repository] : []);
+      const refreshListedRepository = launchRoots.includes(normalizedFolderPath);
+      const listedRepositories = folders.flatMap((folder) => folder.repository ? [folder.repository] : []);
+      if (refreshListedRepository && listedRepository) {
+        listedRepositories.push(listedRepository);
+      }
       const childrenByPath = new Map(folders.map((folder) => [folder.path, folder]));
       const removed = state.repositories.filter((repository) => {
+        if (repository.path === normalizedFolderPath) {
+          return refreshListedRepository && !listedRepository;
+        }
         const segments = relativeRepositoryTreeSegments(normalizedFolderPath, repository.path);
         if (segments.length === 0) {
           return false;
@@ -755,7 +775,7 @@ async function ensureDirectoryFoldersLoaded(folderPath) {
       const removedIDs = new Set(removed.map((repo) => repo.id));
       state.repositories = state.repositories.filter((repo) => !removedIDs.has(repo.id));
       state.checkedRepositoryIDs = state.checkedRepositoryIDs.filter((id) => !removedIDs.has(id));
-      mergeKnownRepositories(childRepositories);
+      mergeKnownRepositories(listedRepositories);
       elements.repoCount.textContent = String(state.repositories.filter(repositoryVisibleInTree).length);
       state.directoryFolders.set(normalizedFolderPath, folders);
       directoryErrors.delete(normalizedFolderPath);

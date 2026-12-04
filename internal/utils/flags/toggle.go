@@ -9,21 +9,20 @@ import (
 )
 
 const (
-	toggleTrueCanonicalValue               = "true"
-	toggleFalseCanonicalValue              = "false"
-	toggleYesLiteral                       = "yes"
-	toggleNoLiteral                        = "no"
-	toggleOnLiteral                        = "on"
-	toggleOffLiteral                       = "off"
-	toggleOneLiteral                       = "1"
-	toggleZeroLiteral                      = "0"
-	toggleTLiteral                         = "t"
-	toggleFLiteral                         = "f"
-	toggleYLiteral                         = "y"
-	toggleNLiteral                         = "n"
-	toggleParseErrorTemplate               = "invalid toggle value %q"
-	toggleArgumentTruePlaceholderConstant  = "<YES|no>"
-	toggleArgumentFalsePlaceholderConstant = "<yes|NO>"
+	toggleTrueCanonicalValue  = "true"
+	toggleFalseCanonicalValue = "false"
+	toggleYesLiteral          = "yes"
+	toggleNoLiteral           = "no"
+	toggleOnLiteral           = "on"
+	toggleOffLiteral          = "off"
+	toggleOneLiteral          = "1"
+	toggleZeroLiteral         = "0"
+	toggleTLiteral            = "t"
+	toggleFLiteral            = "f"
+	toggleYLiteral            = "y"
+	toggleNLiteral            = "n"
+	toggleParseErrorTemplate  = "invalid toggle value %q"
+	toggleUsageSuffix         = " (accepts =yes or =no)"
 )
 
 var (
@@ -59,6 +58,7 @@ func AddToggleFlag(flagSet *pflag.FlagSet, target *bool, name string, shorthand 
 	}
 
 	toggleValue := newToggleFlagValue(defaultValue, target)
+	usage = strings.TrimSpace(usage + toggleUsageSuffix)
 	if len(shorthand) > 0 {
 		flagSet.VarP(toggleValue, name, shorthand, usage)
 	} else {
@@ -70,24 +70,11 @@ func AddToggleFlag(flagSet *pflag.FlagSet, target *bool, name string, shorthand 
 		return
 	}
 	flag.NoOptDefVal = toggleTrueCanonicalValue
-	flag.Usage = formatToggleUsage(usage, defaultValue)
 
 	registerToggleFlag(name, shorthand)
 }
 
-func formatToggleUsage(description string, defaultValue bool) string {
-	placeholder := toggleArgumentFalsePlaceholderConstant
-	if defaultValue {
-		placeholder = toggleArgumentTruePlaceholderConstant
-	}
-	trimmed := strings.TrimSpace(description)
-	if len(trimmed) == 0 {
-		return fmt.Sprintf("`%s`", placeholder)
-	}
-	return fmt.Sprintf("`%s` %s", placeholder, trimmed)
-}
-
-// NormalizeToggleArguments rewrites toggle flag arguments so "--flag value" becomes "--flag=value" before parsing.
+// NormalizeToggleArguments attaches recognized separated values to their toggle flags.
 func NormalizeToggleArguments(arguments []string) []string {
 	if len(arguments) == 0 {
 		return nil
@@ -209,14 +196,7 @@ func normalizeToggleLong(current string, arguments []string, index int) (string,
 	if splitIndex >= 0 {
 		return current, 1
 	}
-	if index+1 >= len(arguments) {
-		return current, 1
-	}
-	nextValue := arguments[index+1]
-	if startsWithDash(nextValue) {
-		return current, 1
-	}
-	return current + "=" + nextValue, 2
+	return normalizeSeparatedToggleValue(current, arguments, index)
 }
 
 func normalizeToggleShort(current string, arguments []string, index int) (string, int) {
@@ -241,11 +221,15 @@ func normalizeToggleShort(current string, arguments []string, index int) (string
 	if splitIndex >= 0 {
 		return current, 1
 	}
+	return normalizeSeparatedToggleValue(current, arguments, index)
+}
+
+func normalizeSeparatedToggleValue(current string, arguments []string, index int) (string, int) {
 	if index+1 >= len(arguments) {
 		return current, 1
 	}
 	nextValue := arguments[index+1]
-	if startsWithDash(nextValue) {
+	if _, parseError := parseToggleValue(nextValue); parseError != nil {
 		return current, 1
 	}
 	return current + "=" + nextValue, 2
@@ -263,8 +247,4 @@ func isToggleShorthand(shorthand string) bool {
 	defer toggleFlagRegistryMutex.RUnlock()
 	_, exists := toggleFlagShorthands[shorthand]
 	return exists
-}
-
-func startsWithDash(value string) bool {
-	return strings.HasPrefix(value, "-")
 }

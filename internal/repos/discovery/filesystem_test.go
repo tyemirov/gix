@@ -1,6 +1,7 @@
 package discovery_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sort"
@@ -149,5 +150,17 @@ func TestFilesystemRepositoryDiscoveryReportsMissingRoot(t *testing.T) {
 	repositories, err := discoverer.DiscoverRepositories([]string{root, missing})
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.ErrorContains(t, err, missing)
+	require.Empty(t, repositories)
+}
+
+func TestFilesystemRepositoryDiscoveryHonorsCancellation(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, gitMetadataDirectoryName), repositoryDirectoryPermissions))
+	executionContext, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	repositories, err := discovery.NewFilesystemRepositoryDiscoverer().DiscoverRepositoriesContext(executionContext, []string{root})
+
+	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, repositories)
 }

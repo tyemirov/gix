@@ -196,7 +196,7 @@ gix init</code></pre>
           <p>The same CLI also audits repositories, aligns remotes, and runs declarative workflows across workspace roots.</p>
           <div class="usecase-grid">
             <article class="card"><h3>Audit repositories</h3><pre><code>gix audit --roots ~/Development
-gix --web --roots ~/Development</code></pre><p>Inspect audit results in the terminal or local browser workspace. Queue changes and apply the reviewed batch.</p></article>
+gix web --roots ~/Development</code></pre><p>Inspect audit results in the terminal or local browser workspace. Queue changes and apply the reviewed batch.</p></article>
             <article class="card"><h3>Normalize folders and remotes</h3><pre><code>gix folder rename --roots ~/Fleet --owner --yes
 gix remote update-to-canonical --roots ~/Fleet</code></pre><p>Align repository directories and canonical GitHub remotes across the selected roots.</p></article>
             <article class="card"><h3>Run a declared workflow</h3><pre><code>gix workflow configs/gitignore.yaml \

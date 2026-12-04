@@ -19,7 +19,9 @@ func TestWebHTTPPreservesLiteralRepositoryPaths(t *testing.T) {
 		return AuditChangeApplyResponse{}
 	})
 	server.options.browseDirs = func(_ context.Context, path string) DirectoryListing {
-		return DirectoryListing{Path: path}
+		return DirectoryListing{Path: path, Repository: &RepositoryDescriptor{
+			ID: "repository", Name: filepath.Base(path), Path: path,
+		}}
 	}
 	server.options.inspectAudit = func(_ context.Context, request AuditInspectionRequest) AuditInspectionResponse {
 		return AuditInspectionResponse{Roots: request.Roots, Rows: []AuditInspectionRow{{Path: request.Roots[0], AvailableActions: []AuditChangeKind{}}}}
@@ -33,6 +35,8 @@ func TestWebHTTPPreservesLiteralRepositoryPaths(t *testing.T) {
 	var listing DirectoryListing
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&listing))
 	require.Equal(t, selected, listing.Path)
+	require.NotNil(t, listing.Repository)
+	require.Equal(t, selected, listing.Repository.Path)
 	body, err := json.Marshal(AuditInspectionRequest{Roots: []string{selected}})
 	require.NoError(t, err)
 	inspectionResponse, err := listener.Client().Post(listener.URL+"/api/audit/inspections", "application/json", strings.NewReader(string(body)))

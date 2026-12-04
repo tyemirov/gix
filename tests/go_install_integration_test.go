@@ -3,6 +3,7 @@ package tests
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,14 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/chromedp"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/mod/module"
 	modzip "golang.org/x/mod/zip"
 )
 
 const (
-	goInstallModulePath = "github.com/tyemirov/gix"
-	goInstallVersion    = "v1.2.0"
+	goInstallModulePath            = "github.com/tyemirov/gix"
+	goInstallVersion               = "v1.2.0"
+	installedWebBrowserEnvironment = "GIX_TEST_BROWSER"
 )
 
 func TestGoInstallLatestReportsInstalledVersion(testInstance *testing.T) {
@@ -58,10 +61,11 @@ func TestGoInstallLatestReportsInstalledVersion(testInstance *testing.T) {
 	installOutput, installError := installCommand.CombinedOutput()
 	require.NoError(testInstance, installError, string(installOutput))
 
+	installedBinary := filepath.Join(installRoot, "bin", "gix")
 	configurationPath := writeCanonicalIntegrationConfiguration(testInstance)
 	versionCommand := exec.CommandContext(
 		executionContext,
-		filepath.Join(installRoot, "bin", "gix"),
+		installedBinary,
 		"--config",
 		configurationPath,
 		"version",
@@ -69,6 +73,53 @@ func TestGoInstallLatestReportsInstalledVersion(testInstance *testing.T) {
 	versionOutput, versionError := versionCommand.CombinedOutput()
 	require.NoError(testInstance, versionError, string(versionOutput))
 	require.Equal(testInstance, "gix version: "+goInstallVersion+"\n", string(versionOutput))
+
+	testInstance.Run("web workspace", func(testInstance *testing.T) {
+		verifyInstalledWebWorkspace(testInstance, installedBinary, configurationPath)
+	})
+}
+
+func verifyInstalledWebWorkspace(testInstance *testing.T, installedBinary, configurationPath string) {
+	testInstance.Helper()
+	launchRoot := filepath.Join(testInstance.TempDir(), "workspace")
+	const repositoryName = "installed-repository"
+	createGitRepository(testInstance, gitRepositoryOptions{Path: filepath.Join(launchRoot, repositoryName)})
+	listenPort := reserveFreeLoopbackPort(testInstance)
+	baseURL := fmt.Sprintf("http://%s:%d", webIntegrationListenHostConstant, listenPort)
+	command := exec.Command(installedBinary, "--config", configurationPath, "web", fmt.Sprintf(webIntegrationPortArgumentTemplateConstant, listenPort), "--roots", launchRoot)
+	command.Dir = testInstance.TempDir()
+	command.Env = buildCommandEnvironment(integrationCommandOptions{})
+	startLongRunningCommand(testInstance, command)
+	defer stopLongRunningCommand(testInstance, command)
+
+	waitForWebServerReady(testInstance, baseURL+webIntegrationIndexAssetPathConstant)
+	assertWebRuntimeAssets(testInstance, baseURL)
+	testInstance.Run("repository tree in Chrome", func(testInstance *testing.T) {
+		browserPath := os.Getenv(installedWebBrowserEnvironment)
+		if browserPath == "" {
+			testInstance.Skip("Set GIX_TEST_BROWSER to run the installed workspace in Chrome.")
+		}
+		allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
+			chromedp.ExecPath(browserPath),
+			chromedp.NoSandbox,
+			chromedp.Flag("disable-dev-shm-usage", true),
+			chromedp.Flag("host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"),
+		)
+		allocatorContext, cancelAllocator := chromedp.NewExecAllocator(testInstance.Context(), allocatorOptions...)
+		defer cancelAllocator()
+		browserContext, cancelBrowser := chromedp.NewContext(allocatorContext)
+		defer cancelBrowser()
+		startupContext, cancelStartup := context.WithTimeout(browserContext, 30*time.Second)
+		defer cancelStartup()
+		require.NoError(testInstance, chromedp.Run(startupContext,
+			chromedp.Navigate(baseURL),
+			chromedp.PollFunction(`(repositoryName) =>
+				document.querySelector("#repo-count")?.textContent.trim() === "1"
+				&& Array.from(document.querySelectorAll("#repo-tree .wb-title"))
+					.some(title => title.textContent.trim() === repositoryName && title.getClientRects().length > 0)`, nil,
+				chromedp.WithPollingArgs(repositoryName), chromedp.WithPollingTimeout(webIntegrationStartupTimeoutConstant)),
+		))
+	})
 }
 
 func copyTrackedModuleSource(testInstance *testing.T, repositoryRoot string) string {

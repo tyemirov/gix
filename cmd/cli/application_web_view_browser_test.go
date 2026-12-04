@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -54,13 +55,102 @@ func TestWebInterfaceBrowserRecoversCatalogOnReconnect(t *testing.T) {
 	waitForRepositoryTreeState(t, browserContext, []string{"workspace", "example"}, nil, "example")
 }
 
+func TestWebInterfaceBrowserRendersCatalogBeforeFolderReadsFinish(t *testing.T) {
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	repository := web.RepositoryDescriptor{
+		ID: "repo", Name: "example", Path: filepath.Join(workspace, "example"),
+	}
+	folderReads := make(chan struct{}, 1)
+	finishFolderReads := make(chan struct{})
+	server, err := web.NewServer(web.ServerOptions{
+		Address: testServerAddressConstant,
+		LoadRepositories: func(context.Context) web.RepositoryCatalog {
+			return web.RepositoryCatalog{
+				LaunchPath: workspace, ExplorerRoot: workspace, Repositories: []web.RepositoryDescriptor{repository},
+			}
+		},
+		BrowseDirectories: func(ctx context.Context, path string) web.DirectoryListing {
+			select {
+			case folderReads <- struct{}{}:
+			default:
+			}
+			select {
+			case <-finishFolderReads:
+			case <-ctx.Done():
+			}
+			return web.DirectoryListing{Path: path}
+		},
+		InspectAudit: func(_ context.Context, request web.AuditInspectionRequest) web.AuditInspectionResponse {
+			return web.AuditInspectionResponse{Roots: request.Roots}
+		},
+		ApplyAuditChanges: func(context.Context, web.AuditChangeApplyRequest) web.AuditChangeApplyResponse {
+			return web.AuditChangeApplyResponse{}
+		},
+	})
+	require.NoError(t, err)
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	defer close(finishFolderReads)
+
+	browserContext := newBrowserTestContext(t)
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Navigate(httpServer.URL)))
+	select {
+	case <-folderReads:
+	case <-browserContext.Done():
+		t.Fatal("workspace did not request a folder listing")
+	}
+	waitForRepositoryTreeState(t, browserContext, []string{"workspace", "example"}, nil, "workspace")
+}
+
+func TestWebInterfaceBrowserCancelsInitialCatalogOnPageHide(t *testing.T) {
+	catalogStarted := make(chan struct{}, 1)
+	catalogCanceled := make(chan struct{}, 1)
+	server, err := web.NewServer(web.ServerOptions{
+		Address: testServerAddressConstant,
+		LoadRepositories: func(ctx context.Context) web.RepositoryCatalog {
+			catalogStarted <- struct{}{}
+			<-ctx.Done()
+			catalogCanceled <- struct{}{}
+			return web.RepositoryCatalog{}
+		},
+		BrowseDirectories: func(context.Context, string) web.DirectoryListing {
+			return web.DirectoryListing{}
+		},
+		InspectAudit: func(context.Context, web.AuditInspectionRequest) web.AuditInspectionResponse {
+			return web.AuditInspectionResponse{}
+		},
+		ApplyAuditChanges: func(context.Context, web.AuditChangeApplyRequest) web.AuditChangeApplyResponse {
+			return web.AuditChangeApplyResponse{}
+		},
+	})
+	require.NoError(t, err)
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	browserContext := newBrowserTestContext(t)
+	defer chromedp.Cancel(browserContext)
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Navigate(httpServer.URL)))
+	select {
+	case <-catalogStarted:
+	case <-browserContext.Done():
+		t.Fatal("workspace did not request the catalog")
+	}
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Evaluate("window.dispatchEvent(new Event('pagehide'))", nil)))
+	select {
+	case <-catalogCanceled:
+	case <-browserContext.Done():
+		t.Fatal("page hide did not cancel the catalog request")
+	}
+}
+
 func TestWebInterfaceBrowserRecoversFolderListingOnReconnect(t *testing.T) {
 	workspace := filepath.Join(t.TempDir(), "workspace")
 	repoPath := filepath.Join(workspace, "example")
 	var reads atomic.Int32
 	server, err := web.NewServer(web.ServerOptions{
-		Address:      testServerAddressConstant,
-		Repositories: web.RepositoryCatalog{LaunchPath: workspace, ExplorerRoot: workspace},
+		Address: testServerAddressConstant,
+		LoadRepositories: func(context.Context) web.RepositoryCatalog {
+			return web.RepositoryCatalog{LaunchPath: workspace, ExplorerRoot: workspace}
+		},
 		BrowseDirectories: func(_ context.Context, path string) web.DirectoryListing {
 			if path != workspace {
 				return web.DirectoryListing{Path: path}
@@ -90,6 +180,91 @@ func TestWebInterfaceBrowserRecoversFolderListingOnReconnect(t *testing.T) {
 	require.GreaterOrEqual(t, reads.Load(), int32(2))
 }
 
+func TestWebInterfaceBrowserRevalidatesConfiguredRootRepository(t *testing.T) {
+	fleet := t.TempDir()
+	workspace := filepath.Join(fleet, "workspace")
+	require.NoError(t, os.Mkdir(workspace, 0o755))
+	fixture, _ := newBrowserTestServerWithOptions(t, fleet, []string{workspace},
+		func(_ context.Context, request web.AuditInspectionRequest) web.AuditInspectionResponse {
+			return web.AuditInspectionResponse{Roots: request.Roots}
+		}, nil)
+	defer fixture.Close()
+	var ancestorReads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/api/folders" && request.URL.Query().Get("path") == fleet {
+			ancestorReads.Add(1)
+		}
+		fixture.Config.Handler.ServeHTTP(writer, request)
+	}))
+	defer server.Close()
+
+	const workspaceCheckbox = "[data-repo-tree-checkbox='workspace']"
+	browserContext := newBrowserTestContext(t)
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Navigate(server.URL)))
+	waitForRepositoryTreeState(t, browserContext, []string{"workspace"}, nil, "workspace")
+	count, err := readTextContent(browserContext, repoCountSelectorConstant)
+	require.NoError(t, err)
+	require.Equal(t, "0", count)
+	checkboxExists, err := readSelectorExists(browserContext, workspaceCheckbox)
+	require.NoError(t, err)
+	require.False(t, checkboxExists)
+
+	createTestRepository(t, workspace)
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Evaluate("window.dispatchEvent(new Event('online'))", nil)))
+	require.Eventually(t, func() bool {
+		count, err := readTextContent(browserContext, repoCountSelectorConstant)
+		return err == nil && count == "1"
+	}, browserReadyTimeoutConstant, browserReadyPollIntervalConstant, "the configured root did not become a repository")
+	require.NoError(t, chromedp.Run(browserContext,
+		chromedp.Click(workspaceCheckbox, chromedp.ByQuery),
+		chromedp.WaitVisible(workspaceCheckbox+`[aria-checked="true"]`, chromedp.ByQuery),
+	))
+
+	require.NoError(t, os.Rename(filepath.Join(workspace, ".git"), filepath.Join(t.TempDir(), "git-metadata")))
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Evaluate("window.dispatchEvent(new Event('online'))", nil)))
+	require.Eventually(t, func() bool {
+		count, err := readTextContent(browserContext, repoCountSelectorConstant)
+		return err == nil && count == "0"
+	}, browserReadyTimeoutConstant, browserReadyPollIntervalConstant, "the configured root is still counted as a repository")
+	require.Eventually(t, func() bool {
+		exists, err := readSelectorExists(browserContext, workspaceCheckbox)
+		return err == nil && !exists
+	}, browserReadyTimeoutConstant, browserReadyPollIntervalConstant, "the configured root still has a repository checkbox")
+	waitForRepositoryTreeState(t, browserContext, []string{"workspace"}, nil, "workspace")
+	waitForAuditRoots(t, browserContext, []string{workspace})
+	require.Zero(t, ancestorReads.Load())
+}
+
+func TestWebInterfaceBrowserPreservesCheckedRepositoryInOtherConfiguredRoot(t *testing.T) {
+	fleet := t.TempDir()
+	first := createTestRepository(t, filepath.Join(fleet, "first"))
+	second := createTestRepository(t, filepath.Join(fleet, "second"))
+	server, _ := newBrowserTestServerWithOptions(t, fleet, []string{first, second},
+		func(_ context.Context, request web.AuditInspectionRequest) web.AuditInspectionResponse {
+			return web.AuditInspectionResponse{Roots: request.Roots}
+		}, nil)
+	defer server.Close()
+
+	const firstCheckbox = "[data-repo-tree-checkbox='first']"
+	const secondCheckbox = "[data-repo-tree-checkbox='second']"
+	browserContext := newBrowserTestContext(t)
+	require.NoError(t, chromedp.Run(browserContext,
+		chromedp.Navigate(server.URL),
+		chromedp.Click(firstCheckbox, chromedp.ByQuery),
+		chromedp.Click(secondCheckbox, chromedp.ByQuery),
+	))
+	waitForAuditRoots(t, browserContext, []string{first, second})
+
+	require.NoError(t, os.Rename(filepath.Join(first, ".git"), filepath.Join(t.TempDir(), "git-metadata")))
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Evaluate("window.dispatchEvent(new Event('online'))", nil)))
+	require.Eventually(t, func() bool {
+		exists, err := readSelectorExists(browserContext, firstCheckbox)
+		return err == nil && !exists
+	}, browserReadyTimeoutConstant, browserReadyPollIntervalConstant, "the removed repository still has a checkbox")
+	waitForAuditRoots(t, browserContext, []string{second})
+	require.NoError(t, chromedp.Run(browserContext, chromedp.WaitVisible(secondCheckbox+`[aria-checked="true"]`, chromedp.ByQuery)))
+}
+
 func TestWebInterfaceBrowserPrunesDeletedFolderDescendants(t *testing.T) {
 	workspace := filepath.Join(t.TempDir(), "workspace")
 	folder := filepath.Join(workspace, "unused")
@@ -97,8 +272,10 @@ func TestWebInterfaceBrowserPrunesDeletedFolderDescendants(t *testing.T) {
 	var deleted atomic.Bool
 	server, err := web.NewServer(web.ServerOptions{
 		Address: testServerAddressConstant,
-		Repositories: web.RepositoryCatalog{
-			LaunchPath: workspace, ExplorerRoot: workspace, Repositories: []web.RepositoryDescriptor{repository},
+		LoadRepositories: func(context.Context) web.RepositoryCatalog {
+			return web.RepositoryCatalog{
+				LaunchPath: workspace, ExplorerRoot: workspace, Repositories: []web.RepositoryDescriptor{repository},
+			}
 		},
 		BrowseDirectories: func(_ context.Context, path string) web.DirectoryListing {
 			listing := web.DirectoryListing{Path: path}
