@@ -35,6 +35,8 @@ Apply queue submits the reviewed options and records the current inspection scop
 
 ## HTTP resources and retries
 
+The browser reads `GET /api/folders?path=...` for the configured roots and folders within them. The response lists immediate child folders that contain repositories and includes a `repository` descriptor when the requested directory itself is a Git repository.
+
 The browser reads inspections through `POST /api/audit/inspections`. Inspection failures return a typed error with a code, message, and request identifier. Failed worktree or remote reads stop the inspection with repository context.
 
 The browser creates a mutation operation with `POST /api/audit/operations` and an `Idempotency-Key` header. The server validates the complete request before execution and serializes mutation operations. Request bodies have a 1 MiB size limit.
