@@ -16,6 +16,17 @@ type AuditInspector func(context.Context, AuditInspectionRequest) AuditInspectio
 // AuditChangeExecutor applies a validated batch of queued audit changes.
 type AuditChangeExecutor func(context.Context, AuditChangeApplyRequest) AuditChangeApplyResponse
 
+// AuditPathTarget keeps the selected path and the physical path affected by the audit.
+// For deletion, PhysicalPath resolves the parent directory and keeps the selected entry name.
+type AuditPathTarget struct {
+	Path         string
+	PhysicalPath string
+	Kind         AuditChangeKind
+}
+
+// AuditPathAuthorizer authorizes the physical targets before their batch is dispatched.
+type AuditPathAuthorizer func(context.Context, []AuditPathTarget) error
+
 // ServerOptions configures the local web server.
 type ServerOptions struct {
 	Address             string
@@ -24,7 +35,7 @@ type ServerOptions struct {
 	BrowseDirectories   DirectoryBrowser
 	InspectAudit        AuditInspector
 	ApplyAuditChanges   AuditChangeExecutor
-	AuthorizeAuditPaths func(context.Context, []string) error
+	AuthorizeAuditPaths AuditPathAuthorizer
 	PlanOperation       func(context.Context, OperationPlanRequest) ([]OperationPlanTarget, error)
 	InspectCheckout     func(context.Context, string) (CheckoutDetails, error)
 	// OnListening receives the address bound by ListenAndServeContext before it serves requests.
@@ -187,6 +198,8 @@ type AuditQueuedChange struct {
 	TargetProtocol string          `json:"target_protocol,omitempty"`
 	SyncStrategy   string          `json:"sync_strategy,omitempty"`
 	ConfirmDelete  bool            `json:"confirm_delete,omitempty"`
+	deletion       *auditDeletion
+	checkout       *auditCheckout
 }
 
 // AuditChangeApplyRequest captures one queued apply request.

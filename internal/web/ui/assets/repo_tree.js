@@ -33,7 +33,6 @@ const directoryErrors = new Map();
 let directoryGeneration = 0;
 /** @type {AbortController | null} */
 let catalogController = null;
-let catalogLoaded = false;
 let catalogError = "";
 let treeRenderSequence = 0;
 let renderedTreeSource = "";
@@ -59,8 +58,12 @@ export async function loadInitialRepositoryScope(signal) {
   state.activeRepositoryTreeKey = state.selectedFolderPath ? repositoryTreeFolderKey(state.selectedFolderPath) : "";
 }
 
-export async function loadRepositoryTreeCatalog() {
-  if (catalogLoaded || catalogController) {
+export function loadRepositoryTreeData() {
+  return Promise.all([loadRepositoryTreeDirectories(), loadRepositoryTreeCatalog()]);
+}
+
+async function loadRepositoryTreeCatalog() {
+  if (catalogController) {
     return;
   }
   const controller = new AbortController();
@@ -69,44 +72,86 @@ export async function loadRepositoryTreeCatalog() {
   catalogError = "";
   renderRepositoryTreeStatus();
   try {
-    const repositories = await loadRepositoryCatalog(controller.signal);
-    if (controller.signal.aborted) {
-      return;
+    const repositories = await loadRepositoryCatalog(controller.signal).catch((error) => {
+      if (!controller.signal.aborted) {
+        catalogError = `Could not load the full repository catalog. ${error.message}`;
+      }
+      return null;
+    });
+    if (!controller.signal.aborted && repositories) {
+      await reconcileRepositoryCatalog(repositories, startingGeneration, controller.signal);
     }
-
-    reconcileRepositoryCatalog(repositories, startingGeneration);
-    catalogLoaded = true;
-  } catch (error) {
-    if (!controller.signal.aborted) {
-      catalogError = `Could not load the full repository catalog. ${error.message}`;
-    }
-    return;
   } finally {
     if (catalogController === controller) {
       catalogController = null;
       renderRepositoryTreeStatus();
     }
   }
-  await renderRepositoryTree();
 }
 
-/** @param {import("./shared.js").RepositoryDescriptor[]} repositories @param {number} startingGeneration */
-function reconcileRepositoryCatalog(repositories, startingGeneration) {
-  // Directory reads from this scan or a later refresh take precedence over the catalog.
-  const freshEvidence = [...directoryListings].filter(([, listing]) => listing.generation >= startingGeneration);
-  const listings = new Map(freshEvidence);
+/**
+ * @param {import("./shared.js").RepositoryDescriptor[]} repositories
+ * @param {number} startingGeneration
+ * @param {AbortSignal} signal
+ */
+async function reconcileRepositoryCatalog(repositories, startingGeneration, signal) {
+  const listings = directoryListingsForGeneration(startingGeneration);
   const catalogPaths = new Set(repositories.map((repository) => repository.path));
   const scanRoots = explorerRootPaths();
   const withinScanScope = (path) => scanRoots.some((root) => repositoryTreePathWithin(root, path));
+  const catalogOmissions = state.repositories
+    .map(({ path }) => path)
+    .filter((path) => withinScanScope(path) && !catalogPaths.has(path) && !repositoryPresentInListings(path, listings));
+  const pending = pendingOmissionEvidence(catalogOmissions);
+  const removals = new Set(catalogOmissions.filter((path) => !pending.paths.has(path)));
+
   for (const [directory, listing] of directoryListings) {
     if (listing.generation < startingGeneration && withinScanScope(directory)) {
       directoryListings.delete(directory);
     }
   }
-  pruneKnownRepositories((path) => withinScanScope(path) && !catalogPaths.has(path) && !repositoryPresentInListings(path, listings));
+  pruneKnownRepositories((path) => removals.has(path));
+  const freshEvidence = [...listings];
   const catalogUpdates = repositories.filter(({ path }) => !repositoryPresentInListings(path, listings)
     && freshEvidence.every(([directory, listing]) => !repositoryMissingFromListing(path, directory, listing)));
   mergeKnownRepositories(catalogUpdates);
+  await renderRepositoryTree();
+
+  if (pending.reads.size) {
+    await Promise.all(pending.reads);
+    if (!signal.aborted) {
+      const refreshedListings = directoryListingsForGeneration(startingGeneration);
+      pruneKnownRepositories((path) => pending.paths.has(path) && !repositoryPresentInListings(path, refreshedListings));
+      await renderRepositoryTree();
+    }
+  }
+}
+
+/** @param {number} generation */
+function directoryListingsForGeneration(generation) {
+  return new Map([...directoryListings].filter(([, listing]) => listing.generation === generation));
+}
+
+/** @param {string[]} paths */
+function pendingOmissionEvidence(paths) {
+  // A pending direct listing can confirm a checkout's presence and keep its check.
+  const configured = new Set(configuredLaunchRoots());
+  const deferred = new Set();
+  const reads = new Set();
+  for (const path of paths) {
+    const directories = [parentDirectoryPath(path)];
+    if (configured.has(path)) {
+      directories.push(path);
+    }
+    for (const directory of directories) {
+      const pending = pendingDirectoryLoads.get(directory);
+      if (pending) {
+        deferred.add(path);
+        reads.add(pending.promise);
+      }
+    }
+  }
+  return { paths: deferred, reads };
 }
 
 export async function renderRepositoryTree() {
@@ -167,12 +212,11 @@ function cancelDirectoryReads() {
   pendingDirectoryLoads.clear();
 }
 
-export async function revalidateRepositoryTree() {
-  cancelDirectoryReads();
+export function revalidateRepositoryTree() {
+  cancelRepositoryTreeReads();
   directoryGeneration += 1;
   directoryErrors.clear();
-  renderRepositoryTreeStatus();
-  await loadRepositoryTreeDirectories();
+  return loadRepositoryTreeData();
 }
 
 function renderRepositoryTreeStatus() {
@@ -799,7 +843,7 @@ function repositoryTreeNodeFolderPath(nodeData) {
   return normalizeRepositoryTreePath(String(nodeData?.absolute_path || nodeData?.path || ""));
 }
 
-export async function loadRepositoryTreeDirectories() {
+async function loadRepositoryTreeDirectories() {
   const rootPaths = repositoryTreeRootPaths();
   if (rootPaths.length === 0) {
     return;

@@ -50,7 +50,7 @@ type serverRuntimeOptions struct {
 	browseDirs       DirectoryBrowser
 	inspectAudit     AuditInspector
 	applyAudit       AuditChangeExecutor
-	authorizeAudit   func(context.Context, []string) error
+	authorizeAudit   AuditPathAuthorizer
 	planOperation    func(context.Context, OperationPlanRequest) ([]OperationPlanTarget, error)
 	inspectCheckout  func(context.Context, string) (CheckoutDetails, error)
 	onListening      func(net.Addr) error
@@ -305,7 +305,11 @@ func (server *Server) handleInspectAudit(requestContext *gin.Context) {
 	}
 	ctx := requestContext.Request.Context()
 	if authorize := server.options.authorizeAudit; authorize != nil {
-		if err := authorize(ctx, request.Roots); err != nil {
+		targets, err := resolveAuditInspectionTargets(ctx, request.Roots)
+		if err == nil {
+			err = authorize(ctx, targets)
+		}
+		if err != nil {
 			server.writeCheckoutError(requestContext, "audit_scope_rejected", err)
 			return
 		}

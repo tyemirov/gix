@@ -8,8 +8,7 @@ import {
   explorerRootPaths,
   filterRepositoryTree,
   loadInitialRepositoryScope,
-  loadRepositoryTreeCatalog,
-  loadRepositoryTreeDirectories,
+  loadRepositoryTreeData,
   renderRepositoryTree,
   revalidateRepositoryTree,
   renderSelectedCheckoutInTree,
@@ -113,8 +112,7 @@ async function openWorkspace() {
     if (controller.signal.aborted) {
       return;
     }
-    void loadRepositoryTreeDirectories();
-    void loadRepositoryTreeCatalog();
+    void loadRepositoryTreeData();
   } catch (error) {
     if (!controller.signal.aborted) {
       reportBootstrapFailure(error);
@@ -127,12 +125,11 @@ async function openWorkspace() {
 }
 
 function revalidateWorkspace() {
-  if (!state.repositoryScope) {
+  if (workspaceOpenController || !state.repositoryScope) {
     void openWorkspace();
     return;
   }
   void revalidateRepositoryTree();
-  void loadRepositoryTreeCatalog();
   revalidateActiveView();
 }
 

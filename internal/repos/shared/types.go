@@ -37,7 +37,7 @@ var (
 	ErrBranchNameInvalid            = errors.New("branch name invalid")
 	ErrRemoteProtocolInvalid        = errors.New("remote protocol invalid")
 	ownerSlugPattern                = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
-	repositoryNamePattern           = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	repositoryNamePattern           = regexp.MustCompile(`^\.*[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	remoteNamePattern               = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	branchWhitespaceCharacters      = " \t\n\r"
 )

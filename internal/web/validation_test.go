@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,6 +51,13 @@ func TestAuditChangeBatchRejectsDeletionOverlapAndPathAliases(t *testing.T) {
 				{ID: "delete", Kind: AuditChangeKindDeleteFolder, Path: repository, ConfirmDelete: true},
 			},
 		},
+		{
+			name: "same deletion through an intermediate symlink",
+			changes: []AuditQueuedChange{
+				{ID: "direct", Kind: AuditChangeKindDeleteFolder, Path: child, ConfirmDelete: true},
+				{ID: "alias", Kind: AuditChangeKindDeleteFolder, Path: filepath.Join(alias, "nested"), ConfirmDelete: true},
+			},
+		},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			server := operationTestServer(t, func(context.Context, AuditChangeApplyRequest) AuditChangeApplyResponse {
@@ -73,14 +81,49 @@ func TestAuditChangeValidationPreservesSymlinkDeletionTarget(t *testing.T) {
 	link := filepath.Join(root, "selected-link")
 	require.NoError(t, os.Symlink(target, link))
 	server := operationTestServer(t, func(_ context.Context, request AuditChangeApplyRequest) AuditChangeApplyResponse {
-		require.Len(t, request.Changes, 1)
+		require.Len(t, request.Changes, 2)
 		require.Equal(t, link, request.Changes[0].Path)
+		require.Equal(t, target, request.Changes[1].Path)
 		return AuditChangeApplyResponse{}
 	})
 	body, err := json.Marshal(AuditChangeApplyRequest{
-		Changes: []AuditQueuedChange{{ID: "link", Kind: AuditChangeKindDeleteFolder, Path: link, ConfirmDelete: true}},
+		Changes: []AuditQueuedChange{
+			{ID: "link", Kind: AuditChangeKindDeleteFolder, Path: link, ConfirmDelete: true},
+			{ID: "target", Kind: AuditChangeKindCommitChanges, Path: target},
+		},
 	})
 	require.NoError(t, err)
 	response := operationRequest(server, t.Context(), "delete-link", string(body))
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+}
+
+func TestAuditChangeBatchUsesDirectoryIdentityForDeletionOverlap(t *testing.T) {
+	root := t.TempDir()
+	deletion := filepath.Join(root, "Parent")
+	require.NoError(t, os.MkdirAll(filepath.Join(deletion, "nested"), 0o755))
+	otherSpelling := filepath.Join(root, "parent")
+	pendingChange := filepath.Join(otherSpelling, "nested")
+	_, statError := os.Stat(otherSpelling)
+	status := http.StatusUnprocessableEntity
+	if errors.Is(statError, os.ErrNotExist) {
+		// A case-sensitive volume gives the two spellings different directory entries.
+		require.NoError(t, os.MkdirAll(pendingChange, 0o755))
+		status = http.StatusCreated
+	} else {
+		require.NoError(t, statError)
+	}
+
+	var dispatched bool
+	server := operationTestServer(t, func(context.Context, AuditChangeApplyRequest) AuditChangeApplyResponse {
+		dispatched = true
+		return AuditChangeApplyResponse{}
+	})
+	body, err := json.Marshal(AuditChangeApplyRequest{Changes: []AuditQueuedChange{
+		{ID: "commit", Kind: AuditChangeKindCommitChanges, Path: pendingChange},
+		{ID: "delete", Kind: AuditChangeKindDeleteFolder, Path: deletion, ConfirmDelete: true},
+	}})
+	require.NoError(t, err)
+	response := operationRequest(server, t.Context(), "case-spellings", string(body))
+	require.Equal(t, status, response.Code, response.Body.String())
+	require.Equal(t, status == http.StatusCreated, dispatched)
 }

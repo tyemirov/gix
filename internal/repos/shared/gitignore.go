@@ -3,7 +3,10 @@ package shared
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/tyemirov/gix/internal/execshell"
@@ -90,6 +93,66 @@ func ignoredPathMatchesCandidate(ignoredPath string, candidatePath string, inclu
 
 func normalizeIgnoredGitPath(gitPath string) string {
 	return strings.Trim(strings.ReplaceAll(gitPath, "\\", "/"), "/")
+}
+
+// FilterIgnoredRepositoriesInFolders also considers checkouts enclosing the selected folders.
+// Those enclosing checkouts provide ignore context without becoming operation targets.
+func FilterIgnoredRepositoriesInFolders(ctx context.Context, executor GitExecutor, repositoryPaths, folders []string) ([]string, error) {
+	if len(repositoryPaths) == 0 {
+		return repositoryPaths, nil
+	}
+	targets := make(map[string]struct{}, len(repositoryPaths))
+	for _, path := range repositoryPaths {
+		targets[filepath.Clean(path)] = struct{}{}
+	}
+	withContext := slices.Clone(repositoryPaths)
+	seen := make(map[string]struct{})
+	for _, folder := range folders {
+		for directory := folder; ; {
+			result, err := executor.ExecuteGit(ctx, execshell.CommandDetails{
+				Arguments:            []string{"rev-parse", "--show-toplevel"},
+				WorkingDirectory:     directory,
+				EnvironmentVariables: map[string]string{"LC_ALL": "C", "LANGUAGE": "C"},
+			})
+			if isNotGitRepositoryError(err) {
+				break
+			}
+			if err != nil {
+				return nil, fmt.Errorf("find enclosing worktree at %q: %w", directory, err)
+			}
+			root := strings.TrimSuffix(result.StandardOutput, "\n")
+			if runtime.GOOS == "windows" {
+				root = strings.TrimSuffix(root, "\r")
+			}
+			if !filepath.IsAbs(root) {
+				return nil, fmt.Errorf("expected an absolute worktree root at %q", directory)
+			}
+			root = filepath.Clean(root)
+			relative, err := filepath.Rel(root, directory)
+			if err != nil || !filepath.IsLocal(relative) {
+				break
+			}
+			if _, exists := seen[root]; exists {
+				break
+			}
+			seen[root] = struct{}{}
+			if _, target := targets[root]; !target {
+				withContext = append(withContext, root)
+			}
+			directory = filepath.Dir(root)
+			if directory == root {
+				break
+			}
+		}
+	}
+	filtered, err := FilterIgnoredRepositories(ctx, executor, withContext)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(filtered, func(path string) bool {
+		_, target := targets[filepath.Clean(path)]
+		return !target
+	}), nil
 }
 
 // FilterIgnoredRepositories removes repositories ignored by ancestor worktrees according to gitignore rules.

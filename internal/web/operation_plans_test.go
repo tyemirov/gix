@@ -101,6 +101,57 @@ func TestRepositoryOperationCanceledAfterPlanExpiresReturnsMissingPlan(t *testin
 	require.Empty(t, service.byKey)
 }
 
+func TestRepositoryOperationCanceledWhileQueuedConsumesPlan(t *testing.T) {
+	service := newOperationService(nil, nil, time.Now)
+	plan := service.storePlan(AuditChangeKindConvertProtocol, []OperationPlanTarget{
+		{Path: t.TempDir(), Status: OperationPlanReady, Apply: func(context.Context) error {
+			t.Error("canceled plan reached execution")
+			return nil
+		}},
+	})
+	service.gate <- struct{}{}
+	queuedContext, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	request := operationSubmission{PlanID: plan.ID}
+	type applyResult struct {
+		response AuditChangeApplyResponse
+		status   int
+		err      error
+	}
+	finished := make(chan applyResult, 1)
+	go func() {
+		response, status, err := service.apply(queuedContext, "submitted", request)
+		finished <- applyResult{response, status, err}
+	}()
+	require.Eventually(t, func() bool {
+		service.mu.Lock()
+		defer service.mu.Unlock()
+		return service.byKey["submitted"] != nil
+	}, time.Second, time.Millisecond)
+	cancel()
+	first := <-finished
+	require.NoError(t, first.err)
+	require.Equal(t, http.StatusRequestTimeout, first.status)
+	require.NotEmpty(t, first.response.OperationID)
+	require.Equal(t, "canceled", first.response.Status)
+	require.Len(t, first.response.Results, 1)
+	require.Equal(t, "skipped", first.response.Results[0].Status)
+	require.Equal(t, plan.Targets[0].Path, first.response.Results[0].Path)
+
+	replay, status, err := service.apply(t.Context(), "submitted", request)
+	require.NoError(t, err)
+	require.Equal(t, first.status, status)
+	require.Equal(t, first.response, replay)
+	<-service.gate
+
+	for _, ctx := range []context.Context{t.Context(), queuedContext} {
+		response, status, err := service.apply(ctx, "unreviewed-retry", request)
+		require.ErrorContains(t, err, "already submitted")
+		require.Equal(t, http.StatusConflict, status)
+		require.Empty(t, response.OperationID)
+	}
+}
+
 func sendRepositoryOperationRequest(server *Server, path, key, body string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")

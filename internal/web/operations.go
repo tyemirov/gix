@@ -40,11 +40,11 @@ type operationService struct {
 	plans          map[string]storedOperationPlan
 	gate           chan struct{}
 	execute        AuditChangeExecutor
-	authorizeAudit func(context.Context, []string) error
+	authorizeAudit AuditPathAuthorizer
 	now            func() time.Time
 }
 
-func newOperationService(execute AuditChangeExecutor, authorizeAudit func(context.Context, []string) error, now func() time.Time) *operationService {
+func newOperationService(execute AuditChangeExecutor, authorizeAudit AuditPathAuthorizer, now func() time.Time) *operationService {
 	return &operationService{
 		byKey:          make(map[string]*auditOperationRecord),
 		byID:           make(map[string]*auditOperationRecord),
@@ -116,29 +116,34 @@ func (service *operationService) executeSerialized(ctx context.Context, request 
 		}
 		response = runOperationPlan(ctx, plan)
 	} else {
-		validationError := validateAuditChangePaths(ctx, request.AuditChangeApplyRequest)
+		prepared, status, err := service.prepareAuditChanges(ctx, request.AuditChangeApplyRequest)
 		if err := ctx.Err(); err != nil {
 			return service.canceledOperation(request, err)
 		}
-		if validationError != nil {
-			return AuditChangeApplyResponse{}, http.StatusUnprocessableEntity, validationError
+		if err != nil {
+			return AuditChangeApplyResponse{}, status, err
 		}
-		if service.authorizeAudit != nil {
-			paths := make([]string, len(request.Changes))
-			for index, change := range request.Changes {
-				paths[index] = change.Path
-			}
-			if err := service.authorizeAudit(ctx, paths); err != nil {
-				if ctx.Err() != nil {
-					return service.canceledOperation(request, ctx.Err())
-				}
-				return AuditChangeApplyResponse{}, checkoutErrorStatus(err), err
-			}
-		}
-		response = service.execute(ctx, request.AuditChangeApplyRequest)
+		response = service.execute(ctx, prepared)
 	}
 	status := completedOperationStatus(ctx, &response)
 	return response, status, nil
+}
+
+func (service *operationService) prepareAuditChanges(ctx context.Context, request AuditChangeApplyRequest) (AuditChangeApplyRequest, int, error) {
+	targets, err := validateAuditChangePaths(ctx, request)
+	if err != nil {
+		return AuditChangeApplyRequest{}, http.StatusUnprocessableEntity, err
+	}
+	if service.authorizeAudit != nil {
+		if err := service.authorizeAudit(ctx, targets); err != nil {
+			return AuditChangeApplyRequest{}, checkoutErrorStatus(err), err
+		}
+	}
+	prepared, err := bindAuditChanges(ctx, request, targets)
+	if err != nil {
+		return AuditChangeApplyRequest{}, checkoutErrorStatus(err), err
+	}
+	return prepared, 0, nil
 }
 
 func completedOperationStatus(ctx context.Context, response *AuditChangeApplyResponse) int {
@@ -163,9 +168,9 @@ func completedOperationStatus(ctx context.Context, response *AuditChangeApplyRes
 func (service *operationService) canceledOperation(request operationSubmission, err error) (AuditChangeApplyResponse, int, error) {
 	response := AuditChangeApplyResponse{Status: "canceled"}
 	if request.PlanID != "" {
-		plan, ok := service.readPlan(request.PlanID)
-		if !ok {
-			return AuditChangeApplyResponse{}, http.StatusNotFound, errOperationPlanMissing
+		plan, status, submitError := service.submitPlan(request.PlanID)
+		if submitError != nil {
+			return AuditChangeApplyResponse{}, status, submitError
 		}
 		for index, target := range plan.Targets {
 			result := plannedTargetResult(plan, index, target)
