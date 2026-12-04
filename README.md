@@ -263,13 +263,13 @@ gix audit --roots ~/Development --all --format csv > audit.csv
 gix audit --roots ~/Development --all --format html > audit.html
 ```
 
-### Use the local audit workspace
+### Use the local repository workspace
 
 ```shell
 gix web --roots ~/Development
 ```
 
-`gix web` starts a local browser workspace on `127.0.0.1:8080` by default. It prints the URL after the listener binds. The browser loads the repository explorer and audit results for the selected scope. Review and edit queued actions before applying them. The workspace then re-inspects the same scope. Folder deletion requires explicit confirmation in the queue. Keep the default loopback bind for local use. A non-loopback `--bind` exposes repository actions to the network. See [the web audit workspace guide](docs/web-audit-workspace.md).
+`gix web` starts a local browser workspace on `127.0.0.1:8080` by default. It prints the URL after the listener binds. Select a checkout to see its branch, origin, and working tree. Check several repositories to review an operation on that batch. **Change origin protocol** previews each current and proposed URL. Select **Audit** to inspect the chosen scope and review queued fixes. Keep the default loopback bind for local use. A non-loopback `--bind` exposes repository actions to the network. See [the web workspace guide](docs/web-audit-workspace.md).
 
 ### Draft commit messages and changelog entries
 
@@ -753,10 +753,10 @@ Top-level commands and their subcommands. Aliases are shown in parentheses.
 
 - `gix web [--bind <host>] [--port <port>] [--roots <dir>...]`
 
- - Starts a local HTTP server on `127.0.0.1:8080` by default and serves the embedded browser UI plus JSON API for running gix commands in-process.
+ - Starts a local HTTP server on `127.0.0.1:8080` by default and serves the embedded repository browser and typed operation API.
  - Use `--bind` and `--port` to select a different interface or port. For example, `gix web --bind 0.0.0.0 --port 8081`.
  - Use `--roots` to select the initial repository scope. For example, `gix web --roots ~/Development/fleet`.
- - The audit workspace displays typed inspection rows and queues remediation actions for review. The [web audit workspace guide](docs/web-audit-workspace.md) defines the supported actions and their results.
+ - Select checkouts or a folder to preview origin protocol conversion or audit the scope. The [web workspace guide](docs/web-audit-workspace.md) defines the supported actions and their results.
 
 - `gix audit [--roots <dir>...] [--all] [--format <table|csv|html>]` (alias `a`)
 
