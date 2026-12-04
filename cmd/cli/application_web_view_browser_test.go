@@ -38,7 +38,7 @@ func TestWebInterfaceBrowserRecoversCatalogOnReconnect(t *testing.T) {
 	defer fixture.Close()
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if request.URL.Path == "/api/repos" && requests.Add(1) == 1 {
+		if request.URL.Path == "/api/repos" && requests.Add(1) == 2 {
 			http.Error(writer, "catalog temporarily unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -49,13 +49,17 @@ func TestWebInterfaceBrowserRecoversCatalogOnReconnect(t *testing.T) {
 	browserContext := newBrowserTestContext(t)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Navigate(server.URL),
+		chromedp.WaitReady(`#repo-tree-status[data-state="ready"]`, chromedp.ByQuery),
+		chromedp.Evaluate("window.dispatchEvent(new Event('online'))", nil),
 		chromedp.WaitVisible(`#repo-tree-status[data-state="failed"]`, chromedp.ByQuery),
 	))
 	waitForAuditRoots(t, browserContext, []string{path})
+	waitForRepositoryTreeState(t, browserContext, []string{"workspace", "example"}, nil, "example")
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.Evaluate("window.dispatchEvent(new Event('online'))", nil),
+		chromedp.WaitReady(`#repo-tree-status[data-state="ready"]`, chromedp.ByQuery),
 	))
-	require.Eventually(t, func() bool { return requests.Load() == 2 }, 4*time.Second, 50*time.Millisecond)
+	require.EqualValues(t, 3, requests.Load())
 	startAuditLifecycleInspection(t, browserContext)
 	waitForRepositoryTreeState(t, browserContext, []string{"workspace", "example"}, nil, "example")
 }
@@ -192,6 +196,167 @@ func TestWebInterfaceBrowserRetriedCatalogReconcilesCollapsedFolder(t *testing.T
 	waitForRepositoryTreeState(t, browserContext, []string{"base"}, []string{"removed"}, "")
 	require.NoError(t, chromedp.Run(browserContext, setControlValue(repoFilterSelectorConstant, "fresh")))
 	waitForRepositoryTreeState(t, browserContext, []string{"fresh"}, []string{"removed"}, "")
+}
+
+func TestWebInterfaceBrowserRefreshesSuccessfulCatalogForCollapsedCheckouts(t *testing.T) {
+	fleet := canonicalPath(t, t.TempDir())
+	workspace := filepath.Join(fleet, "workspace")
+	group := filepath.Join(workspace, "group")
+	base := createTestRepository(t, filepath.Join(group, "base"))
+	removed := createTestRepository(t, filepath.Join(group, "removed"))
+	outside := createTestRepository(t, filepath.Join(fleet, "outside"))
+	createTestBranch(t, outside, "catalog-review")
+	fixture, _ := newBrowserTestServerWithOptions(t, fleet, []string{workspace}, nil, nil)
+	defer fixture.Close()
+	application := NewApplication()
+	var catalogs, groupReads atomic.Int32
+	releaseRefresh := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/api/repos" {
+			if catalogs.Add(1) == 2 {
+				select {
+				case <-releaseRefresh:
+				case <-request.Context().Done():
+					return
+				}
+			}
+			writer.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(writer).Encode(application.repositoryCatalog(request.Context(), []string{workspace}))
+			return
+		}
+		if request.URL.Path == "/api/folders" && request.URL.Query().Get("path") == group {
+			groupReads.Add(1)
+		}
+		fixture.Config.Handler.ServeHTTP(writer, request)
+	}))
+	defer server.Close()
+	defer closeIfUnsignaled(releaseRefresh)
+
+	browser := newBrowserTestContext(t)
+	require.NoError(t, chromedp.Run(browser, chromedp.Navigate(server.URL)))
+	waitForRepositoryTreeState(t, browser, []string{"group"}, []string{"base", "removed", "outside"}, "workspace")
+	require.NoError(t, chromedp.Run(browser,
+		chromedp.WaitReady(`#repo-tree-status[data-state="ready"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-repo-tree-node="group"]`, chromedp.ByQuery),
+	))
+	waitForRepositoryTreeState(t, browser, []string{"base", "removed"}, nil, "group")
+	require.NoError(t, chromedp.Run(browser,
+		clickRepositoryTreeCheckbox("base"),
+		clickRepositoryTreeCheckbox("removed"),
+		clickRepositoryTreeExpander("group"),
+		chromedp.Click(`[data-repo-tree-node="workspace"]`, chromedp.ByQuery),
+		setControlValue(repoFilterSelectorConstant, "catalog-review"),
+	))
+	waitForAuditRoots(t, browser, []string{base, removed})
+	waitForRepositoryTreeState(t, browser, nil, []string{"base", "removed", "outside"}, "")
+	require.EqualValues(t, 1, catalogs.Load(), "workspace startup must load one catalog")
+	readsBeforeRefresh := groupReads.Load()
+
+	createTestBranch(t, base, "catalog-review")
+	fresh := createTestRepository(t, filepath.Join(group, "fresh"))
+	createTestBranch(t, fresh, "catalog-review")
+	require.NoError(t, os.Rename(filepath.Join(removed, ".git"), filepath.Join(t.TempDir(), "git-metadata")))
+	require.NoError(t, chromedp.Run(browser, chromedp.Evaluate("window.dispatchEvent(new Event('online'))", nil)))
+	require.Eventually(t, func() bool { return catalogs.Load() == 2 }, 4*time.Second, 50*time.Millisecond,
+		"reconnection did not start a new catalog request")
+	waitForAuditRoots(t, browser, []string{base, removed})
+	require.Equal(t, readsBeforeRefresh, groupReads.Load(), "a collapsed folder must not need a directory read")
+	close(releaseRefresh)
+
+	waitForAuditRoots(t, browser, []string{base})
+	waitForRepositoryTreeState(t, browser, []string{"base", "fresh"}, []string{"removed", "outside"}, "")
+	require.NoError(t, chromedp.Run(browser,
+		chromedp.WaitVisible(`[data-repo-tree-checkbox="base"][aria-checked="true"]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`[data-repo-tree-checkbox="fresh"][aria-checked="false"]`, chromedp.ByQuery),
+	))
+	require.EqualValues(t, 2, catalogs.Load(), "reconnection must load one fresh catalog")
+}
+
+func TestWebInterfaceBrowserSupersedesCatalogAndKeepsFreshDirectoryChecks(t *testing.T) {
+	workspace := canonicalPath(t, t.TempDir())
+	kept := createTestRepository(t, filepath.Join(workspace, "kept"))
+	added := filepath.Join(workspace, "group", "catalog-entry")
+	fixture, initial := newBrowserTestServerWithOptions(t, workspace, []string{workspace}, nil, nil)
+	defer fixture.Close()
+	var catalogs atomic.Int32
+	var holdDirectory atomic.Bool
+	staleStarted := make(chan struct{})
+	staleCanceled := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/api/repos" {
+			switch catalogs.Add(1) {
+			case 2:
+				close(staleStarted)
+				select {
+				case <-request.Context().Done():
+					close(staleCanceled)
+				case <-release:
+				}
+				return
+			case 3:
+				// Give the later catalog an omission that the current directory can resolve.
+				catalog := web.RepositoryCatalog{RepositoryScope: initial.RepositoryScope,
+					Repositories: []web.RepositoryDescriptor{{ID: "catalog-entry", Name: "catalog-entry", Path: added}}}
+				writer.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(writer).Encode(catalog)
+				return
+			}
+		}
+		if request.URL.Path == "/api/folders" && request.URL.Query().Get("path") == workspace && holdDirectory.Load() {
+			select {
+			case <-release:
+			case <-request.Context().Done():
+				return
+			}
+		}
+		fixture.Config.Handler.ServeHTTP(writer, request)
+	}))
+	defer server.Close()
+	defer closeIfUnsignaled(release)
+
+	browser := newBrowserTestContext(t)
+	require.NoError(t, chromedp.Run(browser, chromedp.Navigate(server.URL)))
+	waitForRepositoryTreeState(t, browser, []string{"kept"}, nil, "")
+	require.NoError(t, chromedp.Run(browser,
+		chromedp.WaitReady(`#repo-tree-status[data-state="ready"]`, chromedp.ByQuery),
+		clickRepositoryTreeCheckbox("kept"),
+		chromedp.Evaluate("document.dispatchEvent(new Event('visibilitychange'))", nil),
+	))
+	select {
+	case <-staleStarted:
+	case <-time.After(4 * time.Second):
+		t.Fatal("returning to the browser did not start a catalog request")
+	}
+	createTestRepository(t, added)
+	createTestBranch(t, kept, "fresh-directory")
+	holdDirectory.Store(true)
+	require.NoError(t, chromedp.Run(browser, chromedp.Evaluate("window.dispatchEvent(new Event('online'))", nil)))
+	select {
+	case <-staleCanceled:
+	case <-time.After(4 * time.Second):
+		t.Fatal("reconnection did not cancel the previous catalog request")
+	}
+
+	waitForRepositoryTreeState(t, browser, []string{"kept", "group"}, nil, "")
+	require.Eventually(t, func() bool {
+		count, err := readTextContent(browser, repoCountSelectorConstant)
+		return err == nil && count == "2"
+	}, browserReadyTimeoutConstant, browserReadyPollIntervalConstant, "catalog additions should render before the directory read completes")
+	require.NoError(t, chromedp.Run(browser,
+		chromedp.WaitVisible(`[data-repo-tree-checkbox="kept"][aria-checked="true"]`, chromedp.ByQuery),
+	))
+	waitForAuditRoots(t, browser, []string{kept})
+	close(release)
+
+	require.NoError(t, chromedp.Run(browser, chromedp.WaitReady(`#repo-tree-status[data-state="ready"]`, chromedp.ByQuery)))
+	const keptBranch = `.wb-row:has([data-repo-tree-node="kept"]) .repo-row-branch`
+	require.Eventually(t, func() bool {
+		branch, err := readTextContent(browser, keptBranch)
+		return err == nil && branch == "fresh-directory"
+	}, browserReadyTimeoutConstant, browserReadyPollIntervalConstant)
+	waitForAuditRoots(t, browser, []string{kept})
+	require.EqualValues(t, 3, catalogs.Load())
 }
 
 func TestWebInterfaceBrowserShowsCurrentRepositoryWithExternalGitMetadata(t *testing.T) {
@@ -462,7 +627,8 @@ func TestWebInterfaceBrowserPrunesDeletedFolderDescendants(t *testing.T) {
 	workspace := filepath.Join(t.TempDir(), "workspace")
 	scope := web.RepositoryScope{LaunchPath: workspace, ExplorerRoot: workspace}
 	folder := filepath.Join(workspace, "unused")
-	repository := web.RepositoryDescriptor{ID: "example", Name: "example", Path: filepath.Join(folder, "example")}
+	checkout := createTestRepository(t, filepath.Join(folder, "example"))
+	repository := web.RepositoryDescriptor{ID: "example", Name: "example", Path: checkout}
 	var deleted atomic.Bool
 	server, err := web.NewServer(web.ServerOptions{
 		Address: testServerAddressConstant,
@@ -490,7 +656,11 @@ func TestWebInterfaceBrowserPrunesDeletedFolderDescendants(t *testing.T) {
 			}
 			return response
 		},
-		ApplyAuditChanges: func(_ context.Context, request web.AuditChangeApplyRequest) web.AuditChangeApplyResponse {
+		ApplyAuditChanges: func(ctx context.Context, request web.AuditChangeApplyRequest) web.AuditChangeApplyResponse {
+			if err := request.Changes[0].DeleteFolder(ctx); err != nil {
+				t.Error(err)
+				return auditLifecycleResult(request, "failed")
+			}
 			deleted.Store(true)
 			return auditLifecycleResult(request, "succeeded")
 		},
@@ -508,6 +678,7 @@ func TestWebInterfaceBrowserPrunesDeletedFolderDescendants(t *testing.T) {
 		chromedp.Click(auditQueueApplySelectorConstant, chromedp.ByQuery),
 	))
 	waitAuditLifecycleStatus(t, browserContext, "succeeded")
+	require.NoDirExists(t, folder)
 	waitForRepositoryTreeState(t, browserContext, []string{"workspace"}, []string{"unused", "example"}, "workspace")
 }
 

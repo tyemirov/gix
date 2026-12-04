@@ -597,8 +597,11 @@ func TestWebServerServesRepositoryWorkspaceAndRemovesLegacyEndpoints(t *testing.
 	require.Equal(t, "/tmp/custom/example", auditInspection.Rows[0].Path)
 	require.Equal(t, []web.AuditChangeKind{web.AuditChangeKindConvertProtocol}, auditInspection.Rows[0].AvailableActions)
 
-	applyBody := strings.NewReader(`{"changes":[{"id":"chg-001","kind":"rename_folder","path":"/tmp/custom/example","require_clean":true}]}`)
-	applyRequest, createRequestError := http.NewRequest(http.MethodPost, httpServer.URL+"/api/operations", applyBody)
+	applyBody, encodeError := json.Marshal(web.AuditChangeApplyRequest{Changes: []web.AuditQueuedChange{{
+		ID: "chg-001", Kind: web.AuditChangeKindRenameFolder, Path: t.TempDir(), RequireClean: true,
+	}}})
+	require.NoError(t, encodeError)
+	applyRequest, createRequestError := http.NewRequest(http.MethodPost, httpServer.URL+"/api/operations", bytes.NewReader(applyBody))
 	require.NoError(t, createRequestError)
 	applyRequest.Header.Set("Content-Type", "application/json")
 	applyRequest.Header.Set("Idempotency-Key", "audit-test-change")
@@ -651,14 +654,8 @@ func TestWebAuditChangeExecutorCommitChangesCommitsDirtyWorktree(t *testing.T) {
 		return stubClient, nil
 	}
 
-	response := application.newWebAuditChangeExecutor()(context.Background(), web.AuditChangeApplyRequest{
-		Changes: []web.AuditQueuedChange{
-			{
-				ID:   "chg-001",
-				Kind: web.AuditChangeKindCommitChanges,
-				Path: repositoryPath,
-			},
-		},
+	response := applyOneWebAuditTestChange(t, application, http.StatusCreated, web.AuditQueuedChange{
+		ID: "chg-001", Kind: web.AuditChangeKindCommitChanges, Path: repositoryPath,
 	})
 
 	require.Empty(t, response.Error)
@@ -706,14 +703,8 @@ func TestWebAuditChangeExecutorUpdateChangelogInsertsNextVersionSection(t *testi
 		return stubClient, nil
 	}
 
-	response := application.newWebAuditChangeExecutor()(context.Background(), web.AuditChangeApplyRequest{
-		Changes: []web.AuditQueuedChange{
-			{
-				ID:   "chg-002",
-				Kind: web.AuditChangeKindUpdateChangelog,
-				Path: repositoryPath,
-			},
-		},
+	response := applyOneWebAuditTestChange(t, application, http.StatusCreated, web.AuditQueuedChange{
+		ID: "chg-002", Kind: web.AuditChangeKindUpdateChangelog, Path: repositoryPath,
 	})
 
 	require.Empty(t, response.Error)
@@ -741,14 +732,8 @@ func TestWebAuditChangeExecutorUpdateChangelogRejectsTaggedHead(t *testing.T) {
 		return &stubWebChatClient{response: "## [v1.2.4]\n"}, nil
 	}
 
-	response := application.newWebAuditChangeExecutor()(context.Background(), web.AuditChangeApplyRequest{
-		Changes: []web.AuditQueuedChange{
-			{
-				ID:   "chg-003",
-				Kind: web.AuditChangeKindUpdateChangelog,
-				Path: repositoryPath,
-			},
-		},
+	response := applyOneWebAuditTestChange(t, application, http.StatusConflict, web.AuditQueuedChange{
+		ID: "chg-003", Kind: web.AuditChangeKindUpdateChangelog, Path: repositoryPath,
 	})
 
 	require.Len(t, response.Results, 1)
@@ -774,14 +759,8 @@ func TestWebAuditChangeExecutorUpdateChangelogRejectsNonDefaultBranch(t *testing
 		return &stubWebChatClient{response: "## [v1.2.4]\n"}, nil
 	}
 
-	response := application.newWebAuditChangeExecutor()(context.Background(), web.AuditChangeApplyRequest{
-		Changes: []web.AuditQueuedChange{
-			{
-				ID:   "chg-004",
-				Kind: web.AuditChangeKindUpdateChangelog,
-				Path: repositoryPath,
-			},
-		},
+	response := applyOneWebAuditTestChange(t, application, http.StatusConflict, web.AuditQueuedChange{
+		ID: "chg-004", Kind: web.AuditChangeKindUpdateChangelog, Path: repositoryPath,
 	})
 
 	require.Len(t, response.Results, 1)

@@ -207,3 +207,69 @@ func TestWebOperationPlannerRejectsGitDirectoryOverrideForAnotherCheckout(t *tes
 	require.Contains(t, targets[1].Message, "Git environment")
 	require.Nil(t, targets[1].Apply)
 }
+
+func TestWebOperationPlannerUsesIgnoreRulesOutsideTheSelectedFolder(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	root := canonicalPath(t, t.TempDir())
+	parent := newOriginPlanCheckout(t, root, "parent")
+	folder := filepath.Join(parent, "vendor")
+	ignored := newOriginPlanCheckout(t, folder, "ignored")
+	included := newOriginPlanCheckout(t, folder, "included")
+	require.NoError(t, os.WriteFile(
+		filepath.Join(parent, ".gitignore"), []byte("/vendor/ignored/\n"), 0o644,
+	))
+	plan := NewApplication().newWebOperationPlanner([]string{folder})
+	request := web.OperationPlanRequest{
+		Kind: web.AuditChangeKindConvertProtocol, TargetKind: web.OperationTargetFolders, Paths: []string{folder},
+		SourceProtocol: "ssh", TargetProtocol: "https",
+	}
+	targets, err := plan(t.Context(), request)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	require.Equal(t, included, targets[0].Path)
+
+	request.TargetKind, request.Paths = web.OperationTargetCheckouts, []string{ignored}
+	targets, err = plan(t.Context(), request)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	require.Equal(t, ignored, targets[0].Path)
+}
+
+func TestWebOperationPlannerUsesMultipleEnclosingCheckoutsAsIgnoreContext(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	outer := newOriginPlanCheckout(t, t.TempDir(), "outer")
+	inner := newOriginPlanCheckout(t, outer, "ignored-inner")
+	folder := filepath.Join(inner, "dependencies")
+	newOriginPlanCheckout(t, folder, "nested")
+	require.NoError(t, os.WriteFile(
+		filepath.Join(outer, ".gitignore"), []byte("/ignored-inner/\n"), 0o644,
+	))
+
+	targets, err := NewApplication().newWebOperationPlanner([]string{folder})(t.Context(), web.OperationPlanRequest{
+		Kind: web.AuditChangeKindConvertProtocol, TargetKind: web.OperationTargetFolders, Paths: []string{folder},
+		SourceProtocol: "ssh", TargetProtocol: "https",
+	})
+	require.NoError(t, err)
+	require.Empty(t, targets)
+}
+
+func TestWebOperationPlannerPreviewsDotGitHubRepository(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	root := t.TempDir()
+	path := newOriginPlanCheckout(t, root, ".github")
+	application := NewApplication()
+	details, err := application.newWebCheckoutInspector([]string{root})(t.Context(), path)
+	require.NoError(t, err)
+	require.Equal(t, originPlanFixtureSSH+".github.git", details.Origin)
+
+	targets, err := application.newWebOperationPlanner([]string{root})(t.Context(), web.OperationPlanRequest{
+		Kind: web.AuditChangeKindConvertProtocol, TargetKind: web.OperationTargetCheckouts, Paths: []string{path},
+		SourceProtocol: "ssh", TargetProtocol: "https",
+	})
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	require.Equal(t, web.OperationPlanReady, targets[0].Status, targets[0].Message)
+	require.Equal(t, "https://github.com/example/.github.git", targets[0].Proposed)
+	require.NoError(t, targets[0].Apply(t.Context()))
+	require.Equal(t, targets[0].Proposed+"\n", runGitCommandOutput(t, path, "remote", "get-url", "origin"))
+}

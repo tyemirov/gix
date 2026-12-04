@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -32,8 +31,8 @@ type reviewedCheckout struct {
 	commonInfo os.FileInfo
 }
 
-func (application *Application) authorizeWebAuditPaths(launchRoots []string) func(context.Context, []string) error {
-	return func(ctx context.Context, paths []string) error {
+func (application *Application) authorizeWebAuditPaths(launchRoots []string) web.AuditPathAuthorizer {
+	return func(ctx context.Context, targets []web.AuditPathTarget) error {
 		scope, err := application.webRepositoryScope(ctx, launchRoots)
 		if err != nil {
 			return err
@@ -42,12 +41,26 @@ func (application *Application) authorizeWebAuditPaths(launchRoots []string) fun
 		if err != nil {
 			return err
 		}
-		for _, path := range paths {
+		for _, target := range targets {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if _, err := resolveWebWorkspacePath(path, roots); err != nil {
-				return err
+			if target.Kind != web.AuditChangeKindDeleteFolder {
+				path, err := resolveWebWorkspacePath(target.Path, roots)
+				if err != nil {
+					return err
+				}
+				if path != target.PhysicalPath {
+					return fmt.Errorf("%w at %q: path changed during authorization", web.ErrCheckoutUnavailable, target.Path)
+				}
+				continue
+			}
+			insideWorkspace := slices.ContainsFunc(roots, func(root string) bool {
+				relative, err := filepath.Rel(root, target.PhysicalPath)
+				return err == nil && relativeWebPathWithinBase(relative)
+			})
+			if !insideWorkspace {
+				return fmt.Errorf("%w: %q", web.ErrTargetOutsideScope, target.Path)
 			}
 		}
 		return nil
@@ -100,12 +113,12 @@ func (application *Application) newWebOperationPlanner(launchRoots []string) fun
 				targets = append(targets, target)
 				continue
 			}
-			target = prepareWebOriginTarget(ctx, git, repositories, checkout, request, target)
+			target, configPath := prepareWebOriginTarget(ctx, git, repositories, checkout, request, target)
 			if target.Status == web.OperationPlanReady {
-				if previous, exists := configTargets[checkout.commonDir]; exists {
+				if previous, exists := configTargets[configPath]; exists {
 					target.Status, target.Message, target.Apply = web.OperationPlanSkipped, "Shares origin configuration with "+previous+".", nil
 				} else {
-					configTargets[checkout.commonDir] = target.Path
+					configTargets[configPath] = target.Path
 				}
 			}
 			targets = append(targets, target)
@@ -178,7 +191,7 @@ func webOperationPaths(ctx context.Context, git execshellGitExecutor, request we
 			slices.Sort(paths)
 		}
 	}
-	filtered, err := shared.FilterIgnoredRepositories(ctx, git, paths)
+	filtered, err := shared.FilterIgnoredRepositoriesInFolders(ctx, git, paths, folders)
 	if err != nil {
 		return nil, fmt.Errorf("filter ignored checkouts: %w", err)
 	}
@@ -225,53 +238,62 @@ func readReviewedCheckout(ctx context.Context, git execshellGitExecutor, path st
 	}, nil
 }
 
-func prepareWebOriginTarget(ctx context.Context, git execshellGitExecutor, repositories webGitRepositoryManager, checkout reviewedCheckout, request web.OperationPlanRequest, target web.OperationPlanTarget) web.OperationPlanTarget {
+// prepareWebOriginTarget returns the resolved Git config path for a ready target.
+func prepareWebOriginTarget(ctx context.Context, git execshellGitExecutor, repositories webGitRepositoryManager, checkout reviewedCheckout, request web.OperationPlanRequest, target web.OperationPlanTarget) (web.OperationPlanTarget, string) {
 	path := checkout.path
 	origin, err := readWebOriginURLs(ctx, git, path)
 	switch {
 	case err != nil:
 		target.Message = err.Error()
-		return target
+		return target, ""
 	case len(origin) == 0:
 		target.Status, target.Message = web.OperationPlanSkipped, "No origin is configured."
-		return target
+		return target, ""
 	}
 	target.Current = protocol.DisplayOrigin(origin[0])
 	repositoryPath, err := shared.NewRepositoryPath(path)
 	if err != nil {
 		target.Message = err.Error()
-		return target
+		return target, ""
 	}
 	preview, err := protocol.PreviewOrigin(repositoryPath, origin[0], request.SourceProtocol, request.TargetProtocol)
 	switch {
 	case err != nil:
 		target.Message = err.Error()
-		return target
+		return target, ""
 	case preview.Target == "":
 		target.Status = web.OperationPlanSkipped
 		target.Message = "Origin already uses " + strings.ToUpper(string(request.TargetProtocol)) + "."
-		return target
+		return target, ""
 	}
 
 	configured, err := reviewedOriginConfiguration(ctx, git, path, origin, preview.Target)
 	if err != nil {
 		target.Message = err.Error()
-		return target
+		return target, ""
+	}
+	configPath, err := resolveWebOriginConfigPath(checkout)
+	if err != nil {
+		target.Message = err.Error()
+		return target, ""
 	}
 	sharedOrigin, err := checkoutHasLinkedWorktrees(checkout)
 	if err != nil {
 		target.Message = err.Error()
-		return target
+		return target, ""
 	}
 	target.Status, target.Proposed = web.OperationPlanReady, preview.Target
 	if sharedOrigin {
 		target.Message = "Updates origin for this repository and its linked checkouts."
 	}
 	requestedPath := target.Path
-	target.Apply = func(applyCtx context.Context) error {
-		return applyReviewedOrigin(applyCtx, git, repositories, checkout, requestedPath, configured, preview)
+	review := webOriginReview{
+		configPath: configPath, configured: configured, effective: origin, sharedOrigin: sharedOrigin,
 	}
-	return target
+	target.Apply = func(applyCtx context.Context) error {
+		return applyReviewedOrigin(applyCtx, git, repositories, checkout, requestedPath, review, preview)
+	}
+	return target, configPath
 }
 
 func checkoutHasLinkedWorktrees(checkout reviewedCheckout) (bool, error) {
@@ -324,20 +346,12 @@ func reviewedOriginConfiguration(ctx context.Context, git execshellGitExecutor, 
 	return result.StandardOutput, nil
 }
 
-func applyReviewedOrigin(ctx context.Context, git execshellGitExecutor, repositories webGitRepositoryManager, checkout reviewedCheckout, requestedPath, configured string, preview protocol.OriginPreview) error {
+func applyReviewedOrigin(ctx context.Context, git execshellGitExecutor, repositories webGitRepositoryManager, checkout reviewedCheckout, requestedPath string, review webOriginReview, preview protocol.OriginPreview) error {
 	if err := verifyReviewedCheckout(ctx, git, checkout, requestedPath); err != nil {
 		return err
 	}
-	origin, err := readWebOriginURLs(ctx, git, checkout.path)
-	if err != nil || len(origin) == 0 || origin[0] != preview.Current {
-		return errWebOriginChanged
-	}
-	actual, err := reviewedOriginConfiguration(ctx, git, checkout.path, origin, preview.Target)
-	if err != nil || actual != configured {
-		return errWebOriginChanged
-	}
-	manager := &webOriginManager{GitRepositoryManager: repositories, git: git, checkout: checkout, expectedURL: preview.Current}
-	err = protocol.Execute(ctx, protocol.Dependencies{GitManager: manager}, preview.Options)
+	manager := &webOriginManager{GitRepositoryManager: repositories, git: git, checkout: checkout, review: &review}
+	err := protocol.Execute(ctx, protocol.Dependencies{GitManager: manager}, preview.Options)
 	return errors.Join(err, manager.writeError)
 }
 
@@ -357,29 +371,30 @@ func verifyReviewedCheckout(ctx context.Context, git execshellGitExecutor, check
 
 type webOriginManager struct {
 	shared.GitRepositoryManager
-	git         execshellGitExecutor
-	checkout    reviewedCheckout
-	expectedURL string
-	writeError  error
+	git        execshellGitExecutor
+	checkout   reviewedCheckout
+	review     *webOriginReview
+	writeError error
 }
 
 func (manager *webOriginManager) GetRemoteURL(ctx context.Context, path, name string) (string, error) {
 	current, err := manager.GitRepositoryManager.GetRemoteURL(ctx, path, name)
-	if manager.expectedURL != "" && (err != nil || current != manager.expectedURL) {
+	if manager.review != nil && (err != nil || current != manager.review.effective[0]) {
 		return "", errWebOriginChanged
 	}
 	return current, err
 }
 
 func (manager *webOriginManager) SetRemoteURL(ctx context.Context, path, name, target string) error {
+	if manager.review != nil {
+		manager.writeError = manager.setReviewedOrigin(ctx, path, target)
+		return manager.writeError
+	}
 	if err := verifyReviewedCheckout(ctx, manager.git, manager.checkout, path); err != nil {
 		manager.writeError = err
 		return err
 	}
 	arguments := []string{"--git-dir", manager.checkout.gitDir, "--work-tree", path, "remote", "set-url", name, target}
-	if manager.expectedURL != "" {
-		arguments = append(arguments, "^"+regexp.QuoteMeta(manager.expectedURL)+"$")
-	}
 	_, manager.writeError = manager.git.ExecuteGit(ctx, execshell.CommandDetails{
 		Arguments:        arguments,
 		WorkingDirectory: path,

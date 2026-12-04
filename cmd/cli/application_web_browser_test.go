@@ -627,11 +627,6 @@ func TestWebInterfaceBrowserCleanRowsHideSyncAction(t *testing.T) {
 func TestWebInterfaceBrowserProtocolActionsQueueAndApply(t *testing.T) {
 	repositoryPath := createTestRepository(t, filepath.Join(t.TempDir(), "workspace", "example"))
 	var protocolApplied atomic.Bool
-	expectedRowPath := filepath.Join(repositoryPath, "example")
-	alternateExpectedRowPath := expectedRowPath
-	if strings.HasPrefix(expectedRowPath, string(os.PathSeparator)+"var"+string(os.PathSeparator)) {
-		alternateExpectedRowPath = filepath.Join(string(os.PathSeparator)+"private", strings.TrimPrefix(expectedRowPath, string(os.PathSeparator)))
-	}
 
 	httpServer, repositoryCatalog := newBrowserTestServerWithAuditHandlers(
 		t,
@@ -645,7 +640,7 @@ func TestWebInterfaceBrowserProtocolActionsQueueAndApply(t *testing.T) {
 				Roots: request.Roots,
 				Rows: []web.AuditInspectionRow{
 					{
-						Path:                   filepath.Join(request.Roots[0], "example"),
+						Path:                   repositoryPath,
 						FolderName:             "example",
 						IsGitRepository:        true,
 						FinalGitHubRepository:  "canonical/example",
@@ -665,7 +660,7 @@ func TestWebInterfaceBrowserProtocolActionsQueueAndApply(t *testing.T) {
 		func(_ context.Context, request web.AuditChangeApplyRequest) web.AuditChangeApplyResponse {
 			require.Len(t, request.Changes, 1)
 			require.Equal(t, web.AuditChangeKindConvertProtocol, request.Changes[0].Kind)
-			require.Contains(t, []string{expectedRowPath, alternateExpectedRowPath}, request.Changes[0].Path)
+			require.Equal(t, repositoryPath, request.Changes[0].Path)
 			require.Equal(t, "https", request.Changes[0].SourceProtocol)
 			require.Equal(t, "ssh", request.Changes[0].TargetProtocol)
 			protocolApplied.Store(true)
@@ -916,7 +911,7 @@ func TestWebInterfaceBrowserApplyRemovesSucceededActionsAndKeepsFailuresQueued(t
 				Roots: request.Roots,
 				Rows: []web.AuditInspectionRow{
 					{
-						Path:                   filepath.Join(request.Roots[0], "example"),
+						Path:                   repositoryPath,
 						FolderName:             "example",
 						IsGitRepository:        true,
 						FinalGitHubRepository:  "canonical/example",

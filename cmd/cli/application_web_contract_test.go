@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,8 +56,8 @@ func TestWebAuditChangelogRejectsCheckoutRemovedDuringGeneration(t *testing.T) {
 			},
 		}, nil
 	}
-	response := application.newWebAuditChangeExecutor()(t.Context(), web.AuditChangeApplyRequest{
-		Changes: []web.AuditQueuedChange{{ID: "changelog", Kind: web.AuditChangeKindUpdateChangelog, Path: repository}},
+	response := applyOneWebAuditTestChange(t, application, http.StatusConflict, web.AuditQueuedChange{
+		ID: "changelog", Kind: web.AuditChangeKindUpdateChangelog, Path: repository,
 	})
 	require.Len(t, response.Results, 1)
 	require.Equal(t, "failed", response.Results[0].Status)
@@ -90,8 +91,8 @@ func TestWebAuditCommitPreservesChangesDuringProviderCall(t *testing.T) {
 			require.NoError(t, os.WriteFile(file, []byte("outside writer\n"), 0o644))
 		}}, nil
 	}
-	response := application.newWebAuditChangeExecutor()(context.Background(), web.AuditChangeApplyRequest{
-		Changes: []web.AuditQueuedChange{{ID: "commit", Kind: web.AuditChangeKindCommitChanges, Path: repository}},
+	response := applyOneWebAuditTestChange(t, application, http.StatusCreated, web.AuditQueuedChange{
+		ID: "commit", Kind: web.AuditChangeKindCommitChanges, Path: repository,
 	})
 	require.Len(t, response.Results, 1)
 	require.Equal(t, "succeeded", response.Results[0].Status, response.Results[0].Error)
@@ -124,8 +125,8 @@ func TestWebAuditCommitsFirstPendingChanges(t *testing.T) {
 	require.Len(t, inspection.Rows, 1)
 	require.Equal(t, "first-release", inspection.Rows[0].LocalBranch)
 	require.Contains(t, inspection.Rows[0].AvailableActions, web.AuditChangeKindCommitChanges)
-	response := application.newWebAuditChangeExecutor()(ctx, web.AuditChangeApplyRequest{
-		Changes: []web.AuditQueuedChange{{ID: "first", Kind: web.AuditChangeKindCommitChanges, Path: repository}},
+	response := applyOneWebAuditTestChange(t, application, http.StatusCreated, web.AuditQueuedChange{
+		ID: "first", Kind: web.AuditChangeKindCommitChanges, Path: repository,
 	})
 	require.Len(t, response.Results, 1)
 	require.Equal(t, "succeeded", response.Results[0].Status, response.Results[0].Error)
@@ -149,9 +150,10 @@ func TestWebAuditDeletePreservesLiteralPath(t *testing.T) {
 	selected := filepath.Join(root, "repository ")
 	require.NoError(t, os.Mkdir(plain, 0o755))
 	require.NoError(t, os.Mkdir(selected, 0o755))
-	response := NewApplication().newWebAuditChangeExecutor()(context.Background(), web.AuditChangeApplyRequest{
-		Changes: []web.AuditQueuedChange{{ID: "delete", Kind: web.AuditChangeKindDeleteFolder, Path: selected, ConfirmDelete: true}},
+	operation := applyWebAuditTestBatch(t, root, NewApplication().newWebAuditChangeExecutor(), web.AuditQueuedChange{
+		ID: "delete", Kind: web.AuditChangeKindDeleteFolder, Path: selected, ConfirmDelete: true,
 	})
+	response := decodeWebAuditTestOperation(t, operation, http.StatusCreated)
 	require.Empty(t, response.Error)
 	require.Len(t, response.Results, 1)
 	require.Equal(t, selected, response.Results[0].Path)

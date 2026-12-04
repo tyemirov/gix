@@ -55,8 +55,6 @@ const (
 	gitHeadReferenceConstant                    = "HEAD"
 	gitOriginHeadReferenceConstant              = "refs/remotes/origin/HEAD"
 	gitOriginPrefixConstant                     = "origin/"
-	webAuditChangeDeleteRejectedConstant        = "delete_folder requires confirm_delete"
-	webAuditChangeDeleteRootRejectedConstant    = "delete_folder does not allow deleting filesystem roots"
 	webAuditChangeProtocolMissingConstant       = "convert_protocol requires source_protocol and target_protocol"
 	webAuditChangeSyncStrategyTemplateConstant  = "unsupported sync strategy %q"
 	webAuditChangeKindTemplateConstant          = "unsupported audit change kind %q"
@@ -323,11 +321,20 @@ func (application *Application) newWebAuditChangeExecutor() web.AuditChangeExecu
 }
 
 func (application *Application) applyWebAuditChange(executionContext context.Context, change web.AuditQueuedChange) web.AuditChangeApplyResult {
-	normalizedPath := change.Path
 	result := web.AuditChangeApplyResult{
 		ID:   change.ID,
 		Kind: change.Kind,
-		Path: normalizedPath,
+		Path: change.Path,
+	}
+	var checkoutPath string
+	if change.Kind != web.AuditChangeKindDeleteFolder {
+		var checkoutError error
+		checkoutPath, checkoutError = change.CheckoutPath()
+		if checkoutError != nil {
+			result.Status = webAuditChangeStatusFailedConstant
+			result.Error = checkoutError.Error()
+			return result
+		}
 	}
 
 	outputBuffer := &bytes.Buffer{}
@@ -339,23 +346,11 @@ func (application *Application) applyWebAuditChange(executionContext context.Con
 
 	switch change.Kind {
 	case web.AuditChangeKindDeleteFolder:
-		if executionContext.Err() != nil {
-			applyError = executionContext.Err()
-			break
-		}
-		if !change.ConfirmDelete {
-			applyError = errors.New(webAuditChangeDeleteRejectedConstant)
-			break
-		}
-		if filepath.Dir(normalizedPath) == normalizedPath {
-			applyError = errors.New(webAuditChangeDeleteRootRejectedConstant)
-			break
-		}
-		if deleteError := os.RemoveAll(normalizedPath); deleteError != nil {
+		if deleteError := change.DeleteFolder(executionContext); deleteError != nil {
 			applyError = deleteError
 			break
 		}
-		_, _ = fmt.Fprintf(outputBuffer, "DELETED: %s\n", normalizedPath)
+		_, _ = fmt.Fprintf(outputBuffer, "DELETED: %s\n", change.Path)
 	case web.AuditChangeKindUpdateChangelog, web.AuditChangeKindCommitChanges:
 		dependencies, dependencyError := application.webTaskRunnerDependencies(outputBuffer, errorBuffer)
 		if dependencyError != nil {
@@ -368,18 +363,18 @@ func (application *Application) applyWebAuditChange(executionContext context.Con
 				executionContext,
 				dependencies.GitExecutor,
 				dependencies.FileSystem,
-				normalizedPath,
+				checkoutPath,
 				outputBuffer,
 			)
 		case web.AuditChangeKindCommitChanges:
-			if rootError := gitrepo.VerifyWorktreeRoot(executionContext, dependencies.GitExecutor, normalizedPath); rootError != nil {
+			if rootError := gitrepo.VerifyWorktreeRoot(executionContext, dependencies.GitExecutor, checkoutPath); rootError != nil {
 				applyError = rootError
 				break
 			}
 			applyError = application.applyWebAuditCommitChanges(
 				executionContext,
 				dependencies.GitExecutor,
-				normalizedPath,
+				checkoutPath,
 				outputBuffer,
 			)
 		}
@@ -390,7 +385,7 @@ func (application *Application) applyWebAuditChange(executionContext context.Con
 			break
 		}
 
-		executionOutcome, applyError = executeWebAuditWorkflowChange(executionContext, dependencies.Workflow, normalizedPath, change, application.branchSyncConfiguration())
+		executionOutcome, applyError = executeWebAuditWorkflowChange(executionContext, dependencies.Workflow, checkoutPath, change, application.branchSyncConfiguration())
 	}
 
 	result.Stdout = outputBuffer.String()
@@ -1119,11 +1114,7 @@ func executeWebAuditWorkflowChange(
 	}
 }
 
-func executeWebAuditRemoteOperation(ctx context.Context, dependencies workflow.Dependencies, requestedPath string, operation workflow.Operation) (workflow.ExecutionOutcome, error) {
-	path, err := filepath.EvalSymlinks(requestedPath)
-	if err != nil {
-		return workflow.ExecutionOutcome{}, fmt.Errorf("resolve origin checkout %q: %w", requestedPath, err)
-	}
+func executeWebAuditRemoteOperation(ctx context.Context, dependencies workflow.Dependencies, path string, operation workflow.Operation) (workflow.ExecutionOutcome, error) {
 	checkout, err := readReviewedCheckout(ctx, dependencies.GitExecutor, path)
 	if err != nil {
 		return workflow.ExecutionOutcome{}, err
