@@ -5,7 +5,7 @@ import (
 	"net"
 )
 
-// DirectoryBrowser resolves immediate child folders for one absolute path.
+// DirectoryBrowser reads a directory listing for one absolute path.
 type DirectoryBrowser func(context.Context, string) DirectoryListing
 
 // AuditInspector resolves typed audit rows for explicit roots.
@@ -48,11 +48,12 @@ type RepositoryDescriptor struct {
 	Error          string `json:"error,omitempty"`
 }
 
-// DirectoryListing describes the immediate child folders for one browsable path.
+// DirectoryListing describes one browsable path and its immediate child folders.
 type DirectoryListing struct {
-	Path    string             `json:"path,omitempty"`
-	Folders []FolderDescriptor `json:"folders,omitempty"`
-	Error   string             `json:"error,omitempty"`
+	Path       string                `json:"path,omitempty"`
+	Folders    []FolderDescriptor    `json:"folders,omitempty"`
+	Repository *RepositoryDescriptor `json:"repository,omitempty"`
+	Error      string                `json:"error,omitempty"`
 }
 
 // FolderDescriptor captures one immediate child folder entry.
