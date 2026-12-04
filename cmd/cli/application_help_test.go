@@ -27,7 +27,7 @@ func TestApplicationHelpDescribesPublicEntryPoints(t *testing.T) {
 	for _, line := range []string{
 		"gix [command]",
 		"gix web --roots ~/Development",
-		"Start the local web audit workspace",
+		"Start the local repository workspace",
 		"/etc/gix/config.yml",
 		"$HOME/.gix/config.yml",
 		"Inspect repositories and generate audit reports",

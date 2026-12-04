@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/tyemirov/gix/internal/llmclient"
@@ -19,6 +20,48 @@ type mutatingWebChatClient struct {
 func (client mutatingWebChatClient) Chat(context.Context, llm.ChatRequest) (string, error) {
 	client.mutate()
 	return "fix: commit inspected changes", nil
+}
+
+type changelogCheckoutReadHook struct {
+	llm.ChatClient
+	onRead func()
+}
+
+func (client changelogCheckoutReadHook) Chat(ctx context.Context, request llm.ChatRequest) (string, error) {
+	value, err := client.ChatClient.Chat(ctx, request)
+	client.onRead()
+	return value, err
+}
+
+func TestWebAuditChangelogRejectsCheckoutRemovedDuringGeneration(t *testing.T) {
+	repository := createTestRepository(t, filepath.Join(t.TempDir(), "repository"))
+	configureWebAuditChangelogOrigin(t, repository)
+	runGitCommand(t, repository, "tag", "v1.2.3")
+	require.NoError(t, os.WriteFile(filepath.Join(repository, "committed.txt"), []byte("new change\n"), 0o644))
+	runGitCommand(t, repository, "add", "committed.txt")
+	runGitCommand(t, repository, "commit", "-m", "Add new change")
+	require.NoError(t, os.WriteFile(filepath.Join(repository, "pending.txt"), []byte("pending\n"), 0o644))
+
+	application := NewApplication()
+	application.configuration.LLM = applicationTestLLMConfiguration()
+	application.configuration.LLM.OpenAI.Credential = "test-token"
+	application.configuration.LLM.LLMProxy.Credential = ""
+	metadataPath := filepath.Join(t.TempDir(), "metadata")
+	application.llmClientFactory = func(llmclient.Config) (llm.ChatClient, error) {
+		return changelogCheckoutReadHook{
+			ChatClient: &stubWebChatClient{response: "## [v1.2.4] - " + time.Now().Format("2006-01-02") + "\n\n### Features ✨\n- Add pending work."},
+			onRead: func() {
+				require.NoError(t, os.Rename(filepath.Join(repository, ".git"), metadataPath))
+			},
+		}, nil
+	}
+	response := application.newWebAuditChangeExecutor()(t.Context(), web.AuditChangeApplyRequest{
+		Changes: []web.AuditQueuedChange{{ID: "changelog", Kind: web.AuditChangeKindUpdateChangelog, Path: repository}},
+	})
+	require.Len(t, response.Results, 1)
+	require.Equal(t, "failed", response.Results[0].Status)
+	require.Contains(t, response.Results[0].Error, "checkout identity changed")
+	require.NoFileExists(t, filepath.Join(repository, "CHANGELOG.md"))
 }
 
 func TestWebAuditHonorsCanceledQueuedChanges(t *testing.T) {
@@ -148,12 +191,12 @@ func TestWebRepositoryPathsPreserveLiteralIdentity(t *testing.T) {
 	for index, path := range paths {
 		require.Equal(t, path, catalog.Repositories[index].Path)
 	}
-	executor, _, err := application.webGitDependencies()
-	require.NoError(t, err)
-	currentRoot, ok := application.currentRepositoryRoot(context.Background(), executor, paths[2])
-	require.True(t, ok)
-	require.Equal(t, paths[2], currentRoot)
-	require.Equal(t, paths[2], currentRepositoryExplorerRoot(currentRoot))
+	withWorkingDirectory(t, paths[2], func() {
+		scope, err := application.webRepositoryScope(context.Background(), nil)
+		require.NoError(t, err)
+		require.Equal(t, paths[2], scope.ExplorerRoot)
+		require.Equal(t, webLaunchModeCurrentRepositoryConstant, scope.LaunchMode)
+	})
 	inspection := application.newWebAuditInspector()(context.Background(), web.AuditInspectionRequest{Roots: paths, IncludeAll: true})
 	require.Empty(t, inspection.Error)
 	require.Equal(t, paths, inspection.Roots)

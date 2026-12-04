@@ -44,7 +44,6 @@ const (
 	webLaunchModeConfiguredRootsConstant        = "configured_roots"
 	webLaunchModeDiscoveredRepositoriesConstant = "discovered_repositories"
 	webRepositoryInspectionConcurrency          = 8
-	webNoRepositoriesErrorTemplateConstant      = "no Git repositories found beneath %s"
 	webRepositoryIDTemplateConstant             = "repo-%03d"
 	webDynamicRepositoryIDTemplateConstant      = "repo-path-%016x"
 	webRepositoryPathRequiredErrorConstant      = "repository path is required"
@@ -140,9 +139,9 @@ func (application *Application) newWebCommand() *cobra.Command {
 	var configuration webLaunchConfiguration
 	command := &cobra.Command{
 		Use:   webCommandNameConstant,
-		Short: "Start the local web audit workspace",
-		Long: `Serve the local audit workspace at http://127.0.0.1:8080 by default.
-Use --roots to scope the repository explorer and initial audit.`,
+		Short: "Start the local repository workspace",
+		Long: `Serve the local repository workspace at http://127.0.0.1:8080 by default.
+Use --roots to browse, audit, and review operations across one or more repositories.`,
 		Example: "  gix web --roots ~/Development",
 		Args: func(command *cobra.Command, arguments []string) error {
 			if argumentError := cobra.NoArgs(command, arguments); argumentError != nil {
@@ -178,12 +177,18 @@ func (application *Application) runWebCommand(command *cobra.Command, configurat
 			}
 			return nil
 		},
+		LoadRepositoryScope: func(executionContext context.Context) (web.RepositoryScope, error) {
+			return application.webRepositoryScope(executionContext, launchRoots)
+		},
 		LoadRepositories: func(executionContext context.Context) web.RepositoryCatalog {
 			return application.repositoryCatalog(executionContext, launchRoots)
 		},
-		BrowseDirectories: application.newWebDirectoryBrowser(),
-		InspectAudit:      application.newWebAuditInspector(),
-		ApplyAuditChanges: application.newWebAuditChangeExecutor(),
+		BrowseDirectories:   application.newWebDirectoryBrowser(),
+		InspectAudit:        application.newWebAuditInspector(),
+		ApplyAuditChanges:   application.newWebAuditChangeExecutor(),
+		AuthorizeAuditPaths: application.authorizeWebAuditPaths(launchRoots),
+		PlanOperation:       application.newWebOperationPlanner(launchRoots),
+		InspectCheckout:     application.newWebCheckoutInspector(launchRoots),
 	})
 }
 
@@ -253,15 +258,16 @@ func (application *Application) newWebAuditInspector() web.AuditInspector {
 			io.Discard,
 		)
 
-		inspections, inspectionError := auditService.DiscoverInspections(
-			executionContext,
-			append([]string(nil), request.Roots...),
-			request.IncludeAll,
-			false,
-			audit.InspectionDepthFull,
-		)
+		roots := slices.Clone(request.Roots)
+		var inspections []audit.RepositoryInspection
+		var inspectionError error
+		if request.Exact {
+			inspections, inspectionError = inspectWebAuditExactWorktrees(executionContext, gitExecutor, auditService, roots)
+		} else {
+			inspections, inspectionError = auditService.DiscoverInspections(executionContext, roots, request.IncludeAll, false, audit.InspectionDepthFull)
+		}
 		if inspectionError != nil {
-			return web.AuditInspectionResponse{Roots: append([]string(nil), request.Roots...), Error: inspectionError.Error()}
+			return web.AuditInspectionResponse{Roots: roots, Error: inspectionError.Error()}
 		}
 
 		rows := make([]web.AuditInspectionRow, 0, len(inspections))
@@ -270,10 +276,30 @@ func (application *Application) newWebAuditInspector() web.AuditInspector {
 		}
 
 		return web.AuditInspectionResponse{
-			Roots: append([]string(nil), request.Roots...),
+			Roots: roots,
 			Rows:  rows,
 		}
 	}
+}
+
+func inspectWebAuditExactWorktrees(ctx context.Context, executor gitrepo.GitCommandExecutor, service *audit.Service, paths []string) ([]audit.RepositoryInspection, error) {
+	checkouts, err := gitrepo.ResolveWorktreeRoots(ctx, executor, paths)
+	if err != nil {
+		return nil, err
+	}
+
+	inspections := make([]audit.RepositoryInspection, 0, len(checkouts))
+	for _, checkout := range checkouts {
+		inspection, err := service.InspectWorktree(ctx, checkout.RealPath, audit.InspectionDepthFull)
+		if err != nil {
+			return nil, err
+		}
+		if inspection != nil {
+			inspection.Path = checkout.Path
+			inspections = append(inspections, *inspection)
+		}
+	}
+	return inspections, nil
 }
 
 func (application *Application) newWebAuditChangeExecutor() web.AuditChangeExecutor {
@@ -336,7 +362,6 @@ func (application *Application) applyWebAuditChange(executionContext context.Con
 			applyError = dependencyError
 			break
 		}
-
 		switch change.Kind {
 		case web.AuditChangeKindUpdateChangelog:
 			applyError = application.applyWebAuditUpdateChangelog(
@@ -347,6 +372,10 @@ func (application *Application) applyWebAuditChange(executionContext context.Con
 				outputBuffer,
 			)
 		case web.AuditChangeKindCommitChanges:
+			if rootError := gitrepo.VerifyWorktreeRoot(executionContext, dependencies.GitExecutor, normalizedPath); rootError != nil {
+				applyError = rootError
+				break
+			}
 			applyError = application.applyWebAuditCommitChanges(
 				executionContext,
 				dependencies.GitExecutor,
@@ -385,162 +414,88 @@ func (application *Application) applyWebAuditChange(executionContext context.Con
 	return result
 }
 
-func (application *Application) repositoryCatalog(executionContext context.Context, launchRoots []string) web.RepositoryCatalog {
+func (application *Application) webRepositoryScope(executionContext context.Context, launchRoots []string) (web.RepositoryScope, error) {
 	workingDirectory, workingDirectoryError := os.Getwd()
 	if workingDirectoryError != nil {
-		return web.RepositoryCatalog{Error: workingDirectoryError.Error()}
+		return web.RepositoryScope{}, workingDirectoryError
 	}
 
-	gitExecutor, repositoryManager, dependencyError := application.webGitDependencies()
-	if dependencyError != nil {
-		return web.RepositoryCatalog{
-			LaunchPath: workingDirectory,
-			Error:      dependencyError.Error(),
-		}
-	}
-
-	discoverer := discovery.NewFilesystemRepositoryDiscoverer()
 	if len(launchRoots) > 0 {
-		return application.repositoryCatalogForLaunchRoots(
-			executionContext,
-			launchRoots,
-			workingDirectory,
-			gitExecutor,
-			repositoryManager,
-			discoverer,
-		)
-	}
-
-	currentRepositoryRoot, currentRepositoryAvailable := application.currentRepositoryRoot(executionContext, gitExecutor, workingDirectory)
-	if currentRepositoryAvailable {
-		explorerRoot := currentRepositoryExplorerRoot(currentRepositoryRoot)
-		discoveredRepositories, discoverError := discoverer.DiscoverRepositoriesContext(executionContext, []string{explorerRoot})
-		if contextError := executionContext.Err(); contextError != nil {
-			return web.RepositoryCatalog{LaunchPath: workingDirectory, Error: contextError.Error()}
-		}
-		if discoverError != nil || len(discoveredRepositories) == 0 {
-			repositoryDescriptor := application.inspectRepository(executionContext, currentRepositoryRoot, 1, true, gitExecutor, repositoryManager)
-			return web.RepositoryCatalog{
-				LaunchPath:           workingDirectory,
-				ExplorerRoot:         explorerRoot,
-				LaunchMode:           webLaunchModeCurrentRepositoryConstant,
-				SelectedRepositoryID: repositoryDescriptor.ID,
-				Repositories:         []web.RepositoryDescriptor{repositoryDescriptor},
-			}
-		}
-
-		repositoryDescriptors, selectedRepositoryID, inspectionError := application.webRepositoryDescriptors(
-			executionContext, discoveredRepositories, currentRepositoryRoot, gitExecutor, repositoryManager,
-		)
-		if inspectionError != nil {
-			return web.RepositoryCatalog{LaunchPath: workingDirectory, Error: inspectionError.Error()}
-		}
-		if len(selectedRepositoryID) == 0 && len(repositoryDescriptors) > 0 {
-			selectedRepositoryID = repositoryDescriptors[0].ID
-		}
-
-		return web.RepositoryCatalog{
-			LaunchPath:           workingDirectory,
-			ExplorerRoot:         explorerRoot,
-			LaunchMode:           webLaunchModeCurrentRepositoryConstant,
-			SelectedRepositoryID: selectedRepositoryID,
-			Repositories:         repositoryDescriptors,
-		}
-	}
-
-	discoveredRepositories, discoverError := discoverer.DiscoverRepositoriesContext(executionContext, []string{workingDirectory})
-	if discoverError != nil {
-		return web.RepositoryCatalog{
-			LaunchPath: workingDirectory,
-			Error:      discoverError.Error(),
-		}
-	}
-
-	if len(discoveredRepositories) == 0 {
-		return web.RepositoryCatalog{
-			LaunchPath: workingDirectory,
-			LaunchMode: webLaunchModeDiscoveredRepositoriesConstant,
-			Error:      fmt.Sprintf(webNoRepositoriesErrorTemplateConstant, workingDirectory),
-		}
-	}
-
-	repositoryDescriptors, _, inspectionError := application.webRepositoryDescriptors(
-		executionContext, discoveredRepositories, "", gitExecutor, repositoryManager,
-	)
-	if inspectionError != nil {
-		return web.RepositoryCatalog{LaunchPath: workingDirectory, Error: inspectionError.Error()}
-	}
-
-	return web.RepositoryCatalog{
-		LaunchPath:   workingDirectory,
-		ExplorerRoot: workingDirectory,
-		LaunchMode:   webLaunchModeDiscoveredRepositoriesConstant,
-		Repositories: repositoryDescriptors,
-	}
-}
-
-func (application *Application) repositoryCatalogForLaunchRoots(
-	executionContext context.Context,
-	launchRoots []string,
-	workingDirectory string,
-	gitExecutor execshellGitExecutor,
-	repositoryManager webGitRepositoryManager,
-	discoverer *discovery.FilesystemRepositoryDiscoverer,
-) web.RepositoryCatalog {
-	normalizedRoots, launchPath := webLaunchRootsDetails(launchRoots)
-	if len(normalizedRoots) == 0 {
-		return web.RepositoryCatalog{
-			LaunchPath:  workingDirectory,
-			LaunchRoots: append([]string(nil), launchRoots...),
-			Error:       fmt.Sprintf(webNoRepositoriesErrorTemplateConstant, workingDirectory),
-		}
-	}
-
-	discoveredRepositories, discoverError := discoverer.DiscoverRepositoriesContext(executionContext, normalizedRoots)
-	if discoverError != nil {
-		return web.RepositoryCatalog{
-			LaunchPath:   launchPath,
-			LaunchRoots:  append([]string(nil), normalizedRoots...),
-			ExplorerRoot: launchPath,
-			LaunchMode:   webLaunchModeConfiguredRootsConstant,
-			Error:        discoverError.Error(),
-		}
-	}
-
-	if len(discoveredRepositories) == 0 {
-		return web.RepositoryCatalog{
-			LaunchPath:   launchPath,
-			LaunchRoots:  append([]string(nil), normalizedRoots...),
-			ExplorerRoot: launchPath,
-			LaunchMode:   webLaunchModeConfiguredRootsConstant,
-		}
-	}
-
-	repositoryDescriptors, selectedRepositoryID, inspectionError := application.webRepositoryDescriptors(
-		executionContext,
-		discoveredRepositories,
-		"",
-		gitExecutor,
-		repositoryManager,
-	)
-	if inspectionError != nil {
-		return web.RepositoryCatalog{
+		normalizedRoots, launchPath := webLaunchRootsDetails(launchRoots)
+		return web.RepositoryScope{
 			LaunchPath:   launchPath,
 			LaunchRoots:  normalizedRoots,
 			ExplorerRoot: launchPath,
 			LaunchMode:   webLaunchModeConfiguredRootsConstant,
-			Error:        inspectionError.Error(),
-		}
+		}, executionContext.Err()
 	}
 
-	return web.RepositoryCatalog{
-		LaunchPath:           launchPath,
-		LaunchRoots:          append([]string(nil), normalizedRoots...),
-		ExplorerRoot:         launchPath,
-		LaunchMode:           webLaunchModeConfiguredRootsConstant,
-		SelectedRepositoryID: selectedRepositoryID,
-		Repositories:         repositoryDescriptors,
+	gitExecutor, _, dependencyError := application.webGitDependencies()
+	if dependencyError != nil {
+		return web.RepositoryScope{}, dependencyError
 	}
+	scope := web.RepositoryScope{LaunchPath: workingDirectory, ExplorerRoot: workingDirectory, LaunchMode: webLaunchModeDiscoveredRepositoriesConstant}
+	if currentRepositoryPath, found := application.currentRepositoryRoot(executionContext, gitExecutor, workingDirectory); found {
+		scope.ExplorerRoot = currentRepositoryPath
+		scope.LaunchMode = webLaunchModeCurrentRepositoryConstant
+		_, metadataError := os.Lstat(filepath.Join(currentRepositoryPath, ".git"))
+		if metadataError != nil && !errors.Is(metadataError, os.ErrNotExist) {
+			return web.RepositoryScope{}, metadataError
+		}
+		scope.ExternalGitMetadata = errors.Is(metadataError, os.ErrNotExist)
+	}
+	return scope, executionContext.Err()
+}
+
+func (application *Application) repositoryCatalog(executionContext context.Context, launchRoots []string) web.RepositoryCatalog {
+	scope, scopeError := application.webRepositoryScope(executionContext, launchRoots)
+	catalog := web.RepositoryCatalog{RepositoryScope: scope}
+	if scopeError != nil {
+		catalog.Error = scopeError.Error()
+		return catalog
+	}
+
+	gitExecutor, repositoryManager, dependencyError := application.webGitDependencies()
+	if dependencyError != nil {
+		catalog.Error = dependencyError.Error()
+		return catalog
+	}
+
+	discoveryRoots := scope.LaunchRoots
+	if len(discoveryRoots) == 0 {
+		discoveryRoots = []string{scope.ExplorerRoot}
+	}
+	currentRepositoryPath := ""
+	if scope.LaunchMode == webLaunchModeCurrentRepositoryConstant {
+		currentRepositoryPath = scope.ExplorerRoot
+	}
+
+	discoverer := discovery.NewFilesystemRepositoryDiscoverer()
+	repositories, discoverError := discoverer.DiscoverRepositoriesContext(executionContext, discoveryRoots)
+	if contextError := executionContext.Err(); contextError != nil {
+		catalog.Error = contextError.Error()
+		return catalog
+	}
+	if discoverError != nil {
+		catalog.Error = discoverError.Error()
+		return catalog
+	}
+	// Git can identify the launch repository even when its metadata lives outside the checkout.
+	if currentRepositoryPath != "" && !slices.Contains(repositories, currentRepositoryPath) {
+		repositories = append(repositories, currentRepositoryPath)
+		slices.Sort(repositories)
+	}
+
+	descriptors, selectedRepositoryID, inspectionError := application.webRepositoryDescriptors(
+		executionContext, repositories, currentRepositoryPath, gitExecutor, repositoryManager,
+	)
+	if inspectionError != nil {
+		catalog.Error = inspectionError.Error()
+		return catalog
+	}
+	catalog.Repositories = descriptors
+	catalog.SelectedRepositoryID = selectedRepositoryID
+	return catalog
 }
 
 func (application *Application) webRepositoryDescriptors(
@@ -645,10 +600,6 @@ func relativeWebPathWithinBase(relativePath string) bool {
 	}
 
 	return !strings.HasPrefix(normalizedRelativePath, ".."+string(os.PathSeparator))
-}
-
-func currentRepositoryExplorerRoot(currentRepositoryRoot string) string {
-	return currentRepositoryRoot
 }
 
 func canonicalWebPath(path string) string {
@@ -793,6 +744,15 @@ func (application *Application) applyWebAuditUpdateChangelog(
 	repositoryPath string,
 	outputWriter io.Writer,
 ) error {
+	requestedPath := repositoryPath
+	repositoryPath, err := filepath.EvalSymlinks(requestedPath)
+	if err != nil {
+		return fmt.Errorf("resolve changelog checkout %q: %w", requestedPath, err)
+	}
+	checkout, err := readReviewedCheckout(executionContext, gitExecutor, repositoryPath)
+	if err != nil {
+		return err
+	}
 	changelogEligibilityError := validateWebAuditChangelogEligibility(executionContext, gitExecutor, repositoryPath)
 	if changelogEligibilityError != nil {
 		return fmt.Errorf("audit.changelog.guard %s: %w", repositoryPath, changelogEligibilityError)
@@ -825,6 +785,9 @@ func (application *Application) applyWebAuditUpdateChangelog(
 		return fmt.Errorf("audit.changelog.generate %s: %w", repositoryPath, generateError)
 	}
 
+	if err := verifyReviewedCheckout(executionContext, gitExecutor, checkout, requestedPath); err != nil {
+		return fmt.Errorf("audit.changelog.write %s: %w", repositoryPath, err)
+	}
 	changelogPath := filepath.Join(repositoryPath, webAuditChangelogFileNameConstant)
 	currentContents, readError := fileSystem.ReadFile(changelogPath)
 	if readError != nil && !errors.Is(readError, os.ErrNotExist) {
@@ -1116,7 +1079,7 @@ func executeWebAuditWorkflowChange(
 			},
 		)
 	case web.AuditChangeKindUpdateCanonical:
-		return executeWebAuditOperation(
+		return executeWebAuditRemoteOperation(
 			executionContext,
 			dependencies,
 			repositoryPath,
@@ -1131,7 +1094,7 @@ func executeWebAuditWorkflowChange(
 		if targetError != nil {
 			return workflow.ExecutionOutcome{}, errors.New(webAuditChangeProtocolMissingConstant)
 		}
-		return executeWebAuditOperation(
+		return executeWebAuditRemoteOperation(
 			executionContext,
 			dependencies,
 			repositoryPath,
@@ -1156,6 +1119,21 @@ func executeWebAuditWorkflowChange(
 	}
 }
 
+func executeWebAuditRemoteOperation(ctx context.Context, dependencies workflow.Dependencies, requestedPath string, operation workflow.Operation) (workflow.ExecutionOutcome, error) {
+	path, err := filepath.EvalSymlinks(requestedPath)
+	if err != nil {
+		return workflow.ExecutionOutcome{}, fmt.Errorf("resolve origin checkout %q: %w", requestedPath, err)
+	}
+	checkout, err := readReviewedCheckout(ctx, dependencies.GitExecutor, path)
+	if err != nil {
+		return workflow.ExecutionOutcome{}, err
+	}
+	manager := &webOriginManager{GitRepositoryManager: dependencies.RepositoryManager, git: dependencies.GitExecutor, checkout: checkout}
+	dependencies.RepositoryManager = manager
+	outcome, err := executeWebAuditOperation(ctx, dependencies, path, operation)
+	return outcome, errors.Join(err, manager.writeError)
+}
+
 func executeWebAuditOperation(
 	executionContext context.Context,
 	dependencies workflow.Dependencies,
@@ -1163,7 +1141,7 @@ func executeWebAuditOperation(
 	operation workflow.Operation,
 ) (workflow.ExecutionOutcome, error) {
 	executor := workflow.NewExecutor([]workflow.Operation{operation}, dependencies)
-	return executor.Execute(
+	return executor.ExecuteExact(
 		executionContext,
 		[]string{repositoryPath},
 		workflow.RuntimeOptions{
@@ -1180,7 +1158,7 @@ func executeWebAuditTasks(
 	definitions []workflow.TaskDefinition,
 ) (workflow.ExecutionOutcome, error) {
 	runner := workflow.NewTaskRunner(dependencies)
-	return runner.Run(
+	return runner.RunExact(
 		executionContext,
 		[]string{repositoryPath},
 		definitions,
@@ -1418,11 +1396,11 @@ func (application *Application) inspectRepositoryDescriptor(
 		descriptor.Error = contextError.Error()
 		return descriptor
 	}
-	cleanWorktree, cleanWorktreeError := repositoryManager.CheckCleanWorktree(executionContext, descriptor.Path)
-	if cleanWorktreeError == nil {
-		descriptor.Dirty = !cleanWorktree
+	statusEntries, statusError := repositoryManager.WorktreeStatus(executionContext, descriptor.Path)
+	if statusError == nil {
+		descriptor.Dirty = len(statusEntries) > 0
 	} else if len(descriptor.Error) == 0 {
-		descriptor.Error = cleanWorktreeError.Error()
+		descriptor.Error = statusError.Error()
 	}
 
 	if contextError := executionContext.Err(); contextError != nil {
@@ -1465,6 +1443,10 @@ func resolveRepositoryDefaultBranch(executionContext context.Context, gitExecuto
 		WorkingDirectory: repositoryPath,
 	})
 	if defaultBranchError != nil {
+		// A local checkout can be healthy before it has a cached origin/HEAD.
+		if webGitReferenceMissing(defaultBranchError) {
+			return "", nil
+		}
 		return "", defaultBranchError
 	}
 
