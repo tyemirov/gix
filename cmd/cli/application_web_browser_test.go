@@ -1377,8 +1377,10 @@ func newBrowserTestServerWithOptions(
 		}
 
 		server, serverError := web.NewServer(web.ServerOptions{
-			Address:           testServerAddressConstant,
-			Repositories:      repositoryCatalog,
+			Address: testServerAddressConstant,
+			LoadRepositories: func(context.Context) web.RepositoryCatalog {
+				return repositoryCatalog
+			},
 			BrowseDirectories: application.newWebDirectoryBrowser(),
 			InspectAudit:      auditInspector,
 			ApplyAuditChanges: auditChangeExecutor,

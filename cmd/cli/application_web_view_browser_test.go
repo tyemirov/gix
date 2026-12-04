@@ -54,13 +54,102 @@ func TestWebInterfaceBrowserRecoversCatalogOnReconnect(t *testing.T) {
 	waitForRepositoryTreeState(t, browserContext, []string{"workspace", "example"}, nil, "example")
 }
 
+func TestWebInterfaceBrowserRendersCatalogBeforeFolderReadsFinish(t *testing.T) {
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	repository := web.RepositoryDescriptor{
+		ID: "repo", Name: "example", Path: filepath.Join(workspace, "example"),
+	}
+	folderReads := make(chan struct{}, 1)
+	finishFolderReads := make(chan struct{})
+	server, err := web.NewServer(web.ServerOptions{
+		Address: testServerAddressConstant,
+		LoadRepositories: func(context.Context) web.RepositoryCatalog {
+			return web.RepositoryCatalog{
+				LaunchPath: workspace, ExplorerRoot: workspace, Repositories: []web.RepositoryDescriptor{repository},
+			}
+		},
+		BrowseDirectories: func(ctx context.Context, path string) web.DirectoryListing {
+			select {
+			case folderReads <- struct{}{}:
+			default:
+			}
+			select {
+			case <-finishFolderReads:
+			case <-ctx.Done():
+			}
+			return web.DirectoryListing{Path: path}
+		},
+		InspectAudit: func(_ context.Context, request web.AuditInspectionRequest) web.AuditInspectionResponse {
+			return web.AuditInspectionResponse{Roots: request.Roots}
+		},
+		ApplyAuditChanges: func(context.Context, web.AuditChangeApplyRequest) web.AuditChangeApplyResponse {
+			return web.AuditChangeApplyResponse{}
+		},
+	})
+	require.NoError(t, err)
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	defer close(finishFolderReads)
+
+	browserContext := newBrowserTestContext(t)
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Navigate(httpServer.URL)))
+	select {
+	case <-folderReads:
+	case <-browserContext.Done():
+		t.Fatal("workspace did not request a folder listing")
+	}
+	waitForRepositoryTreeState(t, browserContext, []string{"workspace", "example"}, nil, "workspace")
+}
+
+func TestWebInterfaceBrowserCancelsInitialCatalogOnPageHide(t *testing.T) {
+	catalogStarted := make(chan struct{}, 1)
+	catalogCanceled := make(chan struct{}, 1)
+	server, err := web.NewServer(web.ServerOptions{
+		Address: testServerAddressConstant,
+		LoadRepositories: func(ctx context.Context) web.RepositoryCatalog {
+			catalogStarted <- struct{}{}
+			<-ctx.Done()
+			catalogCanceled <- struct{}{}
+			return web.RepositoryCatalog{}
+		},
+		BrowseDirectories: func(context.Context, string) web.DirectoryListing {
+			return web.DirectoryListing{}
+		},
+		InspectAudit: func(context.Context, web.AuditInspectionRequest) web.AuditInspectionResponse {
+			return web.AuditInspectionResponse{}
+		},
+		ApplyAuditChanges: func(context.Context, web.AuditChangeApplyRequest) web.AuditChangeApplyResponse {
+			return web.AuditChangeApplyResponse{}
+		},
+	})
+	require.NoError(t, err)
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	browserContext := newBrowserTestContext(t)
+	defer chromedp.Cancel(browserContext)
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Navigate(httpServer.URL)))
+	select {
+	case <-catalogStarted:
+	case <-browserContext.Done():
+		t.Fatal("workspace did not request the catalog")
+	}
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Evaluate("window.dispatchEvent(new Event('pagehide'))", nil)))
+	select {
+	case <-catalogCanceled:
+	case <-browserContext.Done():
+		t.Fatal("page hide did not cancel the catalog request")
+	}
+}
+
 func TestWebInterfaceBrowserRecoversFolderListingOnReconnect(t *testing.T) {
 	workspace := filepath.Join(t.TempDir(), "workspace")
 	repoPath := filepath.Join(workspace, "example")
 	var reads atomic.Int32
 	server, err := web.NewServer(web.ServerOptions{
-		Address:      testServerAddressConstant,
-		Repositories: web.RepositoryCatalog{LaunchPath: workspace, ExplorerRoot: workspace},
+		Address: testServerAddressConstant,
+		LoadRepositories: func(context.Context) web.RepositoryCatalog {
+			return web.RepositoryCatalog{LaunchPath: workspace, ExplorerRoot: workspace}
+		},
 		BrowseDirectories: func(_ context.Context, path string) web.DirectoryListing {
 			if path != workspace {
 				return web.DirectoryListing{Path: path}
@@ -97,8 +186,10 @@ func TestWebInterfaceBrowserPrunesDeletedFolderDescendants(t *testing.T) {
 	var deleted atomic.Bool
 	server, err := web.NewServer(web.ServerOptions{
 		Address: testServerAddressConstant,
-		Repositories: web.RepositoryCatalog{
-			LaunchPath: workspace, ExplorerRoot: workspace, Repositories: []web.RepositoryDescriptor{repository},
+		LoadRepositories: func(context.Context) web.RepositoryCatalog {
+			return web.RepositoryCatalog{
+				LaunchPath: workspace, ExplorerRoot: workspace, Repositories: []web.RepositoryDescriptor{repository},
+			}
 		},
 		BrowseDirectories: func(_ context.Context, path string) web.DirectoryListing {
 			listing := web.DirectoryListing{Path: path}

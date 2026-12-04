@@ -88,14 +88,10 @@ type Application struct {
 	configuredOperationConfigurations OperationConfigurations
 	rootFlagValues                    *flagutils.RootFlagValues
 	configurationInitializationForced bool
-	versionFlag                       bool
-	webFlagValue                      bool
-	webBindFlagValue                  string
-	webPortFlagValue                  string
 	versionResolver                   func(context.Context) string
-	versionExitEnabled                bool
 	exitFunction                      func(int)
 	webRunner                         webRunner
+	webListenerReady                  func()
 	llmClientFactory                  llmclient.ClientFactory
 }
 
@@ -108,7 +104,6 @@ func NewApplication() *Application {
 		commandContextAccessor: utils.NewCommandContextAccessor(),
 	}
 	application.versionResolver = application.resolveVersion
-	application.versionExitEnabled = true
 	application.exitFunction = os.Exit
 	application.webRunner = application.launchWebInterface
 	application.llmClientFactory = func(configuration llmclient.Config) (llm.ChatClient, error) {
@@ -121,34 +116,19 @@ func NewApplication() *Application {
 		Use:           applicationNameConstant,
 		Short:         applicationShortDescriptionConstant,
 		Long:          applicationLongDescriptionConstant,
+		Example:       applicationExamplesConstant,
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		PersistentPreRunE: func(command *cobra.Command, arguments []string) error {
-			if command != nil && (command.Name() == configurationInitializationFlagNameConstant || command.Name() == discardCommandName) {
+		PersistentPreRunE: func(command *cobra.Command, _ []string) error {
+			if !command.HasParent() {
 				return nil
 			}
-			if initializationError := application.initializeConfiguration(command); initializationError != nil {
-				return initializationError
+			switch command.Name() {
+			case configurationInitializationFlagNameConstant, discardCommandName, versionCommandUseNameConstant, helpCommandNameConstant:
+				return nil
+			default:
+				return application.initializeConfiguration(command)
 			}
-
-			versionRequested := application.versionFlag
-			if command != nil {
-				if flagValue, flagChanged, flagError := flagutils.BoolFlag(command, versionFlagNameConstant); flagError == nil && flagChanged {
-					versionRequested = flagValue
-				}
-			}
-
-			if versionRequested {
-				if versionError := application.printVersion(command.Context(), command.OutOrStdout()); versionError != nil {
-					return versionError
-				}
-				if application.versionExitEnabled {
-					application.exitFunction(0)
-				}
-				return errVersionHandled
-			}
-
-			return nil
 		},
 		RunE: func(command *cobra.Command, arguments []string) error {
 			return application.runRootCommand(command, arguments)
@@ -156,12 +136,10 @@ func NewApplication() *Application {
 	}
 
 	cobraCommand.SetContext(context.Background())
+	cobraCommand.SetVersionTemplate("{{.Root.Context.VersionOutput}}")
 	cobraCommand.PersistentFlags().StringVar(&application.configurationFilePath, configFileFlagNameConstant, "", configFileFlagUsageConstant)
 	cobraCommand.PersistentFlags().StringVar(&application.logLevelFlagValue, logLevelFlagNameConstant, "", logLevelFlagUsageConstant)
 	cobraCommand.PersistentFlags().StringVar(&application.logFormatFlagValue, logFormatFlagNameConstant, "", logFormatFlagUsageConstant)
-	cobraCommand.PersistentFlags().BoolVar(&application.webFlagValue, webFlagNameConstant, false, webFlagUsageConstant)
-	cobraCommand.PersistentFlags().StringVar(&application.webBindFlagValue, webBindFlagNameConstant, "", webBindFlagUsageConstant)
-	cobraCommand.PersistentFlags().StringVar(&application.webPortFlagValue, webPortFlagNameConstant, "", webPortFlagUsageConstant)
 	application.rootFlagValues = flagutils.BindRootFlags(
 		cobraCommand,
 		flagutils.RootFlagValues{},
@@ -180,7 +158,7 @@ func NewApplication() *Application {
 
 	flagutils.AddToggleFlag(
 		cobraCommand.PersistentFlags(),
-		&application.versionFlag,
+		nil,
 		versionFlagNameConstant,
 		"",
 		false,
@@ -194,7 +172,8 @@ func NewApplication() *Application {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(command *cobra.Command, arguments []string) error {
-			return application.printVersion(command.Context(), command.OutOrStdout())
+			_, writeError := io.WriteString(command.OutOrStdout(), application.versionOutput(command.Context()))
+			return writeError
 		},
 	}
 	cobraCommand.AddCommand(application.configurationInitializationCommand())
@@ -258,32 +237,6 @@ func (application *Application) Execute() error {
 // Execute builds a fresh application instance and executes the root command hierarchy.
 func Execute() error {
 	return NewApplication().Execute()
-}
-
-func normalizeWebArguments(arguments []string) []string {
-	if len(arguments) == 0 {
-		return nil
-	}
-
-	normalizedArguments := make([]string, 0, len(arguments))
-	flagPrefix := "--" + webFlagNameConstant
-	for index := 0; index < len(arguments); index++ {
-		currentArgument := arguments[index]
-		normalizedArguments = append(normalizedArguments, currentArgument)
-		if currentArgument != flagPrefix {
-			continue
-		}
-
-		nextIndex := index + 1
-		if nextIndex >= len(arguments) || strings.HasPrefix(arguments[nextIndex], "-") {
-			continue
-		}
-
-		normalizedArguments = append(normalizedArguments, "--")
-		normalizedArguments = append(normalizedArguments, arguments[nextIndex:]...)
-		return normalizedArguments
-	}
-	return normalizedArguments
 }
 
 func (application *Application) initializeConfiguration(command *cobra.Command) error {
@@ -573,13 +526,8 @@ func (application *Application) resolveVersion(executionContext context.Context)
 	return trimmed
 }
 
-func (application *Application) printVersion(executionContext context.Context, output io.Writer) error {
-	if output == nil {
-		output = io.Discard
-	}
-	versionString := application.versionResolver(executionContext)
-	_, writeError := fmt.Fprintf(output, versionOutputTemplateConstant, versionString)
-	return writeError
+func (application *Application) versionOutput(executionContext context.Context) string {
+	return fmt.Sprintf(versionOutputTemplateConstant, application.versionResolver(executionContext))
 }
 
 func (application *Application) reposRenameConfiguration() repos.RenameConfiguration {
@@ -1148,33 +1096,22 @@ func (application *Application) writeConfigurationFile(initializationPlan config
 }
 
 func (application *Application) runRootCommand(command *cobra.Command, arguments []string) error {
-	if application.logger == nil {
-		return errors.New(loggerNotInitializedMessageConstant)
+	if len(arguments) == 0 {
+		return command.Help()
 	}
 
-	webLaunchHandled, webLaunchError := application.handleWebLaunch(command, arguments)
-	if webLaunchError != nil {
-		return webLaunchError
+	if initializationError := application.initializeConfiguration(command); initializationError != nil {
+		return initializationError
 	}
-	if webLaunchHandled {
-		return nil
-	}
-
 	application.logger.Info(
 		rootCommandInfoMessageConstant,
 		zap.String(logFieldCommandNameConstant, command.Name()),
 		zap.Int(logFieldArgumentCountConstant, len(arguments)),
 	)
-
 	application.logger.Debug(
 		rootCommandDebugMessageConstant,
 		zap.Strings(logFieldArgumentsConstant, arguments),
 	)
-
-	if len(arguments) == 0 {
-		return command.Help()
-	}
-
 	return nil
 }
 

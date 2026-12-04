@@ -19,7 +19,7 @@ import (
 const (
 	messageCommandUseName          = "message"
 	messageCommandShortDescription = "Generate a changelog section from git history"
-	messageCommandAlias            = "msg"
+	messageCommandAlias            = "section"
 	versionFlagName                = "version"
 	versionFlagUsage               = "Release version label to include in the changelog heading"
 	releaseDateFlagName            = "release-date"

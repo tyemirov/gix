@@ -17,8 +17,10 @@ const (
 	commandUseName          = "release"
 	commandUsageTemplate    = commandUseName + " <tag>"
 	commandExampleTemplate  = "gix release v1.2.3 --roots ~/Development"
-	commandShortDescription = "Create and push an annotated release tag"
-	commandLongDescription  = "release annotates the provided tag (default message 'Release <tag>') and pushes it to the configured remote for each repository root. Provide the tag as the first argument before any optional repository roots or flags."
+	commandShortDescription = "Push annotated tags, select versions, or retag releases"
+	commandLongDescription  = `Create an annotated tag and push it to the configured remote for each repository.
+Provide the tag as the first argument. The default tag message is 'Release <tag>'.
+Use release next to select a version or release retag to move existing tags.`
 	messageFlagName         = "message"
 	messageFlagUsage        = "Override the tag message"
 	missingTagErrorMessage  = "tag name is required"

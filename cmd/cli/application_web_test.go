@@ -58,6 +58,7 @@ func TestExecuteWithOptionsLaunchesWebRunnerWithDefaultPort(t *testing.T) {
 	configureApplicationWithTestConfig(t, application)
 
 	capturedAddress := ""
+	listenerReady := false
 	application.webRunner = func(executionContext context.Context, options web.ServerOptions) error {
 		capturedAddress = options.Address
 		require.NotNil(t, options.BrowseDirectories)
@@ -67,19 +68,24 @@ func TestExecuteWithOptionsLaunchesWebRunnerWithDefaultPort(t *testing.T) {
 		resolvedToken, tokenAvailable := githubauth.ResolveToken(executionContext, nil)
 		require.True(t, tokenAvailable)
 		require.Equal(t, "test-github-key", resolvedToken)
-		return nil
+		require.False(t, listenerReady)
+		return options.OnListening(nil)
 	}
 
 	var standardOutput bytes.Buffer
 	executionError := application.ExecuteWithOptions(ExecutionOptions{
-		Arguments:      []string{"--web"},
+		Arguments:      []string{"web"},
 		Context:        context.Background(),
 		StandardOutput: &standardOutput,
 		ExitOnVersion:  false,
+		WebListenerReady: func() {
+			listenerReady = true
+		},
 	})
 
 	require.NoError(t, executionError)
 	require.Equal(t, "127.0.0.1:8080", capturedAddress)
+	require.True(t, listenerReady)
 	require.Contains(t, standardOutput.String(), "http://127.0.0.1:8080")
 }
 
@@ -94,7 +100,7 @@ func TestExecuteWithOptionsLaunchesWebRunnerWithExplicitPort(t *testing.T) {
 	}
 
 	executionError := application.ExecuteWithOptions(ExecutionOptions{
-		Arguments:     []string{"--web", "--port", "18080"},
+		Arguments:     []string{"web", "--port", "18080"},
 		Context:       context.Background(),
 		ExitOnVersion: false,
 	})
@@ -103,17 +109,16 @@ func TestExecuteWithOptionsLaunchesWebRunnerWithExplicitPort(t *testing.T) {
 	require.Equal(t, "127.0.0.1:18080", capturedAddress)
 }
 
-func TestExecuteWithOptionsRejectsLegacyWebPositionalPort(t *testing.T) {
+func TestExecuteWithOptionsRejectsWebPositionalPort(t *testing.T) {
 	application := NewApplication()
-	configureApplicationWithTestConfig(t, application)
 
 	executionError := application.ExecuteWithOptions(ExecutionOptions{
-		Arguments:     []string{"--web", "18080"},
+		Arguments:     []string{"web", "18080", "--config", filepath.Join(t.TempDir(), "missing.yml")},
 		Context:       context.Background(),
 		ExitOnVersion: false,
 	})
 
-	require.EqualError(t, executionError, webPositionalArgumentsRequirePortFlagConstant)
+	require.EqualError(t, executionError, `unknown command "18080" for "gix web"`)
 }
 
 func TestExecuteWithOptionsLaunchesWebRunnerWithBindAndPortFlags(t *testing.T) {
@@ -123,12 +128,12 @@ func TestExecuteWithOptionsLaunchesWebRunnerWithBindAndPortFlags(t *testing.T) {
 	capturedAddress := ""
 	application.webRunner = func(_ context.Context, options web.ServerOptions) error {
 		capturedAddress = options.Address
-		return nil
+		return options.OnListening(nil)
 	}
 
 	var standardOutput bytes.Buffer
 	executionError := application.ExecuteWithOptions(ExecutionOptions{
-		Arguments:      []string{"--web", "--bind", "0.0.0.0", "--port", "8081"},
+		Arguments:      []string{"web", "--bind", "0.0.0.0", "--port", "8081"},
 		Context:        context.Background(),
 		StandardOutput: &standardOutput,
 		ExitOnVersion:  false,
@@ -165,13 +170,13 @@ func TestExecuteWithOptionsLaunchesWebRunnerWithExplicitRoots(t *testing.T) {
 	withWorkingDirectory(t, rootPath, func() {
 		application := NewApplication()
 		configureApplicationWithTestConfig(t, application)
-		application.webRunner = func(_ context.Context, options web.ServerOptions) error {
-			capturedCatalog = options.Repositories
+		application.webRunner = func(executionContext context.Context, options web.ServerOptions) error {
+			capturedCatalog = options.LoadRepositories(executionContext)
 			return nil
 		}
 
 		executionError := application.ExecuteWithOptions(ExecutionOptions{
-			Arguments:     []string{"--web", "--roots", targetRootPath},
+			Arguments:     []string{"web", "--roots", targetRootPath},
 			Context:       context.Background(),
 			ExitOnVersion: false,
 		})
@@ -201,13 +206,13 @@ func TestExecuteWithOptionsLaunchesWebRunnerWithRelativeExplicitRoots(t *testing
 	withWorkingDirectory(t, nestedWorkingDirectory, func() {
 		application := NewApplication()
 		configureApplicationWithTestConfig(t, application)
-		application.webRunner = func(_ context.Context, options web.ServerOptions) error {
-			capturedCatalog = options.Repositories
+		application.webRunner = func(executionContext context.Context, options web.ServerOptions) error {
+			capturedCatalog = options.LoadRepositories(executionContext)
 			return nil
 		}
 
 		executionError := application.ExecuteWithOptions(ExecutionOptions{
-			Arguments:     []string{"--web", "--roots", "../.."},
+			Arguments:     []string{"web", "--roots", "../.."},
 			Context:       context.Background(),
 			ExitOnVersion: false,
 		})
@@ -227,17 +232,23 @@ func TestExecuteWithOptionsLaunchesWebRunnerWithRelativeExplicitRoots(t *testing
 	require.Empty(t, capturedCatalog.SelectedRepositoryID)
 }
 
-func TestExecuteWithOptionsRejectsWebNetworkFlagsWithoutWeb(t *testing.T) {
-	application := NewApplication()
-	configureApplicationWithTestConfig(t, application)
-
-	executionError := application.ExecuteWithOptions(ExecutionOptions{
-		Arguments:     []string{"--bind", "0.0.0.0", "--port", "8081"},
-		Context:       context.Background(),
-		ExitOnVersion: false,
-	})
-
-	require.EqualError(t, executionError, webNetworkFlagsRequireWebConstant)
+func TestExecuteWithOptionsRejectsInvalidWebFlagsBeforeConfiguration(t *testing.T) {
+	for _, testCase := range []struct {
+		flag string
+		want string
+	}{
+		{flag: "--bind=", want: webBindRequiredConstant},
+		{flag: "--port=invalid", want: `invalid web port "invalid"`},
+		{flag: "--port=65536", want: "web port must be between 1 and 65535, got 65536"},
+	} {
+		t.Run(testCase.flag, func(t *testing.T) {
+			application := NewApplication()
+			executionError := application.ExecuteWithOptions(ExecutionOptions{
+				Arguments: []string{"web", testCase.flag, "--config", filepath.Join(t.TempDir(), "missing.yml")},
+			})
+			require.EqualError(t, executionError, testCase.want)
+		})
+	}
 }
 
 func TestRepositoryCatalogUsesCurrentRepositoryContext(t *testing.T) {
@@ -396,22 +407,24 @@ func TestWebDirectoryBrowserShowsOnlyRepositoryBranches(t *testing.T) {
 func TestWebServerServesAuditWorkspaceAndRemovesLegacyEndpoints(t *testing.T) {
 	server, serverError := web.NewServer(web.ServerOptions{
 		Address: "127.0.0.1:8080",
-		Repositories: web.RepositoryCatalog{
-			LaunchPath:           "/tmp/example",
-			ExplorerRoot:         "/tmp/example",
-			LaunchMode:           "current_repo",
-			SelectedRepositoryID: "repo-001",
-			Repositories: []web.RepositoryDescriptor{
-				{
-					ID:             "repo-001",
-					Name:           "example",
-					Path:           "/tmp/example",
-					CurrentBranch:  "feature/demo",
-					DefaultBranch:  "master",
-					Dirty:          false,
-					ContextCurrent: true,
+		LoadRepositories: func(context.Context) web.RepositoryCatalog {
+			return web.RepositoryCatalog{
+				LaunchPath:           "/tmp/example",
+				ExplorerRoot:         "/tmp/example",
+				LaunchMode:           "current_repo",
+				SelectedRepositoryID: "repo-001",
+				Repositories: []web.RepositoryDescriptor{
+					{
+						ID:             "repo-001",
+						Name:           "example",
+						Path:           "/tmp/example",
+						CurrentBranch:  "feature/demo",
+						DefaultBranch:  "master",
+						Dirty:          false,
+						ContextCurrent: true,
+					},
 				},
-			},
+			}
 		},
 		BrowseDirectories: func(_ context.Context, folderPath string) web.DirectoryListing {
 			return web.DirectoryListing{
@@ -520,7 +533,7 @@ func TestWebServerServesAuditWorkspaceAndRemovesLegacyEndpoints(t *testing.T) {
 	require.Contains(t, auditScript, "from \"./repo_tree.js\"")
 
 	repositoryTreeScript := readEmbeddedAsset("/assets/repo_tree.js")
-	require.Contains(t, repositoryTreeScript, "from \"./vendor/wunderbaum/wunderbaum.esm.min.js\"")
+	require.Contains(t, repositoryTreeScript, "from \"./third_party/wunderbaum/wunderbaum.esm.min.js\"")
 	require.Contains(t, repositoryTreeScript, "from \"./shared.js\"")
 
 	sharedScript := readEmbeddedAsset("/assets/shared.js")

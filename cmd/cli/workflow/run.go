@@ -17,10 +17,14 @@ import (
 )
 
 const (
-	commandUseConstant                          = "workflow <configuration|preset>"
-	commandShortDescriptionConstant             = "Run a workflow configuration file or embedded preset"
-	commandLongDescriptionConstant              = "workflow executes operations defined in a YAML/JSON configuration or runs embedded presets (see --list-presets) across discovered repositories."
-	commandExampleConstant                      = "gix workflow ./workflow.yaml --roots ~/Development\n  gix workflow license --roots ~/Development --yes"
+	commandUseConstant              = "workflow [file|preset]"
+	commandShortDescriptionConstant = "Run a configured workflow, YAML or JSON file, or embedded preset"
+	commandLongDescriptionConstant  = `Run the workflow defined in config.yml, a YAML or JSON file, or an embedded preset.
+Use --list-presets to display the available preset names. Preset discovery requires a valid gix config.`
+	commandExampleConstant = `  gix workflow
+  gix workflow --list-presets
+  gix workflow ./workflow.yaml --roots ~/Development
+  gix workflow license --roots ~/Development`
 	requireCleanFlagNameConstant                = "require-clean"
 	requireCleanFlagDescriptionConstant         = "Require clean worktrees for rename operations"
 	variableFlagNameConstant                    = "var"
@@ -28,10 +32,10 @@ const (
 	variableFileFlagNameConstant                = "var-file"
 	variableFileFlagDescriptionConstant         = "Load workflow variables from a YAML/JSON file. Repeatable."
 	workflowWorkersFlagNameConstant             = "workflow-workers"
-	workflowWorkersFlagDescriptionConstant      = "Maximum number of repositories to process concurrently (default 1)"
+	workflowWorkersFlagDescriptionConstant      = "Maximum number of repositories to process concurrently"
 	listPresetsFlagNameConstant                 = "list-presets"
 	listPresetsFlagDescriptionConstant          = "List embedded workflow presets and exit"
-	configurationPathRequiredMessageConstant    = "workflow configuration path or preset name required; provide a positional argument or --config flag"
+	configurationPathRequiredMessageConstant    = "define a workflow in config.yml or provide a workflow file or preset name"
 	loadConfigurationErrorTemplateConstant      = "unable to load workflow configuration: %w"
 	loadPresetErrorTemplateConstant             = "unable to load embedded workflow %q: %w"
 	buildOperationsErrorTemplateConstant        = "unable to build workflow operations: %w"
