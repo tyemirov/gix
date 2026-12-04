@@ -223,7 +223,7 @@ The `workflow` command is special-cased: without a positional configuration, it 
 
 ## Local Web Workspace
 
-`gix --web` is an explicitly local browser surface. `cmd/cli` validates the bind/port flags, assembles the repository catalog, and injects the typed audit collaborators; `internal/web` owns the embedded HTTP server, static UI, and JSON boundary. The default bind is `127.0.0.1:8080`. Supplying a non-loopback bind deliberately makes the same mutating surface reachable over the network, so deployments must keep it inside a trusted boundary.
+`gix web` starts the local browser workspace. `cmd/cli` validates the bind and port flags and supplies the catalog loader and audit operations. `internal/web` owns the embedded HTTP server, static UI, and JSON boundary. The CLI announces the URL after the HTTP listener binds. Repository discovery runs when the browser requests the catalog. Bundled browser dependencies live under `ui/assets/third_party` so versioned Go installs include them. The default bind is `127.0.0.1:8080`. Keep a non-loopback bind inside a trusted network boundary because it exposes the workspace's repository actions.
 
 The web server exposes the repository catalog, folder browser, audit inspections, and audit operations. Inspection accepts explicit roots and returns typed rows with origin-remote status and available actions. The browser renders those actions for review, and the executor checks live repository state on apply. A failed inspection returns repository and operation context. The repository tree presents selectable top-level repositories and folders. The audit workspace uses the roots the operator selects.
 
