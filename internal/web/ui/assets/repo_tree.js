@@ -1,6 +1,6 @@
 // @ts-check
 
-import { Wunderbaum } from "./vendor/wunderbaum/wunderbaum.esm.min.js";
+import { Wunderbaum } from "./third_party/wunderbaum/wunderbaum.esm.min.js";
 import { loadDirectoryListing, loadRepositoryCatalog } from "./workspace_api.js";
 
 import {
@@ -35,8 +35,12 @@ export function setRepositoryTreeScopeChangeHandler(handler) {
   repositoryTreeScopeChangeHandler = typeof handler === "function" ? handler : () => {};
 }
 
-export async function loadInitialState() {
-  const repositoryCatalog = await loadRepositoryCatalog();
+/** @param {AbortSignal} signal */
+export async function loadInitialState(signal) {
+  const repositoryCatalog = await loadRepositoryCatalog(signal);
+  if (signal.aborted) {
+    return;
+  }
 
   state.repositoryCatalog = repositoryCatalog;
   state.repositories = repositoryCatalog.repositories.slice().sort(compareRepositories);
@@ -721,6 +725,10 @@ async function ensureRepositoryTreeDirectoryDataLoaded() {
 async function ensureDirectoryFoldersLoaded(folderPath) {
   const normalizedFolderPath = normalizeRepositoryTreePath(folderPath);
   if (!normalizedFolderPath) {
+    return;
+  }
+  const launchRoots = configuredLaunchRoots();
+  if (launchRoots.length > 0 && !launchRoots.some((root) => repositoryTreePathWithin(root, normalizedFolderPath))) {
     return;
   }
 

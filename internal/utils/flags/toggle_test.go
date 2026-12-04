@@ -1,7 +1,6 @@
 package flags
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -14,9 +13,11 @@ func TestAddToggleFlagParsesValues(t *testing.T) {
 		arguments       []string
 		expectedValue   bool
 		expectedChanged bool
+		expectedArgs    []string
 	}{
 		{name: "DefaultFalse", arguments: []string{}, expectedValue: false, expectedChanged: false},
 		{name: "ImplicitTrue", arguments: []string{"--toggle"}, expectedValue: true, expectedChanged: true},
+		{name: "ImplicitTrueBeforeOperand", arguments: []string{"--toggle", "feature/next"}, expectedValue: true, expectedChanged: true, expectedArgs: []string{"feature/next"}},
 		{name: "ExplicitYes", arguments: []string{"--toggle", "yes"}, expectedValue: true, expectedChanged: true},
 		{name: "ExplicitTrueUppercase", arguments: []string{"--toggle", "TRUE"}, expectedValue: true, expectedChanged: true},
 		{name: "ExplicitNo", arguments: []string{"--toggle", "no"}, expectedValue: false, expectedChanged: true},
@@ -36,6 +37,7 @@ func TestAddToggleFlagParsesValues(t *testing.T) {
 			require.NoError(t, parseError)
 
 			require.Equal(t, testCase.expectedValue, toggleValue)
+			require.ElementsMatch(t, testCase.expectedArgs, command.Flags().Args())
 
 			flag := command.Flags().Lookup("toggle")
 			require.NotNil(t, flag)
@@ -50,7 +52,7 @@ func TestAddToggleFlagRejectsInvalidValues(t *testing.T) {
 	var toggleValue bool
 	AddToggleFlag(command.Flags(), &toggleValue, "toggle", "", false, "Toggle flag")
 
-	normalizedArguments := NormalizeToggleArguments([]string{"--toggle", "maybe"})
+	normalizedArguments := NormalizeToggleArguments([]string{"--toggle=maybe"})
 	parseError := command.ParseFlags(normalizedArguments)
 	require.Error(t, parseError)
 
@@ -82,10 +84,10 @@ func TestToggleFlagUsageFormatting(t *testing.T) {
 	testCases := []struct {
 		name                string
 		defaultValue        bool
-		expectedPlaceholder string
+		expectedDefaultText string
 	}{
-		{name: "DefaultFalse", defaultValue: false, expectedPlaceholder: "<yes|NO>"},
-		{name: "DefaultTrue", defaultValue: true, expectedPlaceholder: "<YES|no>"},
+		{name: "DefaultFalse", defaultValue: false, expectedDefaultText: ""},
+		{name: "DefaultTrue", defaultValue: true, expectedDefaultText: " (default true)"},
 	}
 
 	for _, testCase := range testCases {
@@ -98,13 +100,12 @@ func TestToggleFlagUsageFormatting(t *testing.T) {
 
 			flag := command.Flags().Lookup("toggle")
 			require.NotNil(t, flag)
-			require.Equal(t, fmt.Sprintf("`%s` Toggle flag", testCase.expectedPlaceholder), flag.Usage)
 			require.Equal(t, "true", flag.NoOptDefVal)
 
 			usages := command.Flags().FlagUsages()
-			require.Contains(t, usages, fmt.Sprintf("--toggle %s", testCase.expectedPlaceholder))
-			require.NotContains(t, usages, "__toggle_true__")
-			require.NotContains(t, usages, "toggle[")
+			require.Contains(t, usages, "--toggle ")
+			require.Contains(t, usages, "Toggle flag (accepts =yes or =no)"+testCase.expectedDefaultText)
+			require.NotContains(t, usages, "--toggle <")
 		})
 	}
 }

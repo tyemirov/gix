@@ -17,14 +17,9 @@ import (
 
 func operationTestServer(t *testing.T, apply AuditChangeExecutor) *Server {
 	t.Helper()
-	server, err := NewServer(ServerOptions{
-		Address:           "127.0.0.1:0",
-		BrowseDirectories: func(context.Context, string) DirectoryListing { return DirectoryListing{} },
-		InspectAudit: func(context.Context, AuditInspectionRequest) AuditInspectionResponse {
-			return AuditInspectionResponse{}
-		},
-		ApplyAuditChanges: apply,
-	})
+	options := testServerOptions()
+	options.ApplyAuditChanges = apply
+	server, err := NewServer(options)
 	require.NoError(t, err)
 	return server
 }

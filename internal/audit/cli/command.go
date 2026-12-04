@@ -16,10 +16,9 @@ import (
 
 const (
 	commandUseConstant               = "audit"
-	commandShortDescriptionConstant  = "Audit and reconcile local GitHub repositories"
-	commandLongDescriptionConstant   = "Scans git repositories for GitHub remotes and produces audit reports or applies reconciliation actions."
-	flagRootNameConstant             = "roots"
-	flagRootDescriptionConstant      = "Repository roots to scan (repeatable; nested paths ignored)"
+	commandShortDescriptionConstant  = "Inspect repositories and generate audit reports"
+	commandLongDescriptionConstant   = "Inspect repository status and GitHub remotes. Generate a table, CSV, or HTML report. Use gix web to review and apply remediation."
+	flagRootNameConstant             = flagutils.DefaultRootFlagName
 	flagIncludeAllNameConstant       = "all"
 	flagIncludeAllDescription        = "Include directories without Git repositories in the audit output"
 	flagFormatNameConstant           = "format"
@@ -60,7 +59,7 @@ func (builder *CommandBuilder) Build() (*cobra.Command, error) {
 		RunE:  builder.run,
 	}
 
-	command.Flags().StringSlice(flagRootNameConstant, nil, flagRootDescriptionConstant)
+	command.Flags().StringSlice(flagRootNameConstant, nil, flagutils.DefaultRootFlagUsage)
 	flagutils.AddToggleFlag(command.Flags(), nil, flagIncludeAllNameConstant, "", false, flagIncludeAllDescription)
 	command.Flags().String(flagFormatNameConstant, string(audit.DefaultReportFormat()), flagFormatDescriptionConstant)
 

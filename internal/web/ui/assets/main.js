@@ -20,7 +20,8 @@ import {
   inspectAuditRoots,
 } from "./audit.js";
 
-let openingWorkspace = false;
+/** @type {AbortController | null} */
+let workspaceOpenController = null;
 
 export function reportBootstrapFailure(error) {
   elements.auditInspectionStatus.textContent = "Could not open the audit workspace. " + String(error);
@@ -34,20 +35,32 @@ export function initializeApp() {
 }
 
 async function openWorkspace() {
-  if (openingWorkspace) {
+  if (workspaceOpenController) {
     return;
   }
-  openingWorkspace = true;
+  const controller = new AbortController();
+  workspaceOpenController = controller;
   elements.auditInspectionStatus.textContent = "Loading repository scope…";
   elements.auditInspectionStatus.dataset.state = "loading";
   try {
-    await loadInitialState();
+    await loadInitialState(controller.signal);
+    if (controller.signal.aborted) {
+      return;
+    }
+    await renderRepositoryTree({ awaitDirectoryData: false });
+    if (controller.signal.aborted) {
+      return;
+    }
     void inspectAuditRoots();
     await renderRepositoryTree();
   } catch (error) {
-    reportBootstrapFailure(error);
+    if (!controller.signal.aborted) {
+      reportBootstrapFailure(error);
+    }
   } finally {
-    openingWorkspace = false;
+    if (workspaceOpenController === controller) {
+      workspaceOpenController = null;
+    }
   }
 }
 
@@ -81,6 +94,8 @@ function bindEvents() {
     }
   });
   window.addEventListener("pagehide", () => {
+    workspaceOpenController?.abort();
+    workspaceOpenController = null;
     cancelAuditReads();
     cancelRepositoryTreeReads();
   });

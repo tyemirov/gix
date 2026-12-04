@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	commandUseConstant                   = "default"
-	commandUseTemplateConstant           = commandUseConstant + " <target-branch>"
-	commandShortDescriptionConstant      = "Set the repository default branch"
-	commandLongDescriptionConstant       = "default retargets workflows, updates GitHub configuration, and evaluates safety gates before promoting the requested branch, automatically detecting the current default branch."
+	commandUseConstant              = "default"
+	commandUseTemplateConstant      = commandUseConstant + " <target-branch>"
+	commandShortDescriptionConstant = "Promote a default branch and delete the previous branch when safe"
+	commandLongDescriptionConstant  = `Promote a branch to the GitHub repository default and retarget workflows and pull requests.
+Delete the previous default branch when the safety checks permit it.`
 	taskNameTemplateConstant             = "Promote default branch to %s"
 	taskActionBranchDefaultTypeConstant  = "branch.default"
 	taskOptionTargetBranchKeyConstant    = "target"

@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"net"
 )
 
 // DirectoryBrowser resolves immediate child folders for one absolute path.
@@ -16,13 +17,15 @@ type AuditChangeExecutor func(context.Context, AuditChangeApplyRequest) AuditCha
 // ServerOptions configures the local web server.
 type ServerOptions struct {
 	Address           string
-	Repositories      RepositoryCatalog
+	LoadRepositories  func(context.Context) RepositoryCatalog
 	BrowseDirectories DirectoryBrowser
 	InspectAudit      AuditInspector
 	ApplyAuditChanges AuditChangeExecutor
+	// OnListening receives the address bound by ListenAndServeContext before it serves requests.
+	OnListening func(net.Addr) error
 }
 
-// RepositoryCatalog describes the repositories visible to the web interface at launch time.
+// RepositoryCatalog describes the repositories visible within the web interface's launch scope.
 type RepositoryCatalog struct {
 	LaunchPath           string                 `json:"launch_path,omitempty"`
 	LaunchRoots          []string               `json:"launch_roots,omitempty"`
