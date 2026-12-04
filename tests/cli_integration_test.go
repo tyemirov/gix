@@ -32,7 +32,7 @@ const (
 	integrationEnvironmentAssignmentTemplateConstant   = "%s=%s"
 	integrationSubtestNameTemplateConstant             = "%d_%s"
 	integrationHelpUsagePrefixConstant                 = "Usage:"
-	integrationHelpDescriptionSnippetConstant          = "gix ships reusable helpers that integrate Git, GitHub CLI, and related tooling."
+	integrationHelpDescriptionSnippetConstant          = "Gix synchronizes Git branches, audits repositories, and automates GitHub maintenance."
 	integrationHelpCaseNameConstant                    = "help_output"
 	integrationStructuredLogCaseNameConstant           = "structured_default"
 	integrationConsoleLogCaseNameConstant              = "console_format"
@@ -125,6 +125,7 @@ func TestCLIIntegrationLogLevels(testInstance *testing.T) {
 			if len(testCase.extraArguments) > 0 {
 				arguments = append(arguments, testCase.extraArguments...)
 			}
+			arguments = append(arguments, "--", "log-probe")
 
 			if len(testCase.environmentLevel) > 0 {
 				environment = append(environment, fmt.Sprintf(integrationEnvironmentAssignmentTemplateConstant, integrationLogLevelEnvKeyConstant, testCase.environmentLevel))
@@ -166,6 +167,7 @@ func TestCLIIntegrationDisplaysHelpWhenNoArgumentsProvided(testInstance *testing
 			expectedSnippets: []string{
 				integrationHelpUsagePrefixConstant,
 				integrationHelpDescriptionSnippetConstant,
+				"gix web --roots ~/Development",
 			},
 		},
 	}
@@ -177,8 +179,7 @@ func TestCLIIntegrationDisplaysHelpWhenNoArgumentsProvided(testInstance *testing
 	for testCaseIndex, testCase := range testCases {
 		testInstance.Run(fmt.Sprintf(integrationSubtestNameTemplateConstant, testCaseIndex, testCase.name), func(testInstance *testing.T) {
 			commandArguments := []string{integrationGoRunSubcommandConstant, integrationCurrentDirectoryArgumentConstant}
-			tempDirectory := testInstance.TempDir()
-			configurationPath := writeIntegrationConfiguration(testInstance, tempDirectory, integrationDebugLevelConstant)
+			configurationPath := filepath.Join(testInstance.TempDir(), "missing.yml")
 			commandArguments = append(commandArguments, fmt.Sprintf(integrationConfigFlagTemplateConstant, configurationPath))
 			executionContext, cancelFunction := context.WithTimeout(context.Background(), integrationCommandTimeout)
 			defer cancelFunction()
@@ -257,6 +258,7 @@ func TestCLIIntegrationRespectsLogFormatFlag(testInstance *testing.T) {
 			commandArguments = append(commandArguments, fmt.Sprintf(integrationConfigFlagTemplateConstant, configurationPath))
 			commandArguments = append(commandArguments, "--log-level=debug")
 			commandArguments = append(commandArguments, testCase.additionalArguments...)
+			commandArguments = listPresetsArguments(commandArguments...)
 
 			executionContext, cancelFunction := context.WithTimeout(context.Background(), integrationCommandTimeout)
 			defer cancelFunction()
@@ -314,6 +316,7 @@ func TestCLIIntegrationHandlesPipeForStandardError(testInstance *testing.T) {
 		testInstance.Run(fmt.Sprintf(integrationSubtestNameTemplateConstant, testCaseIndex, testCase.name), func(testInstance *testing.T) {
 			commandArguments := []string{integrationGoRunSubcommandConstant, integrationCurrentDirectoryArgumentConstant}
 			commandArguments = injectIntegrationConfiguration(testInstance, commandArguments, nil)
+			commandArguments = listPresetsArguments(append(commandArguments, "--log-level=debug")...)
 
 			executionContext, cancelFunction := context.WithTimeout(context.Background(), integrationCommandTimeout)
 			defer cancelFunction()
@@ -344,6 +347,7 @@ func TestCLIIntegrationHandlesPipeForStandardError(testInstance *testing.T) {
 
 			require.NoError(testInstance, runError, string(stderrBytes))
 			require.NoError(testInstance, readError)
+			require.Contains(testInstance, string(stderrBytes), integrationConfigurationInitializedSnippetConstant)
 		})
 	}
 }

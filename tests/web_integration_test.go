@@ -31,9 +31,9 @@ const (
 	webIntegrationRepoTreeAssetPathConstant    = "/assets/repo_tree.js"
 	webIntegrationSharedAssetPathConstant      = "/assets/shared.js"
 	webIntegrationStylesAssetPathConstant      = "/assets/styles.css"
-	webIntegrationTreeModuleAssetPathConstant  = "/assets/vendor/wunderbaum/wunderbaum.esm.min.js"
-	webIntegrationTreeStylesAssetPathConstant  = "/assets/vendor/wunderbaum/wunderbaum.css"
-	webIntegrationTreeLicenseAssetPathConstant = "/assets/vendor/wunderbaum/LICENSE"
+	webIntegrationTreeModuleAssetPathConstant  = "/assets/third_party/wunderbaum/wunderbaum.esm.min.js"
+	webIntegrationTreeStylesAssetPathConstant  = "/assets/third_party/wunderbaum/wunderbaum.css"
+	webIntegrationTreeLicenseAssetPathConstant = "/assets/third_party/wunderbaum/LICENSE"
 	webIntegrationRepositoriesAPIPathConstant  = "/api/repos"
 	webIntegrationBindArgumentTemplateConstant = "--bind=%s"
 	webIntegrationPortArgumentTemplateConstant = "--port=%d"
@@ -48,7 +48,7 @@ func TestWebBinaryEmbedsAllRuntimeAssets(testInstance *testing.T) {
 	baseURL := fmt.Sprintf("http://%s:%d", webIntegrationListenHostConstant, listenPort)
 	configurationPath := writeCanonicalIntegrationConfiguration(testInstance)
 
-	command := exec.Command(binaryPath, "--config", configurationPath, "--web", fmt.Sprintf(webIntegrationPortArgumentTemplateConstant, listenPort))
+	command := exec.Command(binaryPath, "--config", configurationPath, "web", fmt.Sprintf(webIntegrationPortArgumentTemplateConstant, listenPort))
 	command.Dir = workingDirectory
 	command.Env = buildCommandEnvironment(integrationCommandOptions{})
 
@@ -56,6 +56,13 @@ func TestWebBinaryEmbedsAllRuntimeAssets(testInstance *testing.T) {
 	defer stopLongRunningCommand(testInstance, command)
 
 	waitForWebServerReady(testInstance, baseURL+webIntegrationIndexAssetPathConstant)
+	assertWebRuntimeAssets(testInstance, baseURL)
+	require.Contains(testInstance, standardOutput.String(), baseURL)
+	require.Empty(testInstance, strings.TrimSpace(standardError.String()))
+}
+
+func assertWebRuntimeAssets(testInstance *testing.T, baseURL string) {
+	testInstance.Helper()
 
 	indexDocument := readHTTPBody(testInstance, baseURL+webIntegrationIndexAssetPathConstant)
 	require.Contains(testInstance, indexDocument, webIntegrationTreeStylesAssetPathConstant)
@@ -64,7 +71,7 @@ func TestWebBinaryEmbedsAllRuntimeAssets(testInstance *testing.T) {
 	require.NotContains(testInstance, indexDocument, webIntegrationExternalCDNHostConstant)
 
 	applicationScript := readHTTPBody(testInstance, baseURL+webIntegrationApplicationAssetPathConstant)
-	require.Contains(testInstance, applicationScript, "from \"./main.js\"")
+	require.Contains(testInstance, applicationScript, "\"./main.js\"")
 
 	mainScript := readHTTPBody(testInstance, baseURL+webIntegrationMainAssetPathConstant)
 	require.Contains(testInstance, mainScript, "from \"./repo_tree.js\"")
@@ -74,7 +81,7 @@ func TestWebBinaryEmbedsAllRuntimeAssets(testInstance *testing.T) {
 	require.Contains(testInstance, auditScript, "from \"./shared.js\"")
 
 	repoTreeScript := readHTTPBody(testInstance, baseURL+webIntegrationRepoTreeAssetPathConstant)
-	require.Contains(testInstance, repoTreeScript, "from \"./vendor/wunderbaum/wunderbaum.esm.min.js\"")
+	require.Contains(testInstance, repoTreeScript, "from \"./third_party/wunderbaum/wunderbaum.esm.min.js\"")
 	require.NotContains(testInstance, repoTreeScript, webIntegrationExternalCDNHostConstant)
 
 	treeModule := readHTTPBody(testInstance, baseURL+webIntegrationTreeModuleAssetPathConstant)
@@ -89,9 +96,6 @@ func TestWebBinaryEmbedsAllRuntimeAssets(testInstance *testing.T) {
 
 	stylesSheet := readHTTPBody(testInstance, baseURL+webIntegrationStylesAssetPathConstant)
 	require.Contains(testInstance, stylesSheet, ".repo-tree")
-
-	require.Contains(testInstance, standardOutput.String(), baseURL)
-	require.Empty(testInstance, strings.TrimSpace(standardError.String()))
 }
 
 func TestWebBinaryHonorsExplicitBindAndPortFlags(testInstance *testing.T) {
@@ -105,7 +109,7 @@ func TestWebBinaryHonorsExplicitBindAndPortFlags(testInstance *testing.T) {
 	command := exec.Command(
 		binaryPath,
 		"--config", configurationPath,
-		"--web",
+		"web",
 		fmt.Sprintf(webIntegrationBindArgumentTemplateConstant, webIntegrationWildcardHostConstant),
 		fmt.Sprintf(webIntegrationPortArgumentTemplateConstant, listenPort),
 	)
@@ -138,7 +142,7 @@ func TestWebBinaryScopesInitialRepositoryCatalogToExplicitRoots(testInstance *te
 	command := exec.Command(
 		binaryPath,
 		"--config", configurationPath,
-		"--web",
+		"web",
 		fmt.Sprintf(webIntegrationPortArgumentTemplateConstant, listenPort),
 		"--roots", launchRoot,
 	)
@@ -178,7 +182,7 @@ func TestWebBinaryResolvesRelativeExplicitRootsWithoutUsingCurrentRepositoryCont
 	command := exec.Command(
 		binaryPath,
 		"--config", configurationPath,
-		"--web",
+		"web",
 		fmt.Sprintf(webIntegrationPortArgumentTemplateConstant, listenPort),
 		"--roots", "../..",
 	)
@@ -269,7 +273,7 @@ func readHTTPBody(testInstance *testing.T, endpoint string) string {
 	response, requestError := client.Get(endpoint)
 	require.NoError(testInstance, requestError)
 	defer response.Body.Close()
-	require.Equal(testInstance, http.StatusOK, response.StatusCode)
+	require.Equal(testInstance, http.StatusOK, response.StatusCode, "GET %s", endpoint)
 
 	bodyBytes, readError := io.ReadAll(response.Body)
 	require.NoError(testInstance, readError)
