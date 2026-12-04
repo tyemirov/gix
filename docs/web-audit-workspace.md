@@ -1,14 +1,14 @@
 # Local Web Audit Workspace
 
-`gix --web` provides a local browser workspace for inspecting a repository fleet and reviewing audit remediation before it changes a repository.
+`gix web` provides a local browser workspace for inspecting a repository fleet and reviewing audit remediation before it changes a repository.
 
 ## Launch and scope
 
 ```shell
-gix --web --roots ~/Development
+gix web --roots ~/Development
 ```
 
-The server binds to `127.0.0.1:8080` by default. `--bind` and `--port` change that address, while `--roots` preloads the repository explorer and the initial audit scope. This is a local operator tool, not a multi-user service. A non-loopback bind makes its mutation endpoints reachable on the network, so use one only inside a trusted boundary.
+The server binds to `127.0.0.1:8080` by default and prints the URL when the listener is ready. Use `--bind` and `--port` to change the address. Use `--roots` to set the initial repository explorer and audit scope. The browser shows loading status while Gix discovers repositories. Keep a non-loopback bind inside a trusted network boundary because it exposes repository actions.
 
 The explorer exposes folders and top-level Git repositories. Gix inspects the initial scope when the workspace opens. Selecting a folder, checking repositories, or changing the inclusion option inspects the new scope. The findings identify the inspected roots and show loading or failure status. Gix revalidates the findings and explorer when the browser reconnects or the operator returns to the view.
 
