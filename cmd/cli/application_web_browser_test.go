@@ -717,6 +717,7 @@ func TestWebInterfaceBrowserProtocolActionsQueueAndApply(t *testing.T) {
 		return strings.Contains(stdoutOutput, "protocol updated") && strings.Contains(stdoutOutput, "origin converted to ssh")
 	}, browserReadyTimeoutConstant, browserReadyPollIntervalConstant)
 
+	waitAuditLifecycleStatus(t, browserContext, "succeeded")
 	nextProtocolButtonLabel, nextProtocolButtonLabelError := readTextContent(browserContext, auditQueueProtocolSelectorConstant)
 	require.NoError(t, nextProtocolButtonLabelError)
 	require.Equal(t, "Switch to HTTPS", nextProtocolButtonLabel)
