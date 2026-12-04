@@ -21,15 +21,17 @@ import (
 const (
 	indexRoutePathConstant               = "/"
 	assetsRoutePathConstant              = "/assets"
+	apiRepositoryScopeRoutePathConstant  = "/api/scope"
 	apiRepositoriesRoutePathConstant     = "/api/repos"
 	apiFoldersRoutePathConstant          = "/api/folders"
 	apiAuditInspectRoutePathConstant     = "/api/audit/inspections"
-	apiAuditApplyRoutePathConstant       = "/api/audit/operations"
+	apiOperationsRoutePathConstant       = "/api/operations"
 	indexDocumentFilePathConstant        = "ui/index.html"
 	htmlContentTypeConstant              = "text/html; charset=utf-8"
 	serverShutdownTimeoutConstant        = 5 * time.Second
 	maximumResourceRequestBytes          = 1 << 20
 	missingServerAddressErrorConstant    = "missing server address"
+	missingScopeLoaderErrorConstant      = "missing repository scope loader"
 	missingCatalogLoaderErrorConstant    = "missing repository catalog loader"
 	missingDirectoryBrowserErrorConstant = "missing directory browser"
 	missingAuditInspectorErrorConstant   = "missing audit inspector"
@@ -43,10 +45,14 @@ var embeddedUIFiles embed.FS
 
 type serverRuntimeOptions struct {
 	address          string
+	loadScope        func(context.Context) (RepositoryScope, error)
 	loadRepositories func(context.Context) RepositoryCatalog
 	browseDirs       DirectoryBrowser
 	inspectAudit     AuditInspector
 	applyAudit       AuditChangeExecutor
+	authorizeAudit   AuditPathAuthorizer
+	planOperation    func(context.Context, OperationPlanRequest) ([]OperationPlanTarget, error)
+	inspectCheckout  func(context.Context, string) (CheckoutDetails, error)
 	onListening      func(net.Addr) error
 }
 
@@ -56,7 +62,7 @@ type Server struct {
 	httpServer      *http.Server
 	options         serverRuntimeOptions
 	indexHTML       []byte
-	operations      *auditOperationService
+	operations      *operationService
 	catalogSlot     chan struct{}
 	requestSequence atomic.Uint64
 }
@@ -99,7 +105,7 @@ func NewServer(options ServerOptions) (*Server, error) {
 		engine:      engine,
 		options:     runtimeOptions,
 		indexHTML:   indexHTML,
-		operations:  newAuditOperationService(runtimeOptions.applyAudit),
+		operations:  newOperationService(runtimeOptions.applyAudit, runtimeOptions.authorizeAudit, time.Now),
 		catalogSlot: make(chan struct{}, 1),
 	}
 	server.httpServer = &http.Server{
@@ -177,6 +183,9 @@ func newServerRuntimeOptions(options ServerOptions) (serverRuntimeOptions, error
 	if options.LoadRepositories == nil {
 		return serverRuntimeOptions{}, errors.New(missingCatalogLoaderErrorConstant)
 	}
+	if options.LoadRepositoryScope == nil {
+		return serverRuntimeOptions{}, errors.New(missingScopeLoaderErrorConstant)
+	}
 	if options.BrowseDirectories == nil {
 		return serverRuntimeOptions{}, errors.New(missingDirectoryBrowserErrorConstant)
 	}
@@ -189,10 +198,14 @@ func newServerRuntimeOptions(options ServerOptions) (serverRuntimeOptions, error
 
 	return serverRuntimeOptions{
 		address:          trimmedAddress,
+		loadScope:        options.LoadRepositoryScope,
 		loadRepositories: options.LoadRepositories,
 		browseDirs:       options.BrowseDirectories,
 		inspectAudit:     options.InspectAudit,
 		applyAudit:       options.ApplyAuditChanges,
+		authorizeAudit:   options.AuthorizeAuditPaths,
+		planOperation:    options.PlanOperation,
+		inspectCheckout:  options.InspectCheckout,
 		onListening:      options.OnListening,
 	}, nil
 }
@@ -214,11 +227,25 @@ func (server *Server) registerRoutes(assetsFileSystem http.FileSystem) {
 		requestContext.Data(http.StatusOK, htmlContentTypeConstant, server.indexHTML)
 	})
 	server.engine.StaticFS(assetsRoutePathConstant, assetsFileSystem)
+	server.engine.GET(apiRepositoryScopeRoutePathConstant, server.handleRepositoryScope)
 	server.engine.GET(apiRepositoriesRoutePathConstant, server.handleRepositories)
 	server.engine.GET(apiFoldersRoutePathConstant, server.handleBrowseDirectories)
 	server.engine.POST(apiAuditInspectRoutePathConstant, server.handleInspectAudit)
-	server.engine.POST(apiAuditApplyRoutePathConstant, server.handleApplyAuditChanges)
-	server.engine.GET(apiAuditApplyRoutePathConstant+"/:operation_id", server.handleAuditOperation)
+	server.engine.GET(apiCheckoutsRoute, server.handleCheckoutDetails)
+	server.engine.GET(apiOperationTypesRoute, server.handleOperationTypes)
+	server.engine.POST(apiOperationPlansRoute, server.handleCreateOperationPlan)
+	server.engine.GET(apiOperationPlansRoute+"/:plan_id", server.handleReadOperationPlan)
+	server.engine.POST(apiOperationsRoutePathConstant, server.handleApplyOperation)
+	server.engine.GET(apiOperationsRoutePathConstant+"/:operation_id", server.handleReadOperation)
+}
+
+func (server *Server) handleRepositoryScope(requestContext *gin.Context) {
+	scope, err := server.options.loadScope(requestContext.Request.Context())
+	if err != nil {
+		server.writeError(requestContext, http.StatusInternalServerError, "scope_unavailable", err.Error())
+		return
+	}
+	requestContext.JSON(http.StatusOK, scope)
 }
 
 func (server *Server) handleRepositories(requestContext *gin.Context) {
@@ -266,7 +293,28 @@ func (server *Server) handleInspectAudit(requestContext *gin.Context) {
 		server.writeRequestError(requestContext, "invalid_inspection", err)
 		return
 	}
-	response := server.options.inspectAudit(requestContext.Request.Context(), request)
+	if request.Exact {
+		if request.IncludeAll {
+			server.writeError(requestContext, http.StatusUnprocessableEntity, "invalid_inspection", "including non-Git folders requires a folder scope")
+			return
+		}
+		if err := validateTargetPaths(request.Roots); err != nil {
+			server.writeError(requestContext, http.StatusUnprocessableEntity, "invalid_inspection", err.Error())
+			return
+		}
+	}
+	ctx := requestContext.Request.Context()
+	if authorize := server.options.authorizeAudit; authorize != nil {
+		targets, err := resolveAuditInspectionTargets(ctx, request.Roots)
+		if err == nil {
+			err = authorize(ctx, targets)
+		}
+		if err != nil {
+			server.writeCheckoutError(requestContext, "audit_scope_rejected", err)
+			return
+		}
+	}
+	response := server.options.inspectAudit(ctx, request)
 	if response.Error != "" {
 		server.writeError(requestContext, http.StatusInternalServerError, "inspection_failed", response.Error)
 		return
@@ -274,23 +322,29 @@ func (server *Server) handleInspectAudit(requestContext *gin.Context) {
 	requestContext.JSON(http.StatusOK, response)
 }
 
-func (server *Server) handleApplyAuditChanges(requestContext *gin.Context) {
+func (server *Server) handleApplyOperation(requestContext *gin.Context) {
 	key := strings.TrimSpace(requestContext.GetHeader("Idempotency-Key"))
 	if key == "" {
 		server.writeError(requestContext, http.StatusUnprocessableEntity, "missing_idempotency_key", "Idempotency-Key is required")
 		return
 	}
-	var request AuditChangeApplyRequest
+	var request operationSubmission
 	if err := decodeResourceRequest(requestContext, &request); err != nil {
 		server.writeRequestError(requestContext, invalidAuditOperationCodeConstant, err)
 		return
 	}
-	normalized, err := normalizeAuditChangeRequest(request)
-	if err != nil {
-		server.writeError(requestContext, http.StatusUnprocessableEntity, invalidAuditOperationCodeConstant, err.Error())
+	if request.PlanID == "" {
+		normalized, err := normalizeAuditChangeRequest(request.AuditChangeApplyRequest)
+		if err != nil {
+			server.writeError(requestContext, http.StatusUnprocessableEntity, invalidAuditOperationCodeConstant, err.Error())
+			return
+		}
+		request.AuditChangeApplyRequest = normalized
+	} else if request.Changes != nil {
+		server.writeError(requestContext, http.StatusUnprocessableEntity, invalidAuditOperationCodeConstant, "submit a reviewed plan or queued audit changes")
 		return
 	}
-	response, status, operationError := server.operations.apply(requestContext.Request.Context(), key, normalized)
+	response, status, operationError := server.operations.apply(requestContext.Request.Context(), key, request)
 	if operationError != nil {
 		code := "operation_rejected"
 		if status == http.StatusUnprocessableEntity {
@@ -299,11 +353,11 @@ func (server *Server) handleApplyAuditChanges(requestContext *gin.Context) {
 		server.writeError(requestContext, status, code, operationError.Error())
 		return
 	}
-	requestContext.Header("Location", apiAuditApplyRoutePathConstant+"/"+response.OperationID)
+	requestContext.Header("Location", apiOperationsRoutePathConstant+"/"+response.OperationID)
 	requestContext.JSON(status, response)
 }
 
-func (server *Server) handleAuditOperation(requestContext *gin.Context) {
+func (server *Server) handleReadOperation(requestContext *gin.Context) {
 	response, exists := server.operations.read(requestContext.Param("operation_id"))
 	if !exists {
 		server.writeError(requestContext, http.StatusNotFound, "operation_missing", "operation does not exist in this server session")

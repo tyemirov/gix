@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/tyemirov/gix/internal/audit"
+	"github.com/tyemirov/gix/internal/gitrepo"
 )
 
 const (
@@ -19,6 +20,7 @@ type RepositoryState struct {
 	PathDepth             int
 	InitialCleanWorktree  bool
 	HasNestedRepositories bool
+	exactWorktreeGit      gitrepo.GitCommandExecutor
 }
 
 // NewRepositoryState constructs repository state from an inspection snapshot.
@@ -29,6 +31,18 @@ func NewRepositoryState(inspection audit.RepositoryInspection) *RepositoryState 
 // Refresh updates the repository inspection data using the supplied audit service.
 func (state *RepositoryState) Refresh(executionContext context.Context, service *audit.Service) error {
 	if service == nil {
+		return nil
+	}
+
+	if state.exactWorktreeGit != nil {
+		if err := gitrepo.VerifyWorktreeRoot(executionContext, state.exactWorktreeGit, state.Path); err != nil {
+			return err
+		}
+		inspection, err := inspectExactWorktree(executionContext, service, state.Path)
+		if err != nil {
+			return err
+		}
+		state.Inspection = inspection
 		return nil
 	}
 
@@ -44,6 +58,17 @@ func (state *RepositoryState) Refresh(executionContext context.Context, service 
 	state.Path = inspections[0].Path
 	state.Inspection = inspections[0]
 	return nil
+}
+
+func inspectExactWorktree(ctx context.Context, service *audit.Service, path string) (audit.RepositoryInspection, error) {
+	inspection, err := service.InspectWorktree(ctx, path, audit.InspectionDepthFull)
+	if err != nil {
+		return audit.RepositoryInspection{}, err
+	}
+	if inspection == nil {
+		return audit.RepositoryInspection{}, fmt.Errorf("inspect Git worktree %q: origin is outside the audit scope", path)
+	}
+	return *inspection, nil
 }
 
 // State captures the mutable workflow execution context.

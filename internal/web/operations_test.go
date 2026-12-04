@@ -25,7 +25,7 @@ func operationTestServer(t *testing.T, apply AuditChangeExecutor) *Server {
 }
 
 func operationRequest(server *Server, ctx context.Context, key, body string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodPost, "/api/audit/operations", strings.NewReader(body)).WithContext(ctx)
+	request := httptest.NewRequest(http.MethodPost, "/api/operations", strings.NewReader(body)).WithContext(ctx)
 	request.Header.Set("Content-Type", "application/json")
 	if key != "" {
 		request.Header.Set("Idempotency-Key", key)
@@ -35,9 +35,17 @@ func operationRequest(server *Server, ctx context.Context, key, body string) *ht
 	return response
 }
 
-const operationTestBody = `{"changes":[{"id":"one","kind":"delete_folder","path":"/tmp/gix-nonexistent-fixture","confirm_delete":true}]}`
+func auditOperationTestBody(t *testing.T) string {
+	t.Helper()
+	body, err := json.Marshal(AuditChangeApplyRequest{Changes: []AuditQueuedChange{
+		{ID: "one", Kind: AuditChangeKindDeleteFolder, Path: t.TempDir(), ConfirmDelete: true},
+	}})
+	require.NoError(t, err)
+	return string(body)
+}
 
 func TestWebAuditOperationRetainsResultForIdempotentRetry(t *testing.T) {
+	operationTestBody := auditOperationTestBody(t)
 	var calls atomic.Int32
 	server := operationTestServer(t, func(ctx context.Context, request AuditChangeApplyRequest) AuditChangeApplyResponse {
 		calls.Add(1)
@@ -88,6 +96,7 @@ func TestWebAuditOperationReplaysAfterPathsBecomeAliases(t *testing.T) {
 
 func TestWebAuditOperationValidatesQueuedPathsAtDispatch(t *testing.T) {
 	firstPath, secondPath, body := auditOperationTwoPaths(t)
+	operationTestBody := auditOperationTestBody(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	started, release := make(chan struct{}), make(chan struct{})
@@ -150,6 +159,7 @@ func auditOperationTwoPaths(t *testing.T) (string, string, string) {
 }
 
 func TestWebAuditOperationValidatesBeforeCallback(t *testing.T) {
+	operationTestBody := auditOperationTestBody(t)
 	var calls atomic.Int32
 	server := operationTestServer(t, func(context.Context, AuditChangeApplyRequest) AuditChangeApplyResponse {
 		calls.Add(1)
@@ -172,6 +182,7 @@ func TestWebAuditOperationValidatesBeforeCallback(t *testing.T) {
 }
 
 func TestWebAuditOperationSerializesAndCancelsQueuedRequest(t *testing.T) {
+	operationTestBody := auditOperationTestBody(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	server := operationTestServer(t, func(context.Context, AuditChangeApplyRequest) AuditChangeApplyResponse {
@@ -194,6 +205,7 @@ func TestWebAuditOperationSerializesAndCancelsQueuedRequest(t *testing.T) {
 }
 
 func TestWebAuditOperationJoinsConcurrentDuplicate(t *testing.T) {
+	operationTestBody := auditOperationTestBody(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	server := operationTestServer(t, func(context.Context, AuditChangeApplyRequest) AuditChangeApplyResponse {
@@ -220,6 +232,7 @@ func TestWebAuditOperationJoinsConcurrentDuplicate(t *testing.T) {
 }
 
 func TestWebAuditOperationRetainsPartialFailure(t *testing.T) {
+	operationTestBody := auditOperationTestBody(t)
 	server := operationTestServer(t, func(context.Context, AuditChangeApplyRequest) AuditChangeApplyResponse {
 		return AuditChangeApplyResponse{Results: []AuditChangeApplyResult{
 			{ID: "one", Status: "succeeded"},

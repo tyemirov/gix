@@ -530,3 +530,19 @@ func TestFilterIgnoredRepositoriesExitCodeOne(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, repositories, filtered)
 }
+
+func TestFilterIgnoredRepositoriesInFoldersUsesStableProbeLocale(t *testing.T) {
+	t.Parallel()
+	executor := &stubGitExecutor{
+		errors: map[string]error{
+			"rev-parse --show-toplevel": commandFailedErrorWithExitCode(128, "fatal: not a git repository"),
+		},
+	}
+	folder := t.TempDir()
+	repositories := []string{filepath.Join(folder, "repo")}
+	filtered, err := FilterIgnoredRepositoriesInFolders(t.Context(), executor, repositories, []string{folder})
+	require.NoError(t, err)
+	require.Equal(t, repositories, filtered)
+	require.Len(t, executor.commands, 1)
+	require.Equal(t, map[string]string{"LC_ALL": "C", "LANGUAGE": "C"}, executor.commands[0].EnvironmentVariables)
+}

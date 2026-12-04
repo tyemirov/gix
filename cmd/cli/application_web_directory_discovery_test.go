@@ -86,3 +86,18 @@ func TestWebDirectoryBrowserRefreshesRepositoryFoldersAndDetails(t *testing.T) {
 	require.Empty(t, listing.Error)
 	require.Empty(t, listing.Folders)
 }
+
+func TestWebRepositoryBrowserShowsLocalChangesWithoutOriginHead(t *testing.T) {
+	root := t.TempDir()
+	repository := createTestRepository(t, filepath.Join(root, "example"))
+	require.NoError(t, os.WriteFile(filepath.Join(repository, "pending.txt"), []byte("pending"), 0o644))
+
+	listing := NewApplication().newWebDirectoryBrowser()(t.Context(), root)
+	require.Empty(t, listing.Error)
+	require.Len(t, listing.Folders, 1)
+	checkout := listing.Folders[0].Repository
+	require.NotNil(t, checkout)
+	require.Empty(t, checkout.Error)
+	require.Empty(t, checkout.DefaultBranch)
+	require.True(t, checkout.Dirty)
+}

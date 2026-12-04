@@ -4,7 +4,7 @@
  * @typedef {import("./shared.js").AuditInspectionRow} AuditInspectionRow
  * @typedef {import("./shared.js").AuditQueuedChange} AuditQueuedChange
  * @typedef {import("./shared.js").AuditChangeApplyResult} AuditChangeApplyResult
- * @typedef {{ roots: string[], include_all: boolean }} AuditScope
+ * @typedef {{ roots: string[], include_all: boolean, exact?: true }} AuditScope
  * @typedef {AuditQueuedChange & {
  *   title: string,
  *   description: string,
@@ -26,14 +26,14 @@
 
 /** @param {AuditScope} request */
 export function inspectionScopeKey(request) {
-  return JSON.stringify([request.roots, request.include_all]);
+  return JSON.stringify(request.exact ? ["checkouts", request.roots] : [request.roots, request.include_all]);
 }
 
 /** @param {AuditScope} request */
 export function newAuditScope(request) {
   /** @type {AuditScopeState} */
   const scope = {
-    request: { roots: request.roots.slice(), include_all: request.include_all },
+    request: { ...request, roots: request.roots.slice() },
     drafts: [],
     rows: null,
     filters: {},

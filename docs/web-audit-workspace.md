@@ -1,6 +1,6 @@
-# Local Web Audit Workspace
+# Local Repository Workspace
 
-`gix web` provides a local browser workspace for inspecting a repository fleet and reviewing audit remediation before it changes a repository.
+`gix web` provides a local workspace for browsing checkouts, reviewing changes, and auditing repositories.
 
 ## Launch and scope
 
@@ -8,9 +8,19 @@
 gix web --roots ~/Development
 ```
 
-The server binds to `127.0.0.1:8080` by default and prints the URL when the listener is ready. Use `--bind` and `--port` to change the address. Use `--roots` to set the initial repository explorer and audit scope. The browser shows loading status while Gix discovers repositories. Keep a non-loopback bind inside a trusted network boundary because it exposes repository actions.
+The server binds to `127.0.0.1:8080` by default and prints the URL when the listener is ready. Use `--bind` and `--port` to change the address. Use `--roots` to set the workspace roots. The browser shows the launch scope first and adds repositories as Gix discovers them. The filter includes deeper repositories when the full catalog arrives. Keep a non-loopback bind inside a trusted network boundary because it exposes repository actions.
 
-The explorer exposes folders and top-level Git repositories. Gix inspects the initial scope when the workspace opens. Selecting a folder, checking repositories, or changing the inclusion option inspects the new scope. The findings identify the inspected roots and show loading or failure status. Gix revalidates the findings and explorer when the browser reconnects or the operator returns to the view.
+Select a repository to inspect its branch, HEAD, origin, and changed files. Check repositories to build a batch. The checked set stays selected while you browse or filter. Checkout and checked repository operations target the named checkouts directly. Folder operations discover repositories under the selected folders and respect ancestor Git ignore rules. When you launch from inside a checkout without `--roots`, the explorer also shows sibling checkouts.
+
+## Review an operation
+
+Select **Change origin protocol**, choose a direction, and preview the selected scope. Review the current and proposed URL for each checkout. The plan identifies checkouts that can change, those already using the requested protocol, and those that need attention. Confirm to update the planned origin URLs. Each checkout reports its own result.
+
+A new repository found after a folder preview requires a new plan. An origin or checkout that changed after review requires a fresh preview before Gix will apply that change. **Preview failed checkouts** creates a new plan for failed targets. The operation API retains the original results. Conversion changes the configured origin fetch URL and preserves explicit push URLs. The preview identifies origin configuration shared with linked checkouts.
+
+## Audit and review fixes
+
+Select **Audit** to inspect the selected scope. A checkout or checked set uses exactly those checkouts. A folder scope searches recursively and can include non-Git folders. Gix revalidates the explorer and active audit after reconnecting or returning to the view.
 
 Browser audit results use typed inspection rows and dirty-file entries. Each row includes an explicit origin-remote status, which distinguishes a missing `origin` from a non-canonical remote. Its `available_actions` array lists the actions the server offers from the inspection. An empty array means the row offers no actions. A `null` value for `head_tagged` means the inspection could not verify the tag state.
 
@@ -35,15 +45,17 @@ Apply queue submits the reviewed options and records the current inspection scop
 
 ## HTTP resources and retries
 
-The browser reads `GET /api/folders?path=...` for the configured roots and folders within them. The response lists immediate child folders that contain repositories and includes a `repository` descriptor when the requested directory itself is a Git repository.
+`GET /api/scope` returns the launch paths and mode. The browser can show that scope while the full catalog loads from `GET /api/repos`.
 
-The browser reads inspections through `POST /api/audit/inspections`. Inspection failures return a typed error with a code, message, and request identifier. Failed worktree or remote reads stop the inspection with repository context.
+`GET /api/folders?path=...` lists the immediate child folders with repositories and identifies the repository at that path when present. `GET /api/checkouts?path=...` returns the selected worktree's branch, HEAD, credential-free origin display, and changed files.
 
-The browser creates a mutation operation with `POST /api/audit/operations` and an `Idempotency-Key` header. The server validates the complete request before execution and serializes mutation operations. Request bodies have a 1 MiB size limit.
+The browser reads inspections through `POST /api/audit/inspections`. Set `exact: true` to treat each path in `roots` as one checkout. Folder discovery accepts `include_all`. Inspection failures return a typed error with a code, message, and request identifier.
 
-A successful operation returns `201 Created` and a `Location` header. `GET /api/audit/operations/{operation_id}` returns its recorded status and per-item results. Failed operations return `409`, and canceled operations return `408`, while retaining completed and skipped item results. Repeating a key with the same normalized request returns the recorded outcome. Reusing a key for different content returns `409` before execution. Concurrent requests with the same key share one execution.
+`GET /api/operation-types` describes the directly available operations and their options. `POST /api/operation-plans` accepts an operation kind, target kind, paths, and options. It returns an opaque plan ID and the exact reviewed targets. `GET /api/operation-plans/{plan_id}` reads that plan during its server session. Plans expire after 30 minutes.
 
-An unconfirmed apply shows **Retry original batch**. The page resubmits the original actions with the same idempotency key. The server returns its recorded outcome when it has one. Operation results and keys belong to the running server session. A restart clears that registry. Review the current findings after a restart before submitting a new mutation operation.
+The browser submits `plan_id` or queued audit `changes` to `POST /api/operations` with an `Idempotency-Key` header. The server validates the request and serializes mutations. For queued changes, it checks every resolved path against the workspace roots before execution. Request bodies have a 1 MiB size limit. A successful operation returns `201 Created` and a `Location` header. `GET /api/operations/{operation_id}` returns its recorded status and per-item results. Failed operations return `409`, and canceled operations return `408`, while retaining completed and skipped results.
+
+An unconfirmed apply can retry the original submission with the same key. The server returns its recorded result even if the plan has expired. Reusing the key for different content returns `409` before execution. Concurrent requests with the same key share one execution. A new key requires a new plan after submission. Operation results and keys belong to the running server session.
 
 Web Sync uses the same transactional sync task as the CLI. Web Commit prepares its index before requesting a commit message, commits that exact snapshot, and preserves edits made during the request as pending work. A concurrent checkout or index change rejects the commit. Changelog apply verifies the checked-out branch against the remote's current symbolic `HEAD` and checks the local tag state.
 

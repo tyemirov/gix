@@ -291,6 +291,39 @@ func TestExecutorRejectsStaleDiscoveredWorktreeWithMetadata(t *testing.T) {
 	require.ErrorContains(t, err, "repository probe")
 }
 
+func TestExecutorExecuteExactRefreshesRenamedCheckoutWithoutDiscoveringChildren(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	root := t.TempDir()
+	parent := filepath.Join(root, "before")
+	child := filepath.Join(parent, "child")
+	for _, arguments := range [][]string{
+		{"init", "--initial-branch=main", parent},
+		{"init", "--initial-branch=main", child},
+		{"-C", parent, "remote", "add", "origin", "https://github.com/owner/after.git"},
+		{"-C", child, "remote", "add", "origin", "https://github.com/malformed"},
+	} {
+		output, err := exec.Command("git", arguments...).CombinedOutput()
+		require.NoError(t, err, string(output))
+	}
+	gitExecutor, err := execshell.NewShellExecutor(zap.NewNop(), execshell.NewOSCommandRunner(), false)
+	require.NoError(t, err)
+	manager, err := gitrepo.NewRepositoryManager(gitExecutor)
+	require.NoError(t, err)
+	executor := NewExecutor([]Operation{&RenameOperation{}}, Dependencies{
+		RepositoryDiscoverer: discovery.NewFilesystemRepositoryDiscoverer(),
+		GitExecutor:          gitExecutor, RepositoryManager: manager,
+		FileSystem: filesystem.OSFileSystem{}, Output: io.Discard, Errors: io.Discard,
+	})
+
+	outcome, err := executor.ExecuteExact(t.Context(), []string{parent}, RuntimeOptions{
+		AssumeYes: true, SkipRepositoryMetadata: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, outcome.RepositoryCount)
+	require.NoDirExists(t, parent)
+	require.DirExists(t, filepath.Join(root, "after", "child"))
+}
+
 type scopedWorkflowCommandExecutor struct {
 	*execshell.ShellExecutor
 	commands []execshell.ShellCommand

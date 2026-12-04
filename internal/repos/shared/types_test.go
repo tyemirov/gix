@@ -116,9 +116,12 @@ func TestNewRepositoryName(t *testing.T) {
 		expectError bool
 	}{
 		{name: "valid_name", input: "gix", expect: "gix"},
+		{name: "dot_github", input: ".github", expect: ".github"},
 		{name: "trims_name", input: " gix-cli ", expect: "gix-cli"},
 		{name: "rejects_empty", input: "", expectError: true},
 		{name: "rejects_slash", input: "owner/repo", expectError: true},
+		{name: "rejects_current_directory", input: ".", expectError: true},
+		{name: "rejects_parent_directory", input: "..", expectError: true},
 	}
 
 	for _, testCase := range testCases {

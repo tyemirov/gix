@@ -175,7 +175,7 @@ func TestWebInterfaceBrowserLifecycleChecksOriginalBatchAfterLostReply(t *testin
 			window.applyAttempts = [];
 			window.fetch = async (url, options) => {
 				const response = await fetchRequest(url, options);
-				if (url !== '/api/audit/operations') return response;
+				if (url !== '/api/operations') return response;
 				window.applyAttempts.push({key: new Headers(options.headers).get('Idempotency-Key'), body: options.body});
 				if (window.applyAttempts.length === 1) throw new Error('Lost apply reply');
 				return response;
@@ -263,6 +263,7 @@ func auditLifecycleResult(request web.AuditChangeApplyRequest, status string) we
 
 func startAuditLifecycleInspection(t *testing.T, browserContext context.Context) {
 	t.Helper()
+	openBrowserAudit(t, browserContext)
 	require.NoError(t, chromedp.Run(browserContext,
 		chromedp.WaitVisible(auditInspectionStatusSelectorConstant+`[data-state="ready"]`, chromedp.ByQuery),
 	))
