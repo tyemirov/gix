@@ -34,6 +34,7 @@ const (
 	webIntegrationTreeModuleAssetPathConstant  = "/assets/third_party/wunderbaum/wunderbaum.esm.min.js"
 	webIntegrationTreeStylesAssetPathConstant  = "/assets/third_party/wunderbaum/wunderbaum.css"
 	webIntegrationTreeLicenseAssetPathConstant = "/assets/third_party/wunderbaum/LICENSE"
+	webIntegrationScopeAPIPathConstant         = "/api/scope"
 	webIntegrationRepositoriesAPIPathConstant  = "/api/repos"
 	webIntegrationBindArgumentTemplateConstant = "--bind=%s"
 	webIntegrationPortArgumentTemplateConstant = "--port=%d"
@@ -122,7 +123,7 @@ func TestWebBinaryHonorsExplicitBindAndPortFlags(testInstance *testing.T) {
 	waitForWebServerReady(testInstance, baseURL+webIntegrationIndexAssetPathConstant)
 
 	indexDocument := readHTTPBody(testInstance, baseURL+webIntegrationIndexAssetPathConstant)
-	require.Contains(testInstance, indexDocument, "<title>gix Audit Workspace</title>")
+	require.Contains(testInstance, indexDocument, "<title>gix · Repositories</title>")
 	require.Contains(testInstance, standardOutput.String(), fmt.Sprintf("http://%s:%d", webIntegrationWildcardHostConstant, listenPort))
 	require.Empty(testInstance, strings.TrimSpace(standardError.String()))
 }
@@ -154,7 +155,15 @@ func TestWebBinaryScopesInitialRepositoryCatalogToExplicitRoots(testInstance *te
 
 	waitForWebServerReady(testInstance, baseURL+webIntegrationIndexAssetPathConstant)
 
+	var scope web.RepositoryScope
+	require.NoError(testInstance, json.Unmarshal([]byte(readHTTPBody(testInstance, baseURL+webIntegrationScopeAPIPathConstant)), &scope))
+	require.Equal(testInstance, "configured_roots", scope.LaunchMode)
+	require.Len(testInstance, scope.LaunchRoots, 1)
+	require.Equal(testInstance, canonicalFilesystemPath(testInstance, launchRoot), canonicalFilesystemPath(testInstance, scope.LaunchRoots[0]))
+	require.Equal(testInstance, canonicalFilesystemPath(testInstance, launchRoot), canonicalFilesystemPath(testInstance, scope.ExplorerRoot))
+
 	repositoryCatalog := readRepositoryCatalog(testInstance, baseURL+webIntegrationRepositoriesAPIPathConstant)
+	require.Equal(testInstance, scope, repositoryCatalog.RepositoryScope)
 	require.Equal(testInstance, "configured_roots", repositoryCatalog.LaunchMode)
 	require.Equal(testInstance, canonicalFilesystemPath(testInstance, launchRoot), canonicalFilesystemPath(testInstance, repositoryCatalog.LaunchPath))
 	require.Len(testInstance, repositoryCatalog.LaunchRoots, 1)
