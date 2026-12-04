@@ -205,6 +205,38 @@ func TestReplaceCommandFlagOverrides(t *testing.T) {
 	require.True(t, recording.options.AssumeYes)
 }
 
+func TestReplaceCommandRejectsMisspelledYesValueBeforeExecution(t *testing.T) {
+	t.Parallel()
+
+	presetConfig := loadFilesReplacePreset(t)
+	recording := &replaceRecordingExecutor{}
+	builder := repos.ReplaceCommandBuilder{
+		LoggerProvider: func() *zap.Logger { return zap.NewNop() },
+		Discoverer:     &fakeRepositoryDiscoverer{repositories: []string{replaceCliRoot}},
+		GitExecutor:    &fakeGitExecutor{},
+		GitManager:     &fakeGitRepositoryManager{},
+		FileSystem:     filesystem.OSFileSystem{},
+		PresetCatalogFactory: func() workflowcmd.PresetCatalog {
+			return &fakePresetCatalog{configuration: presetConfig, found: true}
+		},
+		WorkflowExecutorFactory: func([]*workflow.OperationNode, workflow.Dependencies) workflowcmd.OperationExecutor {
+			return recording
+		},
+	}
+	command, buildError := builder.Build()
+	require.NoError(t, buildError)
+	bindGlobalReplaceFlags(command)
+	command.SetArgs(flagutils.NormalizeToggleArguments([]string{
+		replaceRootFlag, replaceCliRoot,
+		replaceFindFlag, "old",
+		replaceReplaceFlag, "new",
+		replaceAssumeYesFlag, "flase",
+	}))
+
+	require.ErrorContains(t, command.Execute(), "flase")
+	require.Empty(t, recording.roots)
+}
+
 func TestReplaceCommandRequiresFind(t *testing.T) {
 	t.Parallel()
 

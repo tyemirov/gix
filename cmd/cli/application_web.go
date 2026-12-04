@@ -194,6 +194,15 @@ func (application *Application) launchWebInterface(executionContext context.Cont
 func (application *Application) newWebDirectoryBrowser() web.DirectoryBrowser {
 	repositoryDiscoverer := discovery.NewFilesystemRepositoryDiscoverer()
 	gitExecutor, repositoryManager, dependencyError := application.webGitDependencies()
+	describeRepository := func(ctx context.Context, path string) *web.RepositoryDescriptor {
+		if dependencyError != nil {
+			repository := newDynamicWebRepositoryDescriptor(path)
+			repository.Error = dependencyError.Error()
+			return &repository
+		}
+		repository := application.inspectDynamicRepository(ctx, path, gitExecutor, repositoryManager)
+		return &repository
+	}
 
 	return func(executionContext context.Context, path string) web.DirectoryListing {
 		normalizedPath := canonicalWebPath(path)
@@ -201,37 +210,30 @@ func (application *Application) newWebDirectoryBrowser() web.DirectoryBrowser {
 			return web.DirectoryListing{Error: webRepositoryPathRequiredErrorConstant}
 		}
 
-		discoveredFolders, discoverError := repositoryDiscoverer.DiscoverRepositoryFolders(executionContext, normalizedPath)
+		discovered, discoverError := repositoryDiscoverer.DiscoverRepositoryFolders(executionContext, normalizedPath)
 		if discoverError != nil {
 			return web.DirectoryListing{Path: normalizedPath, Error: discoverError.Error()}
 		}
 
-		folders := make([]web.FolderDescriptor, 0, len(discoveredFolders))
-		for _, discoveredFolder := range discoveredFolders {
+		listing := web.DirectoryListing{Path: normalizedPath, Folders: make([]web.FolderDescriptor, 0, len(discovered.Folders))}
+		if discovered.IsRepository {
+			listing.Repository = describeRepository(executionContext, normalizedPath)
+		}
+		for _, discoveredFolder := range discovered.Folders {
 			if err := executionContext.Err(); err != nil {
 				return web.DirectoryListing{Path: normalizedPath, Error: err.Error()}
 			}
 			folder := web.FolderDescriptor{Name: discoveredFolder.Name, Path: filepath.Join(normalizedPath, discoveredFolder.Name)}
 			if discoveredFolder.IsRepository {
-				var repository web.RepositoryDescriptor
-				if dependencyError != nil {
-					repository = newDynamicWebRepositoryDescriptor(folder.Path)
-					repository.Error = dependencyError.Error()
-				} else {
-					repository = application.inspectDynamicRepository(executionContext, folder.Path, gitExecutor, repositoryManager)
-				}
-				folder.Repository = &repository
+				folder.Repository = describeRepository(executionContext, folder.Path)
 			}
-			folders = append(folders, folder)
+			listing.Folders = append(listing.Folders, folder)
 		}
 		if err := executionContext.Err(); err != nil {
 			return web.DirectoryListing{Path: normalizedPath, Error: err.Error()}
 		}
 
-		return web.DirectoryListing{
-			Path:    normalizedPath,
-			Folders: folders,
-		}
+		return listing
 	}
 }
 

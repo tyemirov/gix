@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -177,6 +178,91 @@ func TestWebInterfaceBrowserRecoversFolderListingOnReconnect(t *testing.T) {
 	require.NoError(t, chromedp.Run(browserContext, chromedp.Evaluate("window.dispatchEvent(new Event('online'))", nil)))
 	waitForRepositoryTreeState(t, browserContext, []string{"workspace", "example"}, nil, "workspace")
 	require.GreaterOrEqual(t, reads.Load(), int32(2))
+}
+
+func TestWebInterfaceBrowserRevalidatesConfiguredRootRepository(t *testing.T) {
+	fleet := t.TempDir()
+	workspace := filepath.Join(fleet, "workspace")
+	require.NoError(t, os.Mkdir(workspace, 0o755))
+	fixture, _ := newBrowserTestServerWithOptions(t, fleet, []string{workspace},
+		func(_ context.Context, request web.AuditInspectionRequest) web.AuditInspectionResponse {
+			return web.AuditInspectionResponse{Roots: request.Roots}
+		}, nil)
+	defer fixture.Close()
+	var ancestorReads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/api/folders" && request.URL.Query().Get("path") == fleet {
+			ancestorReads.Add(1)
+		}
+		fixture.Config.Handler.ServeHTTP(writer, request)
+	}))
+	defer server.Close()
+
+	const workspaceCheckbox = "[data-repo-tree-checkbox='workspace']"
+	browserContext := newBrowserTestContext(t)
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Navigate(server.URL)))
+	waitForRepositoryTreeState(t, browserContext, []string{"workspace"}, nil, "workspace")
+	count, err := readTextContent(browserContext, repoCountSelectorConstant)
+	require.NoError(t, err)
+	require.Equal(t, "0", count)
+	checkboxExists, err := readSelectorExists(browserContext, workspaceCheckbox)
+	require.NoError(t, err)
+	require.False(t, checkboxExists)
+
+	createTestRepository(t, workspace)
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Evaluate("window.dispatchEvent(new Event('online'))", nil)))
+	require.Eventually(t, func() bool {
+		count, err := readTextContent(browserContext, repoCountSelectorConstant)
+		return err == nil && count == "1"
+	}, browserReadyTimeoutConstant, browserReadyPollIntervalConstant, "the configured root did not become a repository")
+	require.NoError(t, chromedp.Run(browserContext,
+		chromedp.Click(workspaceCheckbox, chromedp.ByQuery),
+		chromedp.WaitVisible(workspaceCheckbox+`[aria-checked="true"]`, chromedp.ByQuery),
+	))
+
+	require.NoError(t, os.Rename(filepath.Join(workspace, ".git"), filepath.Join(t.TempDir(), "git-metadata")))
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Evaluate("window.dispatchEvent(new Event('online'))", nil)))
+	require.Eventually(t, func() bool {
+		count, err := readTextContent(browserContext, repoCountSelectorConstant)
+		return err == nil && count == "0"
+	}, browserReadyTimeoutConstant, browserReadyPollIntervalConstant, "the configured root is still counted as a repository")
+	require.Eventually(t, func() bool {
+		exists, err := readSelectorExists(browserContext, workspaceCheckbox)
+		return err == nil && !exists
+	}, browserReadyTimeoutConstant, browserReadyPollIntervalConstant, "the configured root still has a repository checkbox")
+	waitForRepositoryTreeState(t, browserContext, []string{"workspace"}, nil, "workspace")
+	waitForAuditRoots(t, browserContext, []string{workspace})
+	require.Zero(t, ancestorReads.Load())
+}
+
+func TestWebInterfaceBrowserPreservesCheckedRepositoryInOtherConfiguredRoot(t *testing.T) {
+	fleet := t.TempDir()
+	first := createTestRepository(t, filepath.Join(fleet, "first"))
+	second := createTestRepository(t, filepath.Join(fleet, "second"))
+	server, _ := newBrowserTestServerWithOptions(t, fleet, []string{first, second},
+		func(_ context.Context, request web.AuditInspectionRequest) web.AuditInspectionResponse {
+			return web.AuditInspectionResponse{Roots: request.Roots}
+		}, nil)
+	defer server.Close()
+
+	const firstCheckbox = "[data-repo-tree-checkbox='first']"
+	const secondCheckbox = "[data-repo-tree-checkbox='second']"
+	browserContext := newBrowserTestContext(t)
+	require.NoError(t, chromedp.Run(browserContext,
+		chromedp.Navigate(server.URL),
+		chromedp.Click(firstCheckbox, chromedp.ByQuery),
+		chromedp.Click(secondCheckbox, chromedp.ByQuery),
+	))
+	waitForAuditRoots(t, browserContext, []string{first, second})
+
+	require.NoError(t, os.Rename(filepath.Join(first, ".git"), filepath.Join(t.TempDir(), "git-metadata")))
+	require.NoError(t, chromedp.Run(browserContext, chromedp.Evaluate("window.dispatchEvent(new Event('online'))", nil)))
+	require.Eventually(t, func() bool {
+		exists, err := readSelectorExists(browserContext, firstCheckbox)
+		return err == nil && !exists
+	}, browserReadyTimeoutConstant, browserReadyPollIntervalConstant, "the removed repository still has a checkbox")
+	waitForAuditRoots(t, browserContext, []string{second})
+	require.NoError(t, chromedp.Run(browserContext, chromedp.WaitVisible(secondCheckbox+`[aria-checked="true"]`, chromedp.ByQuery)))
 }
 
 func TestWebInterfaceBrowserPrunesDeletedFolderDescendants(t *testing.T) {
