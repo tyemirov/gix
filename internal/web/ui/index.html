@@ -3,102 +3,175 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>gix Audit Workspace</title>
+    <title>gix · Repositories</title>
+    <link rel="icon" href="data:,">
     <link rel="stylesheet" href="/assets/third_party/wunderbaum/wunderbaum.css">
     <link rel="stylesheet" href="/assets/styles.css">
   </head>
   <body>
     <div class="page-shell">
-      <div id="workspace-layout" class="workspace-layout">
-        <aside id="repo-sidebar" class="panel repo-panel">
+      <header class="workspace-header">
+        <h1>gix</h1>
+        <p id="workspace-location" class="workspace-location"></p>
+        <nav class="workspace-navigation" aria-label="Workspace">
+          <button id="repositories-enter" class="secondary-button" type="button" hidden>Repositories</button>
+          <button id="folder-operations" class="secondary-button" type="button" aria-controls="operation-panel" disabled>Folder operations</button>
+          <button id="audit-enter" class="secondary-button" type="button" aria-controls="audit-workspace" disabled>Audit</button>
+          <button id="operation-resume" class="secondary-button" type="button" aria-controls="operation-panel" hidden></button>
+        </nav>
+      </header>
+      <section id="checked-bar" class="checked-bar" aria-label="Checked repositories" hidden>
+        <output id="checked-count" class="pill" aria-live="polite"></output>
+        <button id="checked-operations" class="primary-button" type="button" aria-controls="operation-panel">Checked operations</button>
+        <button id="clear-checked" class="text-button" type="button">Clear checks</button>
+      </section>
+
+      <main id="workspace-layout" class="workspace-layout" data-view="repositories">
+        <section id="repo-sidebar" class="repo-panel" aria-labelledby="repo-heading">
           <div class="panel-heading">
-            <h2>Scope</h2>
-            <span id="repo-count" class="pill">0</span>
+            <h2 id="repo-heading" tabindex="-1">Repositories</h2>
+            <span id="repo-count" class="pill" aria-label="Known repositories">0</span>
+            <label class="visually-hidden" for="repo-filter">Find a repository or folder</label>
+            <input id="repo-filter" class="text-input" type="search" placeholder="Find a repository or folder" autocomplete="off" spellcheck="false">
+            <button id="repo-check-matching" class="text-button" type="button" hidden>Check matching</button>
           </div>
-          <p class="panel-note">Choose a folder or check repositories to inspect.</p>
-          <label class="field-label" for="repo-filter">Filter</label>
-          <input id="repo-filter" class="text-input" type="search" placeholder="Find a repository or folder">
-          <div id="repo-tree" class="repo-tree"></div>
-          <p id="repo-tree-status" class="error-message" role="status"></p>
-        </aside>
+          <div id="repo-tree" class="repo-tree" aria-label="Repository folders"></div>
+          <p id="repo-tree-status" class="panel-note" role="status">Loading repository scope…</p>
+        </section>
 
-        <main id="workspace-main" class="workspace-main">
-          <section class="panel audit-stage-panel">
-            <div class="audit-stage-header">
-              <div class="audit-stage-copy">
-                <h1>Audit Workspace</h1>
-              </div>
-              <div class="audit-stage-meta">
-                <span id="audit-selection-badge" class="pill">No target</span>
-                <p id="audit-selection-summary" class="panel-note audit-selection-summary">Select a folder or check repositories.</p>
-              </div>
+        <div id="workspace-main" class="workspace-main" hidden>
+          <section id="checkout-panel" class="workspace-panel" aria-labelledby="checkout-heading" hidden>
+            <div class="panel-heading">
+              <h2 id="checkout-heading" tabindex="-1"></h2>
+              <button id="checkout-operations" class="primary-button" type="button" aria-controls="operation-panel">Checkout operations</button>
             </div>
+            <p id="checkout-path" class="path-text"></p>
+            <p id="checkout-status" class="panel-note" role="status"></p>
+            <div id="checkout-details" hidden>
+              <dl class="checkout-facts">
+                <div><dt>Current branch</dt><dd><code id="checkout-branch"></code></dd></div>
+                <div id="checkout-head-row"><dt>HEAD</dt><dd><code id="checkout-head"></code></dd></div>
+                <div class="checkout-origin"><dt>Origin</dt><dd><code id="checkout-origin"></code></dd></div>
+              </dl>
+              <section class="checkout-changes" aria-labelledby="checkout-changes-heading">
+                <div class="panel-heading">
+                  <h3 id="checkout-changes-heading">Working tree</h3>
+                  <span id="checkout-change-count" class="pill"></span>
+                </div>
+                <ul id="checkout-changes" class="checkout-file-list"></ul>
+              </section>
+            </div>
+          </section>
 
-            <section class="task-panel audit-stage-controls">
-              <label class="field-label" for="audit-roots-input">Audit scope</label>
-              <output id="audit-roots-input" class="audit-roots-input"></output>
-              <label class="checkbox-row" for="audit-include-all">
-                <input id="audit-include-all" type="checkbox">
-                <span>Include non-Git folders in the inspected roots</span>
-              </label>
-              <p id="audit-inspection-status" class="panel-note" role="status" data-state="loading">Loading repository scope…</p>
+          <section id="operation-panel" class="workspace-panel" aria-labelledby="operation-heading" hidden>
+            <h2 id="operation-heading" tabindex="-1">Repository operations</h2>
+            <form id="operation-form" class="operation-form">
+              <div class="field-row">
+                <label class="form-field">Operation
+                  <select id="workspace-operation" class="select-input"><option value="audit">Audit</option></select>
+                </label>
+                <label class="form-field">Targets
+                  <select id="operation-scope-mode" class="select-input"></select>
+                </label>
+                <label id="operation-parameters" class="form-field" hidden>Protocol
+                  <select id="operation-transition" class="select-input"></select>
+                </label>
+              </div>
+              <ul id="operation-scope" class="scope-paths" aria-label="Target paths"></ul>
+              <button id="operation-preview" class="primary-button" type="submit">Run audit</button>
+            </form>
+            <p id="operation-status" class="panel-note" role="status"></p>
+            <section id="operation-review" class="operation-review" aria-labelledby="operation-review-heading" hidden>
+              <div class="panel-heading">
+                <h3 id="operation-review-heading" tabindex="-1"></h3>
+                <span id="operation-summary" class="panel-note"></span>
+              </div>
+              <ul id="operation-targets" class="operation-targets" aria-label="Reviewed checkouts"></ul>
+              <div class="button-row">
+                <button id="operation-apply" class="primary-button" type="button" hidden>Confirm and apply</button>
+                <button id="operation-retry-failed" class="secondary-button" type="button" hidden>Preview failed checkouts</button>
+              </div>
             </section>
           </section>
 
-          <section id="audit-results-panel" class="panel audit-results-panel" hidden>
-            <div class="panel-heading">
-              <h3>Findings</h3>
-              <span id="audit-results-summary" class="panel-note"></span>
-            </div>
-            <p id="audit-results-scope" class="panel-note"></p>
-            <div class="audit-table-shell">
-              <table class="audit-table" role="table" aria-describedby="audit-results-scope">
-                <thead id="audit-results-head" role="rowgroup"></thead>
-                <tbody id="audit-results-body" role="rowgroup"></tbody>
-              </table>
-            </div>
-          </section>
-
-          <section id="audit-queue-panel" class="panel audit-queue-panel" hidden>
-            <div class="panel-heading">
-              <h3>Queued Actions</h3>
-              <span id="audit-queue-summary" class="panel-note"></span>
-            </div>
-            <p class="panel-note">Review action-specific options here before applying the queue.</p>
-            <div id="audit-queue-list" class="audit-queue-list"></div>
-            <div class="button-row">
-              <button id="audit-queue-clear" class="secondary-button" type="button">Clear queue</button>
-              <button id="audit-queue-apply" class="primary-button" type="button">Apply queue</button>
-            </div>
-          </section>
-
-          <section class="layout-row runner-row">
-            <section class="panel runner-panel">
-              <div class="panel-heading">
-                <h3>Apply Results</h3>
-                <span id="run-status" class="status-pill status-idle" role="status">idle</span>
+          <div id="audit-workspace" class="audit-workspace" hidden>
+            <section class="panel audit-stage-panel">
+              <div class="audit-stage-header">
+                <h2 id="audit-heading" tabindex="-1">Audit</h2>
+                <div class="audit-stage-meta">
+                  <span id="audit-selection-badge" class="pill">No target</span>
+                </div>
               </div>
-              <p id="audit-apply-scope" class="panel-note"></p>
-              <p id="run-error" class="apply-message" role="status"></p>
-              <section class="runner-output">
-                <div class="panel-heading">
-                  <h4>Latest Output</h4>
-                </div>
-                <div class="output-grid">
-                  <div>
-                    <h4>stdout</h4>
-                    <pre id="stdout-output" class="terminal-window"></pre>
-                  </div>
-                  <div>
-                    <h4>stderr</h4>
-                    <pre id="stderr-output" class="terminal-window terminal-window-error"></pre>
-                  </div>
-                </div>
+
+              <section class="task-panel audit-stage-controls">
+                <label class="form-field">Audit scope
+                  <select id="audit-scope-mode" class="select-input"></select>
+                </label>
+                <output id="audit-roots-input" class="visually-hidden"></output>
+                <p id="audit-selection-summary" class="panel-note"></p>
+                <label id="audit-include-all-label" class="checkbox-row" for="audit-include-all">
+                  <input id="audit-include-all" type="checkbox">
+                  <span>Include non-Git folders in the inspected roots</span>
+                </label>
+                <p id="audit-inspection-status" class="panel-note" role="status" data-state="loading">Loading repository scope…</p>
               </section>
             </section>
-          </section>
-        </main>
-      </div>
+
+            <section id="audit-results-panel" class="panel audit-results-panel" hidden>
+              <div class="panel-heading">
+                <h3>Findings</h3>
+                <span id="audit-results-summary" class="panel-note"></span>
+              </div>
+              <p id="audit-results-scope" class="panel-note"></p>
+              <div class="audit-table-shell">
+                <table class="audit-table" role="table" aria-describedby="audit-results-scope">
+                  <thead id="audit-results-head" role="rowgroup"></thead>
+                  <tbody id="audit-results-body" role="rowgroup"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section id="audit-queue-panel" class="panel audit-queue-panel" hidden>
+              <div class="panel-heading">
+                <h3>Queued Actions</h3>
+                <span id="audit-queue-summary" class="panel-note"></span>
+              </div>
+              <p class="panel-note">Review action-specific options here before applying the queue.</p>
+              <div id="audit-queue-list" class="audit-queue-list"></div>
+              <div class="button-row">
+                <button id="audit-queue-clear" class="secondary-button" type="button">Clear queue</button>
+                <button id="audit-queue-apply" class="primary-button" type="button">Apply queue</button>
+              </div>
+            </section>
+
+            <section id="audit-runner-panel" class="runner-row" hidden>
+              <section class="panel runner-panel">
+                <div class="panel-heading">
+                  <h3>Apply Results</h3>
+                  <span id="run-status" class="status-pill status-idle" role="status">idle</span>
+                </div>
+                <p id="audit-apply-scope" class="panel-note"></p>
+                <p id="run-error" class="apply-message" role="status"></p>
+                <section class="runner-output">
+                  <div class="panel-heading">
+                    <h4>Latest Output</h4>
+                  </div>
+                  <div class="output-grid">
+                    <div>
+                      <h4>stdout</h4>
+                      <pre id="stdout-output" class="terminal-window"></pre>
+                    </div>
+                    <div>
+                      <h4>stderr</h4>
+                      <pre id="stderr-output" class="terminal-window terminal-window-error"></pre>
+                    </div>
+                  </div>
+                </section>
+              </section>
+            </section>
+          </div>
+        </div>
+      </main>
     </div>
 
     <script type="module" src="/assets/app.js"></script>

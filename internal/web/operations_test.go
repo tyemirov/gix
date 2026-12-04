@@ -25,7 +25,7 @@ func operationTestServer(t *testing.T, apply AuditChangeExecutor) *Server {
 }
 
 func operationRequest(server *Server, ctx context.Context, key, body string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodPost, "/api/audit/operations", strings.NewReader(body)).WithContext(ctx)
+	request := httptest.NewRequest(http.MethodPost, "/api/operations", strings.NewReader(body)).WithContext(ctx)
 	request.Header.Set("Content-Type", "application/json")
 	if key != "" {
 		request.Header.Set("Idempotency-Key", key)

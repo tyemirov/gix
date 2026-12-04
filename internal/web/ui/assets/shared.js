@@ -6,6 +6,12 @@
  *   launch_roots?: string[],
  *   explorer_root?: string,
  *   launch_mode?: string,
+ *   external_git_metadata?: boolean,
+ * }} RepositoryScope
+ */
+
+/**
+ * @typedef {RepositoryScope & {
  *   selected_repository_id?: string,
  *   repositories?: RepositoryDescriptor[],
  *   error?: string,
@@ -111,10 +117,14 @@
  * }} RepoTreeNodeModel
  */
 
+export const repositoryScopeEndpoint = "/api/scope";
 export const repositoriesEndpoint = "/api/repos";
 export const foldersEndpoint = "/api/folders";
 export const auditInspectEndpoint = "/api/audit/inspections";
-export const auditApplyEndpoint = "/api/audit/operations";
+export const operationsEndpoint = "/api/operations";
+export const operationTypesEndpoint = "/api/operation-types";
+export const operationPlansEndpoint = "/api/operation-plans";
+export const checkoutDetailsEndpoint = "/api/checkouts";
 export const currentRepositoryLaunchMode = "current_repo";
 export const configuredRootsLaunchMode = "configured_roots";
 export const auditChangeKindRenameFolderValue = "rename_folder";
@@ -129,6 +139,11 @@ export const auditSyncStrategyStashChangesValue = "stash_changes";
 export const auditSyncStrategyCommitChangesValue = "commit_changes";
 export const auditChangeStatusSucceededValue = "succeeded";
 export const auditChangeStatusSkippedValue = "skipped";
+export const operationPlanReady = "ready";
+export const operationPlanSkipped = "skipped";
+export const operationPlanBlocked = "blocked";
+export const operationTargetCheckouts = "checkouts";
+export const operationTargetFolders = "folders";
 export const auditDirtyFilesPreviewLimit = 3;
 export const repositoryTreeIconMap = Object.freeze({
   expanderCollapsed: "repo-tree-expander-icon repo-tree-expander-collapsed",
@@ -144,20 +159,18 @@ export const repositoryTreeIconMap = Object.freeze({
 });
 
 export const state = {
-  /** @type {RepositoryCatalog | null} */
-  repositoryCatalog: null,
+  /** @type {RepositoryScope | null} */
+  repositoryScope: null,
   /** @type {RepositoryDescriptor[]} */
   repositories: [],
-  /** @type {Map<string, FolderDescriptor[]>} */
-  directoryFolders: new Map(),
   /** @type {string[]} */
-  checkedRepositoryIDs: [],
-  /** @type {string} */
-  selectedRepositoryID: "",
+  checkedRepositoryPaths: [],
   /** @type {string} */
   activeRepositoryTreeKey: "",
   /** @type {string} */
   selectedFolderPath: "",
+  /** @type {string} */
+  selectedCheckoutPath: "",
   /** @type {string[]} */
   collapsedFolderPaths: [],
   /** @type {string[]} */
@@ -169,6 +182,8 @@ export const elements = {
   repoFilter: document.querySelector("#repo-filter"),
   repoTree: document.querySelector("#repo-tree"),
   repoTreeStatus: document.querySelector("#repo-tree-status"),
+  auditWorkspace: document.getElementById("audit-workspace"),
+  auditScopeMode: /** @type {HTMLSelectElement} */ (document.getElementById("audit-scope-mode")),
   auditSelectionBadge: document.querySelector("#audit-selection-badge"),
   auditSelectionSummary: document.querySelector("#audit-selection-summary"),
   auditRootsInput: document.querySelector("#audit-roots-input"),
@@ -187,47 +202,48 @@ export const elements = {
   auditQueueList: document.querySelector("#audit-queue-list"),
   auditQueueClear: document.querySelector("#audit-queue-clear"),
   auditQueueApply: document.querySelector("#audit-queue-apply"),
+  auditRunnerPanel: document.querySelector("#audit-runner-panel"),
   runStatus: document.querySelector("#run-status"),
   stdoutOutput: document.querySelector("#stdout-output"),
   stderrOutput: document.querySelector("#stderr-output"),
 };
 
+/**
+ * @template {HTMLElement} T
+ * @param {string} id
+ * @param {{new(): T}} type
+ * @returns {T}
+ */
+export function workspaceElement(id, type) {
+  const element = document.getElementById(id);
+  if (!(element instanceof type)) {
+    throw new Error(`Workspace is missing #${id}.`);
+  }
+  return element;
+}
+
 /** @param {RepositoryDescriptor[]} repositories */
 export function mergeKnownRepositories(repositories) {
   const repositoriesByPath = new Map(state.repositories.map((repository) => [repository.path, repository]));
+  const currentRepositoryPath = state.repositoryScope?.launch_mode === currentRepositoryLaunchMode
+    ? state.repositoryScope.explorer_root : undefined;
   for (const repository of repositories) {
-    const existingRepository = repositoriesByPath.get(repository.path);
-    if (existingRepository) {
-      repositoriesByPath.set(repository.path, {
-        ...repository,
-        id: existingRepository.id,
-        context_current: existingRepository.context_current || repository.context_current,
-      });
-    } else {
-      repositoriesByPath.set(repository.path, repository);
-    }
+    repositoriesByPath.set(repository.path, {
+      ...repository,
+      context_current: repository.path === currentRepositoryPath,
+    });
   }
   state.repositories = [...repositoriesByPath.values()].sort(compareRepositories);
 }
 
 export function checkedRepositories() {
-  return state.repositories.filter((repository) => state.checkedRepositoryIDs.includes(repository.id));
+  const paths = new Set(state.checkedRepositoryPaths);
+  return state.repositories.filter(({ path }) => paths.has(path));
 }
 
-export function selectedRepository() {
-  return findRepository(state.selectedRepositoryID) || state.repositories[0] || null;
-}
-
-export function findRepository(repositoryID) {
-  return state.repositories.find((repository) => repository.id === repositoryID);
-}
-
-export function repositoryForFolderPath(folderPath) {
-  const normalizedFolderPath = normalizeRepositoryTreePath(folderPath);
-  if (!normalizedFolderPath) {
-    return null;
-  }
-  return state.repositories.find((repository) => normalizeRepositoryTreePath(repository.path) === normalizedFolderPath) || null;
+/** @param {string} branch */
+export function checkoutBranchLabel(branch) {
+  return branch === "HEAD" ? "Detached HEAD" : branch;
 }
 
 export function compareRepositories(left, right) {
@@ -332,6 +348,7 @@ export function renderRunError(value) {
 }
 
 export function setStatus(status) {
+  elements.auditRunnerPanel.hidden = status === "idle";
   elements.runStatus.textContent = status;
   elements.runStatus.className = "status-pill";
 

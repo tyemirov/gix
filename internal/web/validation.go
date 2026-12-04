@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/tyemirov/gix/internal/repos/shared"
 )
 
 func normalizeAuditChangeRequest(request AuditChangeApplyRequest) (AuditChangeApplyRequest, error) {
@@ -31,7 +33,7 @@ func normalizeAuditChangeRequest(request AuditChangeApplyRequest) (AuditChangeAp
 		switch change.Kind {
 		case AuditChangeKindRenameFolder, AuditChangeKindUpdateCanonical, AuditChangeKindUpdateChangelog, AuditChangeKindCommitChanges:
 		case AuditChangeKindConvertProtocol:
-			if (change.SourceProtocol != "ssh" && change.SourceProtocol != "https") || (change.TargetProtocol != "ssh" && change.TargetProtocol != "https") || change.SourceProtocol == change.TargetProtocol {
+			if !supportsProtocolTransition(shared.RemoteProtocol(change.SourceProtocol), shared.RemoteProtocol(change.TargetProtocol)) {
 				return AuditChangeApplyRequest{}, fmt.Errorf("queued change %q requires different ssh and https protocols", change.ID)
 			}
 		case AuditChangeKindSyncWithRemote:

@@ -3,6 +3,8 @@ package web
 import (
 	"context"
 	"net"
+
+	"github.com/tyemirov/gix/internal/repos/shared"
 )
 
 // DirectoryBrowser reads a directory listing for one absolute path.
@@ -16,21 +18,31 @@ type AuditChangeExecutor func(context.Context, AuditChangeApplyRequest) AuditCha
 
 // ServerOptions configures the local web server.
 type ServerOptions struct {
-	Address           string
-	LoadRepositories  func(context.Context) RepositoryCatalog
-	BrowseDirectories DirectoryBrowser
-	InspectAudit      AuditInspector
-	ApplyAuditChanges AuditChangeExecutor
+	Address             string
+	LoadRepositoryScope func(context.Context) (RepositoryScope, error)
+	LoadRepositories    func(context.Context) RepositoryCatalog
+	BrowseDirectories   DirectoryBrowser
+	InspectAudit        AuditInspector
+	ApplyAuditChanges   AuditChangeExecutor
+	AuthorizeAuditPaths func(context.Context, []string) error
+	PlanOperation       func(context.Context, OperationPlanRequest) ([]OperationPlanTarget, error)
+	InspectCheckout     func(context.Context, string) (CheckoutDetails, error)
 	// OnListening receives the address bound by ListenAndServeContext before it serves requests.
 	OnListening func(net.Addr) error
 }
 
+// RepositoryScope identifies the starting paths for the explorer and audit.
+type RepositoryScope struct {
+	LaunchPath          string   `json:"launch_path,omitempty"`
+	LaunchRoots         []string `json:"launch_roots,omitempty"`
+	ExplorerRoot        string   `json:"explorer_root,omitempty"`
+	LaunchMode          string   `json:"launch_mode,omitempty"`
+	ExternalGitMetadata bool     `json:"external_git_metadata,omitempty"`
+}
+
 // RepositoryCatalog describes the repositories visible within the web interface's launch scope.
 type RepositoryCatalog struct {
-	LaunchPath           string                 `json:"launch_path,omitempty"`
-	LaunchRoots          []string               `json:"launch_roots,omitempty"`
-	ExplorerRoot         string                 `json:"explorer_root,omitempty"`
-	LaunchMode           string                 `json:"launch_mode,omitempty"`
+	RepositoryScope
 	SelectedRepositoryID string                 `json:"selected_repository_id,omitempty"`
 	Repositories         []RepositoryDescriptor `json:"repositories,omitempty"`
 	Error                string                 `json:"error,omitempty"`
@@ -67,6 +79,52 @@ type FolderDescriptor struct {
 type AuditInspectionRequest struct {
 	Roots      []string `json:"roots"`
 	IncludeAll bool     `json:"include_all"`
+	Exact      bool     `json:"exact,omitempty"`
+}
+
+// CheckoutDetails describes the current local state of one checkout.
+type CheckoutDetails struct {
+	Path          string                `json:"path"`
+	CurrentBranch string                `json:"current_branch"`
+	Head          string                `json:"head,omitempty"`
+	Origin        string                `json:"origin,omitempty"`
+	Changes       []AuditDirtyFileEntry `json:"changes"`
+}
+
+// OperationTargetKind determines whether to use exact checkouts or discover under folders.
+type OperationTargetKind string
+
+const (
+	OperationTargetCheckouts OperationTargetKind = "checkouts"
+	OperationTargetFolders   OperationTargetKind = "folders"
+)
+
+// OperationPlanRequest selects an operation and the paths to review.
+type OperationPlanRequest struct {
+	Kind           AuditChangeKind       `json:"kind"`
+	TargetKind     OperationTargetKind   `json:"target_kind"`
+	Paths          []string              `json:"paths"`
+	SourceProtocol shared.RemoteProtocol `json:"source_protocol"`
+	TargetProtocol shared.RemoteProtocol `json:"target_protocol"`
+}
+
+// OperationPlanStatus describes whether a planned target can be changed.
+type OperationPlanStatus string
+
+const (
+	OperationPlanReady   OperationPlanStatus = "ready"
+	OperationPlanSkipped OperationPlanStatus = "skipped"
+	OperationPlanBlocked OperationPlanStatus = "blocked"
+)
+
+// OperationPlanTarget is one checkout's preview. Apply captures the reviewed change and its preconditions.
+type OperationPlanTarget struct {
+	Path     string                      `json:"path"`
+	Status   OperationPlanStatus         `json:"status"`
+	Current  string                      `json:"current,omitempty"`
+	Proposed string                      `json:"proposed,omitempty"`
+	Message  string                      `json:"message,omitempty"`
+	Apply    func(context.Context) error `json:"-"`
 }
 
 // AuditInspectionResponse returns typed audit rows to the browser.

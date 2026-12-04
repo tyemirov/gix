@@ -17,6 +17,15 @@ func NewTaskRunner(dependencies Dependencies) TaskRunner {
 
 // Run executes the supplied task definitions across the provided repository roots.
 func (runner TaskRunner) Run(ctx context.Context, roots []string, definitions []TaskDefinition, options RuntimeOptions) (ExecutionOutcome, error) {
+	return runner.run(ctx, roots, definitions, options, repositorySelectionDiscovery)
+}
+
+// RunExact executes the supplied tasks with the given worktree roots as the complete selection.
+func (runner TaskRunner) RunExact(ctx context.Context, paths []string, definitions []TaskDefinition, options RuntimeOptions) (ExecutionOutcome, error) {
+	return runner.run(ctx, paths, definitions, options, repositorySelectionExact)
+}
+
+func (runner TaskRunner) run(ctx context.Context, roots []string, definitions []TaskDefinition, options RuntimeOptions, selection repositorySelection) (ExecutionOutcome, error) {
 	if len(definitions) == 0 {
 		now := time.Now()
 		return ExecutionOutcome{StartTime: now, EndTime: now}, nil
@@ -27,5 +36,5 @@ func (runner TaskRunner) Run(ctx context.Context, roots []string, definitions []
 		return ExecutionOutcome{}, err
 	}
 	executor := NewExecutor([]Operation{operation}, runner.dependencies)
-	return executor.Execute(ctx, roots, options)
+	return executor.execute(ctx, roots, options, selection)
 }

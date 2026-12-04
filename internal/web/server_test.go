@@ -25,7 +25,10 @@ const (
 
 func testServerOptions() ServerOptions {
 	return ServerOptions{
-		Address:           testListenAddress,
+		Address: testListenAddress,
+		LoadRepositoryScope: func(context.Context) (RepositoryScope, error) {
+			return RepositoryScope{LaunchPath: "/fleet", ExplorerRoot: "/fleet"}, nil
+		},
 		LoadRepositories:  func(context.Context) RepositoryCatalog { return RepositoryCatalog{} },
 		BrowseDirectories: func(context.Context, string) DirectoryListing { return DirectoryListing{} },
 		InspectAudit: func(context.Context, AuditInspectionRequest) AuditInspectionResponse {
@@ -75,7 +78,7 @@ func TestServeContextPropagatesLaunchContextToRequests(testInstance *testing.T) 
 	require.NoError(testInstance, <-serverErrors)
 }
 
-func TestWebServerServesIndexWhileCatalogIsLoading(t *testing.T) {
+func TestWebServerServesIndexAndScopeWhileCatalogIsLoading(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	client := &http.Client{Timeout: testServerDeadline}
@@ -141,7 +144,14 @@ func TestWebServerServesIndexWhileCatalogIsLoading(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, document.Body.Close())
 	require.Equal(t, http.StatusOK, document.StatusCode)
-	require.Contains(t, string(contents), "Audit Workspace")
+	scopeResponse, err := client.Get(baseURL + apiRepositoryScopeRoutePathConstant)
+	require.NoError(t, err)
+	var scope RepositoryScope
+	require.NoError(t, json.NewDecoder(scopeResponse.Body).Decode(&scope))
+	require.NoError(t, scopeResponse.Body.Close())
+	require.Equal(t, http.StatusOK, scopeResponse.StatusCode)
+	require.Equal(t, "/fleet", scope.ExplorerRoot)
+	require.Contains(t, string(contents), "gix · Repositories")
 
 	close(releaseCatalog)
 	result := <-results

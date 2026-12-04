@@ -11,23 +11,25 @@ import {
   auditSyncStrategyRequireCleanValue,
   elements,
   focusedControlKey,
+  operationTargetCheckouts,
   restoreControlFocus,
   state,
   appendEmptyState,
   appendToken,
-  checkedRepositories,
   clearRunnerOutput,
   renderRunError,
   setStatus,
   summarizeAuditSelectionValues,
 } from "./shared.js";
+import { revalidateRepositoryTree } from "./repo_tree.js";
 import {
-  activeRepositoryTreeFolderPath,
-  workingFolderRoots,
-  revalidateRepositoryTree,
-} from "./repo_tree.js";
+  currentWorkspaceScopeMode,
+  readWorkspaceScopeMode,
+  renderWorkspaceScopeChoices,
+  workspaceTargets,
+} from "./workspace_scope.js";
 
-import { applyAuditBatch, AuditRequestError, inspectRepositories, randomWorkspaceID } from "./workspace_api.js";
+import { applyAuditBatch, inspectRepositories, randomWorkspaceID, WorkspaceRequestError } from "./workspace_api.js";
 import { captureAuditBatch, inspectionScopeKey, newAuditScope, settleAuditBatch } from "./audit_model.js";
 import { readAuditDrafts, writeAuditDrafts } from "./audit_storage.js";
 import {
@@ -52,60 +54,50 @@ let activeAuditScope = null;
 /** @type {import("./audit_model.js").AuditBatch | null} */
 let pendingAuditBatch = null;
 let auditQueueApplying = false;
+/** @type {import("./workspace_scope.js").WorkspaceScopeMode} */
+let auditMode = "folder";
+
+/** @param {import("./workspace_scope.js").WorkspaceScopeMode} mode */
+export function selectAuditScope(mode) {
+  auditMode = mode;
+}
+
+export function handleAuditScopeModeChange() {
+  selectAuditScope(readWorkspaceScopeMode(elements.auditScopeMode.value));
+  void inspectAuditRoots();
+}
 
 function renderAuditTaskState() {
-  elements.auditRootsInput.value = workingFolderRoots().join(", ");
-  renderAuditSelectionSummary();
-}
+  const mode = elements.auditWorkspace.hidden ? currentWorkspaceScopeMode() : auditMode;
+  const { paths, targetKind } = workspaceTargets(mode);
+  renderWorkspaceScopeChoices(elements.auditScopeMode, mode);
+  elements.auditIncludeAll.disabled = targetKind === operationTargetCheckouts;
+  elements.auditIncludeAll.closest("label").hidden = elements.auditIncludeAll.disabled;
+  elements.auditRootsInput.value = paths.join(", ");
 
-function renderAuditSelectionSummary() {
-  const auditRoots = workingFolderRoots();
-  const selectedFolderPath = activeRepositoryTreeFolderPath();
-  const checkedRoots = checkedRepositories().map((repository) => repository.path);
-  const includeAllEnabled = Boolean(elements.auditIncludeAll?.checked);
-
-  if (checkedRoots.length > 1) {
-    elements.auditSelectionBadge.textContent = `${checkedRoots.length} checked repos`;
-    elements.auditSelectionSummary.textContent = `Audit ${summarizeAuditSelectionValues(checkedRoots)}.${includeAllEnabled ? " Non-Git folders under those roots will be included." : " Uncheck repositories to narrow the next run."}`;
-    return;
-  }
-
-  if (checkedRoots.length === 1) {
-    elements.auditSelectionBadge.textContent = "Checked repo";
-    elements.auditSelectionSummary.textContent = `Audit ${checkedRoots[0]}.${includeAllEnabled ? " Non-Git folders under this root will be included." : " Uncheck the repository to return to folder selection."}`;
-    return;
-  }
-
-  if (selectedFolderPath) {
-    elements.auditSelectionBadge.textContent = "Selected folder";
-    elements.auditSelectionSummary.textContent = `Audit ${selectedFolderPath}.${includeAllEnabled ? " Non-Git folders under this root will be included." : " Select another folder when you want to move the audit target."}`;
-    return;
-  }
-
-  if (auditRoots.length === 0) {
-    elements.auditSelectionBadge.textContent = "No target";
-    elements.auditSelectionSummary.textContent = "Select a folder in the tree or check repositories to prepare the next audit run.";
-    return;
-  }
-
-  elements.auditSelectionBadge.textContent = auditRoots.length === 1 ? "1 audit root" : `${auditRoots.length} audit roots`;
-  elements.auditSelectionSummary.textContent = `Audit ${summarizeAuditSelectionValues(auditRoots)}.${includeAllEnabled ? " Non-Git folders under those roots will be included." : ""}`;
-}
-
-function resolveAuditRoots() {
-  return Array.from(new Set(workingFolderRoots()));
-}
-
-function currentAuditInspectionRequest() {
-  return {
-    roots: resolveAuditRoots(),
-    include_all: Boolean(elements.auditIncludeAll?.checked),
+  const count = paths.length;
+  const labels = {
+    checkout: "Selected checkout",
+    checked: count === 1 ? "Checked repo" : `${count} checked repos`,
+    folder: count === 1 ? "Selected folder" : `${count} audit roots`,
   };
+  elements.auditSelectionBadge.textContent = count ? labels[mode] : "No target";
+  elements.auditSelectionSummary.textContent = count
+    ? summarizeAuditSelectionValues(paths)
+    : "Choose a target or select another audit scope.";
+}
+
+/** @returns {import("./audit_model.js").AuditScope} */
+function currentAuditInspectionRequest() {
+  const { targetKind, paths } = workspaceTargets(auditMode);
+  return targetKind === operationTargetCheckouts
+    ? { roots: paths, exact: true, include_all: false }
+    : { roots: paths, include_all: elements.auditIncludeAll.checked };
 }
 
 function workspaceDraftKey() {
-  const catalog = state.repositoryCatalog;
-  return JSON.stringify([catalog?.launch_path, catalog?.explorer_root, catalog?.launch_roots]);
+  const scope = state.repositoryScope;
+  return JSON.stringify([scope?.launch_path, scope?.explorer_root, scope?.launch_roots]);
 }
 
 /** @param {import("./audit_model.js").AuditScopeState} scope */
@@ -208,6 +200,9 @@ async function readAuditScope(scope, background = false) {
 
 export async function inspectAuditRoots(force = false) {
   renderAuditTaskState();
+  if (elements.auditWorkspace.hidden) {
+    return;
+  }
   const request = currentAuditInspectionRequest();
   if (request.roots.length === 0) {
     cancelAuditReads();
@@ -532,7 +527,7 @@ export async function applyAuditQueue() {
     const failed = operation.results.some((result) => result.status !== auditChangeStatusSucceededValue);
     setStatus(failed || operation.status !== "succeeded" ? "failed" : "succeeded");
   } catch (error) {
-    if (error instanceof AuditRequestError && [413, 422].includes(error.status)) {
+    if (error instanceof WorkspaceRequestError && [403, 404, 413, 422].includes(error.status)) {
       pendingAuditBatch = null;
       renderRunError(error.message);
       setStatus("failed");
