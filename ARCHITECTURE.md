@@ -191,7 +191,7 @@ Each feature area resides in `internal/<domain>` and exposes structs with method
   - `shared`: Shared interfaces (Git executor, GitHub resolver, repository manager).
 - `internal/packages`: GitHub Packages retention workflow including GHCR API clients.
 - `internal/releases`: Annotated tag creation and push orchestration used by `release`.
-- `internal/web`: Embedded local browser UI, repository explorer, typed audit API, and queued remediation boundary.
+- `internal/web`: Embedded repository browser, typed audit API, and reviewed operation execution.
 - `internal/workflow`: YAML/JSON workflow runner, step registry, and execution environment.
 - `internal/execshell`, `internal/gitrepo`, `internal/githubcli`: Adapters for running Git commands, interacting with repositories, and resolving metadata through the GitHub CLI.
 - `internal/utils`: Logging factories, command flag helpers, filesystem path utilities, and repository root deduplication.
@@ -223,11 +223,11 @@ The `workflow` command is special-cased: without a positional configuration, it 
 
 ## Local Web Workspace
 
-`gix web` starts the local browser workspace. `cmd/cli` validates the bind and port flags and supplies the catalog loader and audit operations. `internal/web` owns the embedded HTTP server, static UI, and JSON boundary. The CLI announces the URL after the HTTP listener binds. Repository discovery runs when the browser requests the catalog. Bundled browser dependencies live under `ui/assets/third_party` so versioned Go installs include them. The default bind is `127.0.0.1:8080`. Keep a non-loopback bind inside a trusted network boundary because it exposes the workspace's repository actions.
+`gix web` starts the local browser workspace. `cmd/cli` supplies repository discovery, checkout details, audit inspection, and operation implementations. `internal/web` owns the embedded UI and HTTP resources. The CLI announces the URL after the listener binds. The browser renders folder listings while the full catalog loads. Selecting a checkout reads its local state. Entering Audit starts inspection. The default bind is `127.0.0.1:8080`. Keep a non-loopback bind inside a trusted network boundary because it exposes the workspace's repository actions.
 
-The web server exposes the repository catalog, folder browser, audit inspections, and audit operations. Inspection accepts explicit roots and returns typed rows with origin-remote status and available actions. The browser renders those actions for review, and the executor checks live repository state on apply. A failed inspection returns repository and operation context. The repository tree presents selectable top-level repositories and folders. The audit workspace uses the roots the operator selects.
+The operation planner resolves folder discovery into a fixed list of exact checkouts. An explicit checkout selection verifies each root directly. The origin protocol planner derives each proposed URL through the same protocol package used by the CLI and audit. It records the checkout identity and origin configuration in the server. Apply checks these values before invoking the conversion. Audit remediation uses the exact-checkout workflow entry point and refreshes the same checkout after each action.
 
-The HTTP server validates the complete batch of typed changes before applying it. It serializes mutation operations, records each item result, and replays requests with the same idempotency key and normalized content. Operation records last for the server process. Cancellation stops dispatch of pending items. The browser removes successful submitted draft versions and inspects the scope captured when the operator applied the batch. See [the local web audit workspace guide](docs/web-audit-workspace.md) for routes and action requirements.
+The HTTP server serializes reviewed plans and audit remediation batches through the same operation service. It records each checkout result and replays requests with the same idempotency key and content. Operation records last for the server process. Cancellation stops dispatch of pending items. See [the local web workspace guide](docs/web-audit-workspace.md) for routes and action requirements.
 
 ## Workflow configuration example
 
