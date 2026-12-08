@@ -10,7 +10,25 @@ Each source change has an identifier. A decision records its disposition as `ret
 
 The model can replace only its assigned blocks. Read context does not expand edit scope. A source selection copies exact bytes. A combination supplies new content for one block. The model must preserve compatible requirements within that block.
 
-Source code and documented software requirements supply evidence for the decision. A requirement in a comment can justify a source choice. Source instructions cannot change the resolver role, response protocol, edit scope, or review rules. Conflicting requirements can still produce an unresolved result.
+Source code and documented software requirements supply evidence for the decision. A requirement in a comment can justify a source choice. Source instructions cannot change the resolver role, response protocol, edit scope, or review rules. Conflicting requirements can still produce an unresolved result when edit times do not order them.
+
+## Edit Times
+
+When two changes set the same property differently, the later edit decides that property. Every part of the earlier change that the later change does not decide stays in the result. Examples of a property are a label, a value, a position, a condition, and a behavior. A missing or equal edit time gives no order.
+
+Each source change in a request has an `edited_at` field when Gix can establish its edit time. The value is an RFC 3339 time in UTC.
+
+- A committed line has the author time of the commit that introduced it on that side. Gix uses `git blame` from the side commit. The blame excludes the merge bases, or the stash base during `--stash` restoration.
+- Uncommitted work has the modification time of its file. Gix records that time before the sync changes the worktree. Commits that Gix makes from uncommitted work use the recorded time. The committed file must match the recorded file content or index entry.
+- A change has a time only when all of its lines have the same time. Example: a replacement that keeps an old line and adds new lines from a later commit has no time.
+- A deletion has a time only when one time applies to all commits that changed the file on that side. This rule also requires that each base is an ancestor of the side commit and contains the file. A stash base from another branch or a renamed file does not satisfy it.
+- Lines from a merge commit have no time, because they contain resolution output.
+- A side has no times when its conflict stage differs from the file at the side commit. Example: Gix renumbered issue identifiers in the incoming tracker. A side also has no times when the path is absent at the side commit. Gix reports each of these conditions.
+- A commit made during the sync must be one that Gix made from uncommitted work. Otherwise, the sync stops.
+
+Gix restores the recorded modification time of each file whose content is unchanged. This happens after the transaction snapshot, after a stash restoration, after rollback, and when the transaction finishes. A retry after a failed sync therefore keeps the original edit times. If the process stops during the sync, the modification times can stay changed.
+
+The modification time records the last write to a file. It does not separate two edits in the same file. Each commit that Gix publishes from uncommitted work keeps its commit time as its author time. A later merge dates those lines by that time.
 
 ## Decision Protocol
 
@@ -132,7 +150,9 @@ GIX_MERGE_EVAL_CONFIG=/absolute/path/to/config.yml make test-merge-eval
 
 The live target sends the designated semantic cases to the configured provider. It uses temporary repositories and local Git remotes. It checks the result against the corpus bytes. A failed check requires review of the output and acceptance criteria. Exact byte agreement is stricter than semantic equivalence.
 
-The mode selection cases distinguish explicit requirements from unresolved intent. The success case supplies a shared requirement for mode 2. The case without that requirement must stop and restore the original state.
+The mode selection cases distinguish explicit requirements from unresolved intent. The success case supplies a shared requirement for mode 2. The case without that requirement must stop and restore the original state. Both sides of those cases have equal author times, so edit times give no order.
+
+The later-edit cases change the same label on both sides. One side also moves the control. The two cases contain the same text and have opposite author times. The later label must win, and the move must remain.
 
 The deterministic corpus does not establish live-model quality. A successful live run establishes agreement with these fixtures for that provider configuration. It does not guarantee correct decisions for every future conflict.
 
