@@ -108,7 +108,7 @@ Each region has a budget of four provider requests, including audits and context
 1. Construct fixed content and validate the response scope.
 2. Require semantic approval of each two-sided candidate.
 3. Parse complete assembled Go, JSON, and YAML files.
-4. Examine issue trackers for duplicate identifiers.
+4. Reject issue tracker identifiers that the merge duplicates. An identifier can occur as many times as it occurs in the local or incoming source.
 5. Require no unmerged paths and apply the existing staged whitespace checks.
 6. Complete the merge commit or restored stash index through the transaction.
 
