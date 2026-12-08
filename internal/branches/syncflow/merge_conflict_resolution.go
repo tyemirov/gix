@@ -226,7 +226,7 @@ func (service mergeConflictResolutionService) Resolve(ctx context.Context, optio
 				return true, service.normalizeResolutionError(ctx, deleteErr)
 			}
 		} else {
-			if validationErr := validateAssembledMergeFile(conflictFile.Path, resolution.Content); validationErr != nil {
+			if validationErr := validateAssembledMergeFile(conflictFile, resolution.Content); validationErr != nil {
 				return true, validationErr
 			}
 			if writeErr := service.writeResolvedFile(conflictFile.Path, resolution.Content); writeErr != nil {

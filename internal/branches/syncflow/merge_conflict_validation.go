@@ -15,7 +15,8 @@ import (
 
 // Validate the assembled file at the model-output boundary, before staging.
 // Syntax validation does not establish that the merged behavior is correct.
-func validateAssembledMergeFile(path, content string) error {
+func validateAssembledMergeFile(conflictFile mergeConflictFile, content string) error {
+	path := conflictFile.Path
 	var validationErr error
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".go":
@@ -42,17 +43,32 @@ func validateAssembledMergeFile(path, content string) error {
 		return fmt.Errorf("validate assembled merge file %s: %w", path, validationErr)
 	}
 	if filepath.Base(path) == "ISSUES.md" || filepath.Base(path) == "ARCHIVE.md" {
-		seen := map[string]bool{}
+		// Reject only duplicates that the merge introduced. A tracker that
+		// already repeats an identifier in a merge source keeps that state.
+		oursCounts := mergeConflictIssueIdentifierCounts(conflictFile.Ours)
+		theirsCounts := mergeConflictIssueIdentifierCounts(conflictFile.Theirs)
+		mergedCounts := map[string]int{}
 		for _, line := range mergeConflictLines(content) {
 			header := mergeConflictIssueHeader.FindStringSubmatch(line)
 			if header == nil {
 				continue
 			}
-			if seen[header[1]] {
-				return fmt.Errorf("validate assembled merge file %s: duplicate issue identifier %s", path, header[1])
+			identifier := header[1]
+			mergedCounts[identifier]++
+			if mergedCounts[identifier] > max(1, oursCounts[identifier], theirsCounts[identifier]) {
+				return fmt.Errorf("validate assembled merge file %s: duplicate issue identifier %s", path, identifier)
 			}
-			seen[header[1]] = true
 		}
 	}
 	return nil
+}
+
+func mergeConflictIssueIdentifierCounts(content string) map[string]int {
+	counts := map[string]int{}
+	for _, line := range mergeConflictLines(content) {
+		if header := mergeConflictIssueHeader.FindStringSubmatch(line); header != nil {
+			counts[header[1]]++
+		}
+	}
+	return counts
 }
