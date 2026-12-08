@@ -331,8 +331,17 @@ func (service worktreeAdoptionService) adoptSiblingWorktree(ctx context.Context,
 		if commitMessageErr != nil {
 			return commitMessageErr
 		}
+		workStart, workStartErr := gitOutput(ctx, service.environment.GitExecutor, worktree.Path, nil, gitRevParseSubcommandConstant, gitVerifyFlagConstant, gitHeadReferenceConstant+gitCommitPeelSuffixConstant)
+		if workStartErr != nil {
+			return fmt.Errorf(worktreeCommitFailureTemplate, worktree.Path, workStartErr)
+		}
 		if commitErr := executeGit(ctx, service.environment.GitExecutor, worktree.Path, []string{gitCommitSubcommand, gitCommitMessageFlag, commitMessage}); commitErr != nil {
 			return fmt.Errorf(worktreeCommitFailureTemplate, worktree.Path, commitErr)
+		}
+		if transaction, found := strictSyncTransactionFromContext(ctx); found {
+			if registerErr := transaction.editEvidence.registerWorkCommits(ctx, service.environment.GitExecutor, worktree.Path, gitHeadReferenceConstant, strings.TrimSpace(workStart)); registerErr != nil {
+				return fmt.Errorf(worktreeCommitFailureTemplate, worktree.Path, registerErr)
+			}
 		}
 		service.environment.ReportRepositoryEvent(
 			service.repository,

@@ -230,6 +230,9 @@ func restoreStrictSyncStash(ctx context.Context, executor shared.GitExecutor, st
 		return projectionErr
 	}
 	options.SourceReference = projection.stash.CommitID
+	if registerErr := service.editEvidence.registerWorkCommits(ctx, executor, stash.Path, projection.stash.CommitID, projection.stash.CommitID+gitParentSuffix); registerErr != nil {
+		return registerErr
+	}
 	applicationStash := projection.stash
 	applicationStash.IntentPaths = nil
 	if applyErr := applyStrictSyncStash(ctx, executor, applicationStash); applyErr != nil {
@@ -250,6 +253,9 @@ func restoreStrictSyncStash(ctx context.Context, executor shared.GitExecutor, st
 	}
 	if intentErr := restoreStrictSyncIntentToAdd(ctx, executor, stash); intentErr != nil {
 		return intentErr
+	}
+	if timesErr := service.editEvidence.restoreWorktreeTimes(ctx, executor, stash.Path); timesErr != nil {
+		return timesErr
 	}
 	return dropStrictSyncStash(ctx, executor, stash)
 }

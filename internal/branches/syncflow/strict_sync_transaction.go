@@ -61,6 +61,7 @@ type strictSyncTransaction struct {
 	published         bool
 	restoring         bool
 	ownershipLoss     error
+	editEvidence      *mergeEditEvidence
 }
 
 type strictSyncTransactionContextKey struct{}
@@ -98,6 +99,11 @@ func beginStrictSyncTransaction(ctx context.Context, environment *workflow.Envir
 		return nil, localBranchesErr
 	}
 	transaction.localBranches = localBranches
+	editEvidence, editEvidenceErr := newMergeEditEvidence(ctx, environment.GitExecutor, repository.Path)
+	if editEvidenceErr != nil {
+		return nil, editEvidenceErr
+	}
+	transaction.editEvidence = editEvidence
 
 	for worktreeIndex := range plan.touchedWorktrees {
 		worktree := plan.touchedWorktrees[worktreeIndex]
@@ -137,6 +143,9 @@ func (transaction *strictSyncTransaction) captureWorktreeSnapshot(ctx context.Co
 		return snapshot, nil
 	}
 
+	if captureErr := transaction.editEvidence.captureWorktree(snapshotContext, transaction.environment.GitExecutor, worktree.Path); captureErr != nil {
+		return snapshot, captureErr
+	}
 	backup, backupErr := pushStrictSyncStash(snapshotContext, transaction.environment.GitExecutor, worktree.Path, strictSyncTransactionStashMessage)
 	if backupErr != nil {
 		return snapshot, fmt.Errorf(strictSyncSnapshotFailureTemplate, worktree.Path, backupErr)
@@ -144,6 +153,9 @@ func (transaction *strictSyncTransaction) captureWorktreeSnapshot(ctx context.Co
 	snapshot.Backup = &backup
 	if applyErr := applyStrictSyncStash(snapshotContext, transaction.environment.GitExecutor, backup); applyErr != nil {
 		return snapshot, fmt.Errorf(strictSyncSnapshotFailureTemplate, worktree.Path, applyErr)
+	}
+	if restoreErr := transaction.editEvidence.restoreWorktreeTimes(snapshotContext, transaction.environment.GitExecutor, worktree.Path); restoreErr != nil {
+		return snapshot, restoreErr
 	}
 	return snapshot, nil
 }
@@ -158,6 +170,9 @@ func (transaction *strictSyncTransaction) finalize(ctx context.Context) error {
 func (transaction *strictSyncTransaction) finalizeSnapshots(ctx context.Context) error {
 	for snapshotIndex := len(transaction.touchedWorktrees) - 1; snapshotIndex >= 0; snapshotIndex-- {
 		snapshot := &transaction.touchedWorktrees[snapshotIndex]
+		if restoreErr := transaction.editEvidence.restoreWorktreeTimes(ctx, transaction.environment.GitExecutor, snapshot.Worktree.Path); restoreErr != nil {
+			return fmt.Errorf(strictSyncFinalizeFailureTemplate, snapshot.Worktree.Path, restoreErr)
+		}
 		if snapshot.Backup == nil || snapshot.BackupDropped {
 			continue
 		}
@@ -343,6 +358,9 @@ func (transaction *strictSyncTransaction) rollback(ctx context.Context) (strictS
 			continue
 		}
 		if restoreErr := applyStrictSyncStash(ctx, transaction.environment.GitExecutor, *snapshot.Backup); restoreErr != nil {
+			return result, fmt.Errorf(strictSyncRestoreWorktreeFailureTemplate, snapshot.Worktree.Path, restoreErr)
+		}
+		if restoreErr := transaction.editEvidence.restoreWorktreeTimes(ctx, transaction.environment.GitExecutor, snapshot.Worktree.Path); restoreErr != nil {
 			return result, fmt.Errorf(strictSyncRestoreWorktreeFailureTemplate, snapshot.Worktree.Path, restoreErr)
 		}
 	}

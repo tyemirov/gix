@@ -764,9 +764,16 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 				return restoreErr
 			}
 		}
+		workStart, workStartErr := gitOutput(ctx, environment.GitExecutor, repository.Path, nil, gitRevParseSubcommandConstant, gitVerifyFlagConstant, gitHeadReferenceConstant+gitCommitPeelSuffixConstant)
+		if workStartErr != nil {
+			return fmt.Errorf(strictSyncDirtyCommitFailureTemplate, workStartErr)
+		}
 		_, commitErr := saveDirtyWorkClusters(ctx, environment.GitExecutor, repository.Path, statusEntries, options.CommitMessages)
 		if commitErr != nil {
 			return fmt.Errorf(strictSyncDirtyCommitFailureTemplate, commitErr)
+		}
+		if registerErr := transaction.editEvidence.registerWorkCommits(ctx, environment.GitExecutor, repository.Path, gitHeadReferenceConstant, strings.TrimSpace(workStart)); registerErr != nil {
+			return fmt.Errorf(strictSyncDirtyCommitFailureTemplate, registerErr)
 		}
 		branchName = commitBranchName
 		dirty = false
@@ -852,6 +859,7 @@ func restoreOwnedStrictSyncStash(ctx context.Context, environment *workflow.Envi
 		reporter: func(level shared.EventLevel, code string, message string, details map[string]string) {
 			environment.ReportRepositoryEvent(repository, level, code, message, details)
 		},
+		editEvidence: transaction.editEvidence,
 	}
 	if restoreErr := restoreStrictSyncStash(ctx, environment.GitExecutor, stash, service, mergeConflictResolutionOptions{
 		SourceReference: stash.CommitID,

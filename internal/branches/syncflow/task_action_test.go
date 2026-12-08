@@ -231,6 +231,12 @@ func (executor *strictSyncGitExecutor) ExecuteGit(_ context.Context, details exe
 			return execshell.ExecutionResult{StandardOutput: testStatusCommandOutput(details.Arguments, "M  README.md\n")}, nil
 		}
 		return execshell.ExecutionResult{StandardOutput: testStatusCommandOutput(details.Arguments, executor.statusOutput)}, nil
+	case gitHashObjectSubcommand:
+		var blobs strings.Builder
+		for range strings.Fields(string(details.StandardInput)) {
+			blobs.WriteString(strictSyncGitTestCommit + "\n")
+		}
+		return execshell.ExecutionResult{StandardOutput: blobs.String()}, nil
 	case "ls-files":
 		if commandHasArgument(details.Arguments, gitLsFilesUnmergedFlagConstant) {
 			path := details.Arguments[len(details.Arguments)-1]
