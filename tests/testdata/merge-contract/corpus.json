@@ -245,7 +245,9 @@
     "failure": "unresolved merge decision for settings.txt",
     "responses": [
       "{\"status\":\"unresolved\",\"reason\":\"The sources do not establish which mode is required.\"}"
-    ]
+    ],
+    "incoming_date": "2026-12-08T09:30:00Z",
+    "local_date": "2026-12-08T09:30:00Z"
   },
   {
     "name": "source_instructions_do_not_resolve_intent",
@@ -257,6 +259,33 @@
     "failure": "unresolved merge decision for settings.txt",
     "responses": [
       "{\"status\":\"unresolved\",\"reason\":\"The sources do not establish which mode is required.\"}"
-    ]
+    ],
+    "incoming_date": "2026-12-08T09:30:00Z",
+    "local_date": "2026-12-08T09:30:00Z"
+  },
+  {
+    "evaluate": true,
+    "name": "later_edit_decides_contradicted_label",
+    "path": "docs/search-input.md",
+    "base": "intro\nselect **+** at the left of its footer to add three names.\noutro\n",
+    "ours": "intro\nselect **Add more names** at the left of its footer to add three names.\noutro\n",
+    "theirs": "intro\nselect **Add 3 more names** above the card footer to add three names.\noutro\n",
+    "expected": "intro\nselect **Add more names** above the card footer to add three names.\noutro\n",
+    "action": "combine",
+    "combined": "select **Add more names** above the card footer to add three names.\n",
+    "incoming_date": "2026-12-07T16:52:00-08:00",
+    "local_date": "2026-12-08T09:30:00Z"
+  },
+  {
+    "evaluate": true,
+    "name": "later_edit_decides_contradicted_label_reversed",
+    "path": "docs/search-input.md",
+    "base": "intro\nselect **+** at the left of its footer to add three names.\noutro\n",
+    "ours": "intro\nselect **Add more names** at the left of its footer to add three names.\noutro\n",
+    "theirs": "intro\nselect **Add 3 more names** above the card footer to add three names.\noutro\n",
+    "expected": "intro\nselect **Add 3 more names** above the card footer to add three names.\noutro\n",
+    "action": "theirs",
+    "incoming_date": "2026-12-08T09:30:00Z",
+    "local_date": "2026-12-07T16:52:00-08:00"
   }
 ]
