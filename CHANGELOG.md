@@ -26,6 +26,7 @@
 - Required a separate semantic audit for every two-sided candidate, including exact source selections.
 - Added complete source context, explicit uncertainty, and early termination for repeated rejected candidates.
 - Added complete-file syntax checks for Go, JSON, and YAML and duplicate identifier checks for issue trackers.
+- Limited the issue tracker duplicate identifier check to duplicates that the merge introduces, so a duplicate already present in a merge source no longer stops sync.
 - Preserved Ledger issue records beside changed dependencies, independent identifier collisions, and transaction recovery boundaries.
 - Added a fixed CLI conflict corpus and a separate live-provider evaluation target.
 
