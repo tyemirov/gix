@@ -171,6 +171,8 @@ Gix constructs a merge plan from exact BASE-to-OURS and BASE-to-THEIRS line chan
 
 Each decision records which source changes it retains, combines, or supersedes. Every candidate for a two-sided conflict requires a separate semantic audit. The audit uses the original sources and the recorded decisions. A rejection supplies a reason for repair. A repeated rejected candidate stops the operation.
 
+When both sides set the same property differently, the later edit decides that property. Gix supplies the edit time of each source change. A committed line has the author time of its commit. Uncommitted work has the modification time of its file, which Gix records before the sync changes the worktree. Every part of the earlier change that the later change does not decide stays. A missing or equal edit time gives no order. Gix restores the recorded modification times of unchanged files after rollback. See [Edit Times](docs/merge-conflicts.md#edit-times).
+
 Read context and edit scope are separate. Small files supply complete source snapshots. Large files supply complete affected issue records or surrounding lines. An ambiguous source location supplies the complete file. The model can request complete file context once. It can also report unresolved intent. These outcomes have distinct errors.
 
 Before staging, Gix parses complete Go, JSON, and YAML files and checks issue identifiers for duplicates. Before commit, Gix requires no unmerged paths and checks the staged index against both merge parents. A path passes when Git reports no new whitespace error relative to one parent. Syntax and source accounting do not prove semantic correctness.

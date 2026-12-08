@@ -155,6 +155,7 @@ func TestResolveRejectsCachedDiffCheckBeforeMergeCommit(t *testing.T) {
 		commitMessages: worktreeAdoptionCommitMessageOptions{
 			Client: &strictSyncChatClient{responses: []string{`{"status":"resolved","decisions":[{"id":"conflict-1","action":"ours","reason":"Selected source."}]}`, `{"status":"approved"}`}},
 		},
+		editEvidence: &mergeEditEvidence{workCommits: map[string]string{}},
 	}
 
 	conflictObserved, resolutionErr := service.Resolve(

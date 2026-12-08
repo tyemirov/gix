@@ -125,7 +125,7 @@ func TestMergePlanTerminatesExplicitOutcomesAndRepeatedCandidates(t *testing.T) 
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			client := &strictSyncChatClient{responses: fixture.responses}
-			service := mergeConflictResolutionService{repositoryPath: t.TempDir()}
+			service := mergeConflictResolutionService{repositoryPath: t.TempDir(), changeDater: undatedMergeChanges{}}
 			document := mergeConflictDocument{NonConflictingRegions: []string{"", ""}, ConflictRegions: []mergeConflictRegion{{Base: "base\n", BasePresent: true, Ours: "ours\n", Theirs: "theirs\n"}}}
 			_, err := service.resolvePlannedConflictRegion(context.Background(), client, mergeConflictResolutionOptions{}, mergeConflictFile{Path: "file.txt", Base: "base\n", Ours: "ours\n", Theirs: "theirs\n"}, document, 0, time.Second)
 			require.ErrorContains(t, err, fixture.expected)
@@ -137,7 +137,7 @@ func TestMergePlanTerminatesExplicitOutcomesAndRepeatedCandidates(t *testing.T) 
 func TestCanceledMergePlanningSkipsProvider(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	service := mergeConflictResolutionService{}
+	service := mergeConflictResolutionService{changeDater: undatedMergeChanges{}}
 	client := &strictSyncChatClient{}
 	document := mergeConflictDocument{
 		NonConflictingRegions: []string{"", ""},

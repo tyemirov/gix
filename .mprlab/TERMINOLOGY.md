@@ -141,6 +141,7 @@ Add repository-specific technical nouns below this line.
 - `conflict corpus`: Fixed source inputs and acceptance criteria for conflict evaluation.
 - `Git blob`: A Git object that contains file content.
 - `related context`: Read context from other tracked files for one conflict region.
+- `edit time`: The time of the latest edit of a source change: the commit author time, or the file modification time for uncommitted work.
 - `symbolic link`: A file that refers to another filesystem path.
 
 ## MPR Lab Technical Verbs

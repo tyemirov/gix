@@ -34,6 +34,8 @@ type mergeCorpusCase struct {
 	ReviewWindows       []string `json:"review_windows"`
 	ReviewRejection     string   `json:"review_rejection"`
 	Stash               bool     `json:"stash"`
+	IncomingDate        string   `json:"incoming_date"`
+	LocalDate           string   `json:"local_date"`
 }
 
 func TestSyncResolutionPlanCorpus(t *testing.T) {
@@ -64,6 +66,14 @@ func TestSyncResolutionPlanProviderEvaluation(t *testing.T) {
 	runMergeCorpus(t, cases, absolute)
 }
 
+// corpusDateArguments sets a commit author time when the case orders its edits.
+func corpusDateArguments(date string) []string {
+	if date == "" {
+		return nil
+	}
+	return []string{"--date", date}
+}
+
 func loadMergeCorpus(t *testing.T) []mergeCorpusCase {
 	var cases []mergeCorpusCase
 	require.NoError(t, json.Unmarshal([]byte(readTextFile(t, filepath.Join(integrationRepositoryRoot(t), "tests/testdata/merge-contract/corpus.json"))), &cases))
@@ -86,12 +96,12 @@ func runMergeCorpus(t *testing.T, cases []mergeCorpusCase, providerConfiguration
 			runGit(t, repository, "push", "-u", "origin", "master")
 			runGit(t, repository, "switch", "-c", "incoming")
 			require.NoError(t, os.WriteFile(path, []byte(record.Theirs), 0o644))
-			runGit(t, repository, "commit", "-am", "incoming")
+			runGit(t, repository, append([]string{"commit", "-am", "incoming"}, corpusDateArguments(record.IncomingDate)...)...)
 			runGit(t, repository, "push", "origin", "HEAD:master")
 			runGit(t, repository, "switch", "master")
 			require.NoError(t, os.WriteFile(path, []byte(record.Ours), 0o644))
 			if !record.Stash {
-				runGit(t, repository, "commit", "-am", "local")
+				runGit(t, repository, append([]string{"commit", "-am", "local"}, corpusDateArguments(record.LocalDate)...)...)
 			}
 			originalHead := runGit(t, repository, "rev-parse", "HEAD")
 			originalStatus := runGit(t, repository, "status", "--porcelain")

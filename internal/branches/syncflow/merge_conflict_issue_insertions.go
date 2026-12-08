@@ -10,6 +10,8 @@ var mergeConflictIssueHeader = regexp.MustCompile(`^- \[[ x!\-]\] \[([BIMFP][0-9
 type mergeConflictIssueInsertion struct {
 	ID      string
 	Content string
+	// Line is the record's line offset inside the parsed content.
+	Line int
 }
 
 type mergeConflictIssueInsertions struct {
@@ -20,14 +22,14 @@ type mergeConflictIssueInsertions struct {
 func parseMergeConflictIssueInsertions(content string) (mergeConflictIssueInsertions, bool) {
 	result := mergeConflictIssueInsertions{}
 	seen := map[string]bool{}
-	for _, line := range mergeConflictLines(content) {
+	for lineIndex, line := range mergeConflictLines(content) {
 		if header := mergeConflictIssueHeader.FindStringSubmatch(line); header != nil {
 			id := header[1]
 			if seen[id] {
 				return mergeConflictIssueInsertions{}, false
 			}
 			seen[id] = true
-			result.Entries = append(result.Entries, mergeConflictIssueInsertion{ID: id, Content: line})
+			result.Entries = append(result.Entries, mergeConflictIssueInsertion{ID: id, Content: line, Line: lineIndex})
 			continue
 		}
 		if len(result.Entries) == 0 {

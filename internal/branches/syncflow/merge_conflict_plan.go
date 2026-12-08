@@ -17,6 +17,10 @@ type mergeChange struct {
 	End    int    `json:"-"`
 	Before string `json:"before"`
 	After  string `json:"after"`
+	// SideLine is the line offset of After inside its side's conflict chunk.
+	SideLine int `json:"-"`
+	// EditedAt is the RFC 3339 time of the latest edit of After, when known.
+	EditedAt string `json:"edited_at,omitempty"`
 }
 
 type mergeDecisionBlock struct {
@@ -234,8 +238,10 @@ func buildMergeDecisionPlan(ctx context.Context, region mergeConflictRegion) (me
 				split = append(split, edit)
 			}
 		}
+		delta := 0
 		for index, edit := range split {
-			changes = append(changes, mergeChange{ID: fmt.Sprintf("%s-%d", side.name, index+1), Side: side.name, Start: edit.Start, End: edit.End, Before: strings.Join(base[edit.Start:edit.End], ""), After: edit.Replacement})
+			changes = append(changes, mergeChange{ID: fmt.Sprintf("%s-%d", side.name, index+1), Side: side.name, Start: edit.Start, End: edit.End, Before: strings.Join(base[edit.Start:edit.End], ""), After: edit.Replacement, SideLine: edit.Start + delta})
+			delta += len(mergeConflictLines(edit.Replacement)) - (edit.End - edit.Start)
 		}
 	}
 	sort.SliceStable(changes, func(left, right int) bool {
@@ -324,6 +330,7 @@ func buildMergeIssueDecisionPlan(region mergeConflictRegion) (mergeDecisionPlan,
 		return mergeDecisionPlan{}, false
 	}
 	records := map[string][3]string{}
+	lines := map[string][3]int{}
 	edges := map[string]map[string]bool{}
 	degrees := map[string]int{}
 	for stageIndex, stage := range stages {
@@ -331,6 +338,9 @@ func buildMergeIssueDecisionPlan(region mergeConflictRegion) (mergeDecisionPlan,
 			versions := records[entry.ID]
 			versions[stageIndex] = entry.Content
 			records[entry.ID] = versions
+			offsets := lines[entry.ID]
+			offsets[stageIndex] = entry.Line
+			lines[entry.ID] = offsets
 			if _, exists := degrees[entry.ID]; !exists {
 				degrees[entry.ID] = 0
 			}
@@ -375,7 +385,7 @@ func buildMergeIssueDecisionPlan(region mergeConflictRegion) (mergeDecisionPlan,
 		var changes []mergeChange
 		for index, side := range []string{mergeSideOurs, mergeSideTheirs} {
 			if versions[index+1] != versions[0] {
-				changes = append(changes, mergeChange{ID: side + "-" + id, Side: side, Before: versions[0], After: versions[index+1]})
+				changes = append(changes, mergeChange{ID: side + "-" + id, Side: side, Before: versions[0], After: versions[index+1], SideLine: lines[id][index+1]})
 			}
 		}
 		plan.appendGroup(versions[0], versions[1], versions[2], changes)

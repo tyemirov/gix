@@ -71,6 +71,10 @@ type mergeConflictResolutionService struct {
 	commitMessages  worktreeAdoptionCommitMessageOptions
 	reporter        mergeConflictResolutionReporter
 	resolvedSources map[string]mergeConflictFile
+	// editEvidence holds the strict-sync edit-time sources; Resolve requires it.
+	editEvidence *mergeEditEvidence
+	// changeDater dates the source changes of each planned region.
+	changeDater mergeChangeDater
 }
 
 type mergeConflictResolutionReporter func(level shared.EventLevel, code string, message string, details map[string]string)
@@ -136,6 +140,9 @@ func resolveMergeConflictOrError(ctx context.Context, environment *workflow.Envi
 			environment.ReportRepositoryEvent(repository, level, code, message, details)
 		},
 	}
+	if transaction, found := strictSyncTransactionFromContext(ctx); found {
+		service.editEvidence = transaction.editEvidence
+	}
 	conflictObserved, resolveErr := service.Resolve(ctx, mergeConflictResolutionOptions{
 		SourceReference: sourceReference,
 		TargetBranch:    targetBranch,
@@ -198,6 +205,11 @@ func (service mergeConflictResolutionService) Resolve(ctx context.Context, optio
 	if incomingParentErr != nil {
 		return true, service.normalizeResolutionError(ctx, incomingParentErr)
 	}
+	changeDater, changeDaterErr := service.newChangeDater(ctx, options, incomingParentCommit)
+	if changeDaterErr != nil {
+		return true, service.normalizeResolutionError(ctx, changeDaterErr)
+	}
+	service.changeDater = changeDater
 
 	var client llm.ChatClient
 	clientProvider := func() (llm.ChatClient, error) {

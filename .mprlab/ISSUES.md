@@ -2936,6 +2936,31 @@ Format: `- [ ] [B042] (P1) {I007} Title`
 
 ## Improvements
 
+- [x] [I027] (P1) Resolve contradicting conflict changes in favor of the later edit.
+  Goal:
+  Order two conflict changes that set the same property differently by their edit times.
+  Reported on December 8, 2026, after `gix sync` in NameSignal rolled back `docs/integrations/search-input.md`.
+  Both sides changed one button label, and the incoming side also moved the button.
+  The model returned unresolved because no evidence ordered the two labels.
+  Requirements:
+  - Supply `edited_at` for each source change when Gix can establish its edit time.
+  - Date committed lines by the author time of the commit that introduced them on that side.
+  - Date uncommitted work by the file modification time recorded before the sync changes the worktree.
+  - The later edit decides a contradicted property, and every other part of the earlier change stays.
+  - A missing or equal edit time gives no order.
+  - Restore the recorded modification times of unchanged files after rollback and stash restoration.
+  - Stop when a commit made during the sync is not registered work from Gix.
+  Validation:
+  The edit-time unit tests use real Git repositories for both sides, registered work, merge commits, deletions, renames, stash bases from another branch, later conflict regions, and quoted paths.
+  CLI tests cover uncommitted work, committed work, `--stash`, and rollback with restored modification times.
+  The two later-edit corpus cases contain the same text with opposite author times.
+  Live evaluation with the configured provider passed both later-edit cases and the two equal-time unresolved cases.
+  The unchanged `shorter_policy` case failed in two of three live runs before and after this change.
+  An independent review found one blocker and three other defects; each has a regression test.
+
+  Full local `make ci` passed on December 8, 2026.
+  Its integration suite completed in 257.057 seconds.
+
 - [x] [I026] (P1) Normalize governance and supply local runtime commands.
   Goal:
   Resolve the Governor findings for managed documents and local application commands.
