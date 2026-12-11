@@ -1207,6 +1207,8 @@ operations:
 	return configurationPath
 }
 
+const syncFixturePullRequestURL = "https://github.com/owner/project/pull/10"
+
 func syncMergedBranchGitHubStubScript() string {
 	return `#!/bin/sh
 printf '%s\n' "$*" >>"$GIX_SYNC_TEST_GH_LOG"
@@ -1413,7 +1415,7 @@ if [ "$1" = "pr" ] && [ "$2" = "create" ]; then
   if [ -n "$GIX_SYNC_TEST_OPERATION_LOG" ]; then
     printf 'gh-created --base %s --head %s\n' "$base" "$head" >>"$GIX_SYNC_TEST_OPERATION_LOG"
   fi
-  printf '%s\n' 'https://github.com/owner/project/pull/10'
+  printf '%s\n' '` + syncFixturePullRequestURL + `'
   exit 0
 fi
 

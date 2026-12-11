@@ -1685,6 +1685,9 @@ func (executor *recordingGitExecutor) ExecuteGit(_ context.Context, details exec
 
 func (executor *recordingGitExecutor) ExecuteGitHubCLI(_ context.Context, details execshell.CommandDetails) (execshell.ExecutionResult, error) {
 	executor.githubCommands = append(executor.githubCommands, details)
+	if len(details.Arguments) > 1 && details.Arguments[0] == "pr" && details.Arguments[1] == "create" {
+		return execshell.ExecutionResult{StandardOutput: "https://github.com/octocat/sample/pull/1\n"}, nil
+	}
 	return execshell.ExecutionResult{}, nil
 }
 

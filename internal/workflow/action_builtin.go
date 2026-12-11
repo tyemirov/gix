@@ -273,7 +273,8 @@ func (action pullRequestAction) Execute(ctx context.Context, execCtx *ExecutionC
 		Head:       execCtx.Plan.branchName,
 		Draft:      execCtx.Plan.pullRequest.draft,
 	}
-	return execCtx.Environment.GitHubClient.CreatePullRequest(ctx, options)
+	_, err := execCtx.Environment.GitHubClient.CreatePullRequest(ctx, options)
+	return err
 }
 
 type pullRequestOpenAction struct {

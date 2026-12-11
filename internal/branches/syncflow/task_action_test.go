@@ -161,10 +161,11 @@ type strictSyncGitExecutor struct {
 }
 
 const (
-	strictSyncTestDefaultBranch = "master"
-	strictSyncGitAbbrevRefFlag  = "--abbrev-ref"
-	strictSyncGitHeadReference  = "HEAD"
-	strictSyncGitTestCommit     = "0123456789abcdef0123456789abcdef01234567"
+	strictSyncTestDefaultBranch  = "master"
+	strictSyncGitAbbrevRefFlag   = "--abbrev-ref"
+	strictSyncGitHeadReference   = "HEAD"
+	strictSyncGitTestCommit      = "0123456789abcdef0123456789abcdef01234567"
+	strictSyncTestPullRequestURL = "https://github.com/owner/project/pull/10"
 )
 
 func (executor *strictSyncGitExecutor) ExecuteGit(_ context.Context, details execshell.CommandDetails) (execshell.ExecutionResult, error) {
@@ -509,6 +510,9 @@ func (executor *strictSyncGitHubExecutor) ExecuteGitHubCLI(_ context.Context, de
 	outputIndex := len(executor.commands) - 1
 	if outputIndex < len(executor.outputs) {
 		return execshell.ExecutionResult{StandardOutput: executor.outputs[outputIndex]}, nil
+	}
+	if len(details.Arguments) > 1 && details.Arguments[0] == "pr" && details.Arguments[1] == "create" {
+		return execshell.ExecutionResult{StandardOutput: strictSyncTestPullRequestURL + "\n"}, nil
 	}
 	if executor.output == "" && commandHasArgument(details.Arguments, "list") {
 		return execshell.ExecutionResult{StandardOutput: "[]"}, nil
@@ -2590,25 +2594,47 @@ func TestStrictSyncPushUpdatedRemote(testInstance *testing.T) {
 }
 
 func TestCreatePullRequestMarksStrictSyncPublished(testInstance *testing.T) {
-	githubExecutor := &strictSyncGitHubExecutor{}
-	githubClient, githubClientErr := githubcli.NewClient(githubExecutor)
-	require.NoError(testInstance, githubClientErr)
-	transaction := &strictSyncTransaction{}
-	ctx := withStrictSyncTransaction(context.Background(), transaction)
-	environment := &workflow.Environment{GitHubClient: githubClient}
+	for _, testCase := range []struct {
+		name     string
+		output   string
+		expected strictSyncReviewPublication
+	}{
+		{
+			name:   "valid_url",
+			output: strictSyncTestPullRequestURL + "\n",
+			expected: strictSyncReviewPublication{
+				status:                strictSyncPullRequestCreated,
+				createdPullRequestURL: strictSyncTestPullRequestURL,
+			},
+		},
+		{name: "invalid_url", output: "unexpected output\n", expected: strictSyncReviewPublication{status: strictSyncBranchPublished}},
+	} {
+		testInstance.Run(testCase.name, func(testInstance *testing.T) {
+			githubExecutor := &strictSyncGitHubExecutor{outputs: []string{testCase.output}}
+			githubClient, githubClientErr := githubcli.NewClient(githubExecutor)
+			require.NoError(testInstance, githubClientErr)
+			transaction := &strictSyncTransaction{}
+			ctx := withStrictSyncTransaction(context.Background(), transaction)
+			environment := &workflow.Environment{GitHubClient: githubClient}
 
-	publication, createErr := createPullRequest(ctx, environment, nil, githubcli.PullRequestCreateOptions{
-		Repository: "owner/repository",
-		Base:       strictSyncTestDefaultBranch,
-		Head:       "feature/review",
-		Title:      "Review",
-		Body:       "Body",
-	})
+			publication, createErr := createPullRequest(ctx, environment, nil, githubcli.PullRequestCreateOptions{
+				Repository: "owner/project",
+				Base:       strictSyncTestDefaultBranch,
+				Head:       "feature/review",
+				Title:      "Review",
+				Body:       "Body",
+			})
 
-	require.NoError(testInstance, createErr)
-	require.Equal(testInstance, strictSyncPullRequestCreated, publication)
-	require.True(testInstance, transaction.published)
-	require.Len(testInstance, githubExecutor.commands, 1)
+			if testCase.expected.createdPullRequestURL == "" {
+				require.ErrorAs(testInstance, createErr, new(githubcli.ResponseDecodingError))
+			} else {
+				require.NoError(testInstance, createErr)
+			}
+			require.Equal(testInstance, testCase.expected, publication)
+			require.True(testInstance, transaction.published)
+			require.Len(testInstance, githubExecutor.commands, 1)
+		})
+	}
 }
 
 func TestHandleBranchSwitchActionConfiguresTrackingRemoteWhenMissing(t *testing.T) {

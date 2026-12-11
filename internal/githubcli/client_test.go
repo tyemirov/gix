@@ -670,6 +670,7 @@ func TestClosePullRequest(testInstance *testing.T) {
 }
 
 func TestCreatePullRequest(testInstance *testing.T) {
+	const createdURL = "https://github.example.com/owner/example/pull/42"
 	testCases := []struct {
 		name        string
 		options     githubcli.PullRequestCreateOptions
@@ -679,8 +680,10 @@ func TestCreatePullRequest(testInstance *testing.T) {
 		verify      func(testInstance *testing.T, executor *stubGitHubExecutor)
 	}{
 		{
-			name:     testCreatePullRequestSuccessCaseNameConstant,
-			executor: &stubGitHubExecutor{},
+			name: testCreatePullRequestSuccessCaseNameConstant,
+			executor: &stubGitHubExecutor{executeFunc: func(context.Context, execshell.CommandDetails) (execshell.ExecutionResult, error) {
+				return execshell.ExecutionResult{StandardOutput: createdURL + "\n"}, nil
+			}},
 			options: githubcli.PullRequestCreateOptions{
 				Repository: testRepositoryIdentifierConstant,
 				Title:      testPullRequestTitleConstant,
@@ -731,6 +734,18 @@ func TestCreatePullRequest(testInstance *testing.T) {
 			expectError: true,
 			errorType:   githubcli.InvalidInputError{},
 		},
+		{
+			name:     "missing_create_url",
+			executor: &stubGitHubExecutor{},
+			options: githubcli.PullRequestCreateOptions{
+				Repository: testRepositoryIdentifierConstant,
+				Title:      testPullRequestTitleConstant,
+				Base:       testBaseBranchConstant,
+				Head:       testPullRequestHeadConstant,
+			},
+			expectError: true,
+			errorType:   githubcli.ResponseDecodingError{},
+		},
 	}
 
 	for _, testCase := range testCases {
@@ -738,12 +753,14 @@ func TestCreatePullRequest(testInstance *testing.T) {
 			client, creationError := githubcli.NewClient(testCase.executor)
 			require.NoError(testInstance, creationError)
 
-			executionError := client.CreatePullRequest(context.Background(), testCase.options)
+			pullRequestURL, executionError := client.CreatePullRequest(context.Background(), testCase.options)
 			if testCase.expectError {
 				require.Error(testInstance, executionError)
 				require.IsType(testInstance, testCase.errorType, executionError)
+				require.Empty(testInstance, pullRequestURL)
 			} else {
 				require.NoError(testInstance, executionError)
+				require.Equal(testInstance, createdURL, pullRequestURL)
 				if testCase.verify != nil {
 					testCase.verify(testInstance, testCase.executor)
 				}

@@ -70,6 +70,7 @@ const (
 	checkBranchProtectionOperationNameConstant = OperationName("CheckBranchProtection")
 	createPullRequestOperationNameConstant     = OperationName("CreatePullRequest")
 	pullRequestCreateInternalErrorDiagnostic   = "GraphQL: Something went wrong while executing your query"
+	pullRequestCreateInvalidURLMessage         = "expected a pull request web URL on standard output"
 	pullRequestListNullMessage                 = "pull request list is null"
 	pullRequestIdentityMissingMessage          = "incomplete pull request identity"
 	pullRequestSearchLimitMessage              = "pull request list reached the result limit before confirming absence"
@@ -411,30 +412,31 @@ func (client *Client) listPullRequests(executionContext context.Context, reposit
 	return pullRequests, nil
 }
 
-// CreatePullRequest opens a pull request using gh pr create.
-func (client *Client) CreatePullRequest(executionContext context.Context, options PullRequestCreateOptions) error {
+// CreatePullRequest opens a pull request using gh pr create and returns its web URL.
+// A ResponseDecodingError means the command succeeded but the URL was invalid or missing.
+func (client *Client) CreatePullRequest(executionContext context.Context, options PullRequestCreateOptions) (string, error) {
 	if client.executor == nil {
-		return ErrExecutorNotConfigured
+		return "", ErrExecutorNotConfigured
 	}
 
 	repositoryIdentifier := strings.TrimSpace(options.Repository)
 	if len(repositoryIdentifier) == 0 {
-		return InvalidInputError{FieldName: repositoryFieldNameConstant, Message: requiredValueMessageConstant}
+		return "", InvalidInputError{FieldName: repositoryFieldNameConstant, Message: requiredValueMessageConstant}
 	}
 
 	title := strings.TrimSpace(options.Title)
 	if len(title) == 0 {
-		return InvalidInputError{FieldName: titleFlagConstant, Message: requiredValueMessageConstant}
+		return "", InvalidInputError{FieldName: titleFlagConstant, Message: requiredValueMessageConstant}
 	}
 
 	head := strings.TrimSpace(options.Head)
 	if len(head) == 0 {
-		return InvalidInputError{FieldName: sourceBranchFieldNameConstant, Message: requiredValueMessageConstant}
+		return "", InvalidInputError{FieldName: sourceBranchFieldNameConstant, Message: requiredValueMessageConstant}
 	}
 
 	base := strings.TrimSpace(options.Base)
 	if len(base) == 0 {
-		return InvalidInputError{FieldName: baseBranchFieldNameConstant, Message: requiredValueMessageConstant}
+		return "", InvalidInputError{FieldName: baseBranchFieldNameConstant, Message: requiredValueMessageConstant}
 	}
 
 	arguments := []string{
@@ -460,12 +462,17 @@ func (client *Client) CreatePullRequest(executionContext context.Context, option
 		Arguments:              arguments,
 		GitHubTokenRequirement: githubauth.TokenRequired,
 	}
-	_, executionError := client.executor.ExecuteGitHubCLI(executionContext, commandDetails)
+	result, executionError := client.executor.ExecuteGitHubCLI(executionContext, commandDetails)
 	if executionError != nil {
-		return OperationError{Operation: createPullRequestOperationNameConstant, Cause: executionError}
+		return "", OperationError{Operation: createPullRequestOperationNameConstant, Cause: executionError}
 	}
 
-	return nil
+	pullRequestURL := strings.TrimSpace(result.StandardOutput)
+	parsedURL, parseError := url.ParseRequestURI(pullRequestURL)
+	if parseError != nil || parsedURL.Hostname() == "" || parsedURL.User != nil || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") {
+		return "", ResponseDecodingError{Operation: createPullRequestOperationNameConstant, Cause: errors.New(pullRequestCreateInvalidURLMessage)}
+	}
+	return parsedURL.String(), nil
 }
 
 // IsPullRequestCreateInternalError identifies the GitHub GraphQL response with an uncertain create outcome.
