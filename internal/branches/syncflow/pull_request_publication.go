@@ -19,9 +19,10 @@ const (
 )
 
 func createPullRequest(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, options githubcli.PullRequestCreateOptions) (strictSyncReviewPublication, error) {
+	branchPublication := strictSyncReviewPublication{status: strictSyncBranchPublished}
 	client := environment.GitHubClient
 	if client == nil {
-		return strictSyncBranchPublished, errors.New(strictSyncMissingGitHubClientMessage)
+		return branchPublication, errors.New(strictSyncMissingGitHubClientMessage)
 	}
 
 	var createErr error
@@ -29,13 +30,19 @@ func createPullRequest(ctx context.Context, environment *workflow.Environment, r
 		if ctx.Err() != nil {
 			break
 		}
-		attemptErr := client.CreatePullRequest(ctx, options)
+		pullRequestURL, attemptErr := client.CreatePullRequest(ctx, options)
 		if attemptErr == nil {
 			markStrictSyncPublished(ctx)
-			return strictSyncPullRequestCreated, nil
+			return strictSyncReviewPublication{status: strictSyncPullRequestCreated, createdPullRequestURL: pullRequestURL}, nil
+		}
+		// A successful create command has already published the review, even if its result cannot be decoded.
+		var responseErr githubcli.ResponseDecodingError
+		if errors.As(attemptErr, &responseErr) {
+			markStrictSyncPublished(ctx)
+			return branchPublication, errors.Join(createErr, attemptErr)
 		}
 		if attempt == 0 && !githubcli.IsPullRequestCreateInternalError(attemptErr) {
-			return strictSyncBranchPublished, attemptErr
+			return branchPublication, attemptErr
 		}
 		createErr = errors.Join(createErr, attemptErr)
 		if ctx.Err() != nil {
@@ -43,14 +50,14 @@ func createPullRequest(ctx context.Context, environment *workflow.Environment, r
 		}
 		pullRequest, lookupErr := client.FindOpenPullRequest(ctx, options.Repository, options.Base, options.Head)
 		if lookupErr != nil {
-			return strictSyncBranchPublished, errors.Join(createErr, fmt.Errorf(strictSyncPullRequestLookupError, options.Repository, options.Head, options.Base, lookupErr))
+			return branchPublication, errors.Join(createErr, fmt.Errorf(strictSyncPullRequestLookupError, options.Repository, options.Head, options.Base, lookupErr))
 		}
 		if pullRequest != nil {
 			markStrictSyncPublished(ctx)
 			environment.ReportRepositoryEvent(repository, shared.EventLevelInfo, shared.EventCodeSyncPullRequestConfirmed,
 				fmt.Sprintf(strictSyncPullRequestFoundMessage, pullRequest.Number, options.Head, options.Base),
 				map[string]string{"head": options.Head, "base": options.Base, "pull_request": strconv.Itoa(pullRequest.Number)})
-			return strictSyncPullRequestConfirmed, nil
+			return strictSyncReviewPublication{status: strictSyncPullRequestConfirmed}, nil
 		}
 		if attempt == 0 && ctx.Err() == nil {
 			environment.ReportRepositoryEvent(repository, shared.EventLevelWarn, shared.EventCodeSyncPullRequestRetry,
@@ -58,5 +65,5 @@ func createPullRequest(ctx context.Context, environment *workflow.Environment, r
 				map[string]string{"head": options.Head, "base": options.Base})
 		}
 	}
-	return strictSyncBranchPublished, errors.Join(createErr, context.Cause(ctx))
+	return branchPublication, errors.Join(createErr, context.Cause(ctx))
 }
