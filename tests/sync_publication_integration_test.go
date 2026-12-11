@@ -164,7 +164,7 @@ func TestSyncPullRequestCreateRecovery(t *testing.T) {
 				require.Contains(t, output, "confirmed open pull request #10")
 				require.NotContains(t, output, "(pull request created)")
 			} else {
-				require.Contains(t, output, "(pull request created)")
+				require.Contains(t, output, "→ "+reviewBranch+" (pull request created): "+syncFixturePullRequestURL+"\n")
 			}
 			if scenario.stash {
 				require.Equal(t, "staged work\n", runGit(t, fixture.repository, "show", ":pending.txt"))

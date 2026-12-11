@@ -37,7 +37,7 @@ func TestSyncExplicitBranchNamesHaveEqualBehavior(t *testing.T) {
 					require.Empty(t, log)
 					require.NotContains(t, output, "(pull request created)")
 				} else {
-					require.Contains(t, output, "(pull request created)")
+					require.Contains(t, output, "→ "+branch+" (pull request created): "+syncFixturePullRequestURL+"\n")
 					require.NotContains(t, output, "pull request skipped")
 					require.Contains(t, log, "created-pr --base base --head "+branch+" ")
 					require.Equal(t, base, strings.TrimSpace(runGit(t, fixture.remote, "rev-parse", defaultBranch)))
@@ -108,6 +108,7 @@ func TestSyncDefaultSelectionAndWorkStates(testInstance *testing.T) {
 			gitLog := readTextFile(testInstance, fixture.gitLog)
 			if scenario.implicit {
 				require.NotEqual(testInstance, scenario.branch, currentBranch)
+				require.Contains(testInstance, output, "→ "+currentBranch+" (pull request created): "+syncFixturePullRequestURL+"\n")
 				require.Contains(testInstance, githubLog, "created-pr --base "+scenario.branch+" --head "+currentBranch)
 				require.NotContains(testInstance, githubLog, "--draft")
 				require.Equal(testInstance, localBefore, strings.TrimSpace(runGit(testInstance, fixture.repository, "rev-parse", scenario.branch)))
