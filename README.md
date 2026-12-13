@@ -116,6 +116,11 @@ Default-branch status adds no other special behavior. Branch protection does not
 
 Sync pulls the latest remote changes, merges pending changes into the selected branch, commits the result, and pushes that branch. The selected branch stays active. `gix sync master`, `gix sync qqq`, and `gix sync wwww` use the same operation with different branch names.
 
+After a successful sync, `REPO_SWITCHED` shows the link to the open pull request for the branch where sync finished, even when nothing changed.
+The label is `pull request created` for a new pull request and `pull request` for an existing one.
+On the default branch or a branch without a pull request, the link opens the selected remote's repository.
+`CLONED` and `ATTACHED` also show the repository link.
+
 GitHub publication is secondary. If GitHub rejects the selected branch, sync keeps the local commits and selected branch.
 It reports that the remote did not receive the branch changes and returns a nonzero exit code.
 It suggests removal of branch protection or creation of a new pull request.
