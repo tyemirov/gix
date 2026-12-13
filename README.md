@@ -49,15 +49,15 @@ The runtime directory retains diagnostics in `server.log`.
 make deploy
 ```
 
-`make deploy` uses the installed `mprlab-gateway` command for CI, artifact preparation, publication, and deployment.
+`make deploy` uses the installed `fwd` command for CI, artifact preparation, publication, and deployment.
 The optional `release` and `publish` targets stop after their selected phase.
 Each target calls the Gateway v9 command with the same name: `release`, `publish`, or `deploy`.
 Each target supplies the application Git root through `--app-root`.
 
-Use `MPRLAB_GATEWAY_EXECUTABLE` to select an installed command by its absolute path.
+Use `FWD_EXECUTABLE` to select an installed command by its absolute path.
 If the command is unavailable, the target stops with an installation error.
-Gateway inventory and private config use `MPRLAB_GATEWAY_OPERATOR_ROOT`, which defaults to `$HOME/.config/mprlab-gateway`.
-Install the runtime with the [Gateway installation procedure](https://github.com/MarcoPoloResearchLab/mprlab-gateway/blob/master/docs/runtime-installation.md).
+Gateway inventory and private config use `FWD_OPERATOR_ROOT`, which defaults to `$HOME/.config/fwd`.
+Install the runtime with the [Gateway installation procedure](https://github.com/MarcoPoloResearchLab/fwd/blob/master/docs/runtime-installation.md).
 
 The [resource manifest](.mprlab/deploy/resources.yml) declares the release policy, five Go platforms, and the Pages site. Gateway calls `gix release next` with the declared policy. The CLI validates that policy and selects the next version without reading MPR Lab repository files.
 
@@ -875,8 +875,8 @@ Initial releases, CalVer selections, and same-source artifact successors do not 
 - Repository services accept domain types from `internal/repos/shared` (paths, owners, remotes, branches); CLI edges construct them so executors run without defensive validation.
 - Executor errors surface via the contextual catalog in `internal/repos/errors`, which prints `PLAN-*`, `*-DONE`, and `*-SKIP` banners through the shared reporter.
 - Confirmation prompts respect the `[a/N/y]` contract everywhere (uppercase `N` remains the default decline); passing `--yes` (or setting `assume_yes: true` in workflows) flips the shared confirmation policy to auto-accept, and selecting `a`/`all` at a prompt upgrades the remainder of the run to behave as if `--yes` had been provided (uppercase responses continue to work as well).
-- Use `make test-gateway` to validate the manifest through the installed Gateway v9 decoder.
-- Use `MPRLAB_GATEWAY_EXECUTABLE` to select the Gateway executable for this check.
+- Run `make test-gateway FWD_EXECUTABLE=/path/to/runtime/bin/fwd` to validate the manifest with an extracted release.
+- The check uses `--qualify-extracted-runtime` to supply local Ansible probes for each planning command.
 - Run `make ci` before submitting patches; it enforces formatting plus `go vet`, `staticcheck`, `ineffassign`, and the unit/integration test suites. At minimum, run `go run honnef.co/go/tools/cmd/staticcheck@master ./...` so lint blocks (SA1006, etc.) surface before you commit.
     - `mode: append-if-missing` preserves existing content and appends each missing line from `content`, making it ideal for `.gitignore` enforcement.
 
