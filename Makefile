@@ -44,7 +44,7 @@ test-slow:
 
 .PHONY: test-gateway
 test-gateway:
-	MPRLAB_GATEWAY_EXECUTABLE="$(MPRLAB_GATEWAY_EXECUTABLE)" go test -v -tags=gateway $(GO_TEST_FLAGS) ./tests -run '^TestLifecycleManifestUsesInstalledGateway$$'
+	FWD_EXECUTABLE="$(FWD_EXECUTABLE)" go test -v -tags=gateway $(GO_TEST_FLAGS) ./tests -run '^TestLifecycleManifestUsesExtractedGateway$$'
 
 .PHONY: test-sync
 test-sync:
@@ -70,18 +70,18 @@ license-rollout-plan:
 license-rollout-apply: build
 	timeout -k 350s -s SIGKILL 350s python3 "$(LICENSE_ROLLOUT_SCRIPT)" apply --manifest "$(LICENSE_ROLLOUT_MANIFEST)" --workflow "$(LICENSE_ROLLOUT_WORKFLOW)" --gix bin/gix
 
-MPRLAB_GATEWAY_EXECUTABLE ?= mprlab-gateway
+FWD_EXECUTABLE ?= fwd
 
 .PHONY: release publish deploy
 
 release publish deploy:
 	@application_root="$$(git rev-parse --show-toplevel)"; \
-	if ! command -v "$(MPRLAB_GATEWAY_EXECUTABLE)" >/dev/null 2>&1; then \
+	if ! command -v "$(FWD_EXECUTABLE)" >/dev/null 2>&1; then \
 		printf 'Gateway runtime is unavailable: %s. Install a released runtime and add its command directory to PATH.\n' \
-			"$(MPRLAB_GATEWAY_EXECUTABLE)" >&2; \
+			"$(FWD_EXECUTABLE)" >&2; \
 		exit 2; \
 	fi; \
-	exec "$(MPRLAB_GATEWAY_EXECUTABLE)" "$@" --app-root "$${application_root}"
+	exec "$(FWD_EXECUTABLE)" "$@" --app-root "$${application_root}"
 
 ci: check-format lint test-fast test-slow
 
