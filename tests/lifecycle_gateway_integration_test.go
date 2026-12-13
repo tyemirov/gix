@@ -38,21 +38,21 @@ func main() {
  if len(os.Args) < 2 { fmt.Fprintln(os.Stderr, "missing Gateway command"); os.Exit(2) }
  switch os.Args[1] {
  case "release", "publish", "deploy":
- default: fmt.Fprintf(os.Stderr, "unknown command %q for mprlab-gateway\n", os.Args[1]); os.Exit(2)
+ default: fmt.Fprintf(os.Stderr, "unknown command %q for fwd\n", os.Args[1]); os.Exit(2)
  }
  if err := json.NewEncoder(os.Stdout).Encode(os.Args[1:]); err != nil { panic(err) }
  fmt.Fprintln(os.Stderr, "gateway diagnostic")
  if os.Getenv("GATEWAY_TEST_FAIL") == "1" { os.Exit(19) }
 }
 `), 0o644))
-	executable := filepath.Join(installation, "mprlab-gateway")
+	executable := filepath.Join(installation, "fwd")
 	build := exec.Command("go", "build", "-o", executable, probeSource)
 	output, err = build.CombinedOutput()
 	require.NoError(t, err, string(output))
 	environment := []string{}
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
-		if name != "MPRLAB_GATEWAY_EXECUTABLE" && name != "MAKEFLAGS" && name != "MFLAGS" && name != "PATH" && name != "GATEWAY_TEST_FAIL" {
+		if name != "FWD_EXECUTABLE" && name != "MAKEFLAGS" && name != "MAKEOVERRIDES" && name != "MFLAGS" && name != "PATH" && name != "GATEWAY_TEST_FAIL" {
 			environment = append(environment, entry)
 		}
 	}
@@ -63,7 +63,7 @@ func main() {
 				for _, failure := range []string{"0", "1"} {
 					args := []string{"--no-print-directory", phase}
 					if selection != "" {
-						args = append(args, "MPRLAB_GATEWAY_EXECUTABLE="+selection)
+						args = append(args, "FWD_EXECUTABLE="+selection)
 					}
 					command := exec.Command("make", args...)
 					command.Dir = application
@@ -84,7 +84,7 @@ func main() {
 				}
 			}
 			missing := filepath.Join(workspace, "missing-gateway")
-			command := exec.Command("make", "--no-print-directory", phase, "MPRLAB_GATEWAY_EXECUTABLE="+missing)
+			command := exec.Command("make", "--no-print-directory", phase, "FWD_EXECUTABLE="+missing)
 			command.Dir = application
 			command.Env = environment
 			output, err := command.CombinedOutput()

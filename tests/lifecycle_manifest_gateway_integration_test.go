@@ -11,13 +11,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestLifecycleManifestUsesInstalledGateway(t *testing.T) {
-	gateway := os.Getenv("MPRLAB_GATEWAY_EXECUTABLE")
+func TestLifecycleManifestUsesExtractedGateway(t *testing.T) {
+	gateway := os.Getenv("FWD_EXECUTABLE")
 	if gateway == "" {
-		gateway = "mprlab-gateway"
+		gateway = "fwd"
 	}
 	executable, err := exec.LookPath(gateway)
-	require.NoError(t, err, "install Gateway v9 or set MPRLAB_GATEWAY_EXECUTABLE")
+	require.NoError(t, err, "set FWD_EXECUTABLE to the fwd command from an extracted release")
 	manifest, err := os.ReadFile(filepath.Join(releaseRepositoryRoot(t), ".mprlab", "deploy", "resources.yml"))
 	require.NoError(t, err)
 	workspace := t.TempDir()
@@ -57,7 +57,7 @@ func main() {
 	for _, phase := range []string{"release", "publish", "deploy"} {
 		t.Run(phase, func(t *testing.T) {
 			command := exec.Command(executable, "app-plan-"+phase, "--app-root", application,
-				"--operator-root", workspace, "--ansible-playbook", runner,
+				"--operator-root", workspace, "--qualify-extracted-runtime", "--ansible-playbook", runner,
 				"--ansible-inventory", inventory, "--ansible-inventory-bin", runner)
 			output, err := command.CombinedOutput()
 			var exitError *exec.ExitError
