@@ -506,9 +506,10 @@ func fetchStrictSyncRemoteDefaultBranch(ctx context.Context, executor shared.Git
 }
 
 type strictSyncCompletion struct {
-	BranchName            string
-	CreatedPullRequestURL string
-	Stashed               bool
+	BranchName    string
+	RepositoryURL string
+	Publication   strictSyncReviewPublication
+	Stashed       bool
 }
 
 func handleStrictSyncAction(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, options strictSyncOptions) (err error) {
@@ -599,12 +600,20 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 	if dirty && syncStatusEntriesHaveConflicts(statusEntries) {
 		return errors.New(strictSyncConflictWorktreeMessage)
 	}
+	remoteURL, remoteErr := environment.RepositoryManager.GetRemoteURL(ctx, repository.Path, remoteName)
+	if remoteErr != nil {
+		return fmt.Errorf("resolve repository for remote %q: %w", remoteName, remoteErr)
+	}
 	if branchName == defaultBranch {
 		if reviewBaseErr := gitrepo.RemoveBranchReviewBase(ctx, environment.GitExecutor, repository.Path, branchName); reviewBaseErr != nil {
 			return reviewBaseErr
 		}
-	} else if _, identifierErr := strictSyncRepositoryIdentifier(ctx, environment, repository, remoteName); identifierErr != nil {
+	} else if _, identifierErr := strictSyncGitHubIdentifier(remoteName, remoteURL); identifierErr != nil {
 		return identifierErr
+	}
+	repositoryURL, linkErr := syncRepositoryURL(remoteURL, repository.Path)
+	if linkErr != nil {
+		return fmt.Errorf("resolve repository link for remote %q: %w", remoteName, linkErr)
 	}
 	reviewBaseBranch := defaultBranch
 	stackPlan, stackPlanErr := planStrictSyncStack(ctx, environment, repository, strictSyncStackPlanningOptions{
@@ -675,6 +684,11 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 		return errors.New(strictSyncDirtyWorktreeTemplate)
 	}
 
+	completion := strictSyncCompletion{
+		BranchName:    branchName,
+		RepositoryURL: repositoryURL,
+		Stashed:       invocationStash != nil,
+	}
 	if branchName == defaultBranch && options.ResolutionSource != branchResolutionSourceExplicit {
 		hasWork := dirty
 		if !hasWork {
@@ -685,13 +699,13 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 			}
 		}
 		if !hasWork {
-			result, syncErr := syncBaseBranch(ctx, environment, repository, remoteName, defaultBranch, options.CommitMessages)
+			syncErr := syncBaseBranch(ctx, environment, repository, remoteName, defaultBranch, options.CommitMessages)
 			if syncErr != nil {
 				return syncErr
 			}
-			return completeStrictSync(ctx, environment, repository, transaction, invocationStash, options, strictSyncCompletion{BranchName: result.SyncedBranch, Stashed: invocationStash != nil})
+			return completeStrictSync(ctx, environment, repository, transaction, invocationStash, options, completion)
 		}
-		if _, identifierErr := strictSyncRepositoryIdentifier(ctx, environment, repository, remoteName); identifierErr != nil {
+		if _, identifierErr := strictSyncGitHubIdentifier(remoteName, remoteURL); identifierErr != nil {
 			return identifierErr
 		}
 		var generatedBranch string
@@ -709,6 +723,7 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 			return generatedErr
 		}
 		branchName = generatedBranch
+		completion.BranchName = branchName
 	}
 
 	if !parentPublished && !dirty {
@@ -784,10 +799,7 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 			if _, pushErr := publishStrictSyncBranch(ctx, environment, repository, remoteName, branchName, []string{gitPushSubcommandConstant, remoteName, branchName}); pushErr != nil {
 				return pushErr
 			}
-			return completeStrictSync(ctx, environment, repository, transaction, invocationStash, options, strictSyncCompletion{
-				BranchName: branchName,
-				Stashed:    invocationStash != nil,
-			})
+			return completeStrictSync(ctx, environment, repository, transaction, invocationStash, options, completion)
 		}
 	}
 
@@ -795,18 +807,15 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 		if syncErr := syncDeferredChildLocally(ctx, environment, repository, remoteName, branchName, reviewBaseBranch, options.CommitMessages); syncErr != nil {
 			return syncErr
 		}
-		return completeStrictSync(ctx, environment, repository, transaction, invocationStash, options, strictSyncCompletion{BranchName: branchName, Stashed: invocationStash != nil})
+		return completeStrictSync(ctx, environment, repository, transaction, invocationStash, options, completion)
 	}
 
 	if branchName == defaultBranch {
-		result, syncErr := syncBaseBranch(ctx, environment, repository, remoteName, defaultBranch, options.CommitMessages)
+		syncErr := syncBaseBranch(ctx, environment, repository, remoteName, defaultBranch, options.CommitMessages)
 		if syncErr != nil {
 			return syncErr
 		}
-		return completeStrictSync(ctx, environment, repository, transaction, invocationStash, options, strictSyncCompletion{
-			BranchName: result.SyncedBranch,
-			Stashed:    invocationStash != nil,
-		})
+		return completeStrictSync(ctx, environment, repository, transaction, invocationStash, options, completion)
 	}
 
 	pullRequestSyncResult, syncErr := syncPullRequestBranch(ctx, environment, repository, strictPullRequestBranchOptions{
@@ -822,15 +831,11 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 	if syncErr != nil {
 		return syncErr
 	}
-	reportBranchName := branchName
-	if strings.TrimSpace(pullRequestSyncResult.SyncedBranch) != "" {
-		reportBranchName = pullRequestSyncResult.SyncedBranch
+	if pullRequestSyncResult.SyncedBranch != "" {
+		completion.BranchName = pullRequestSyncResult.SyncedBranch
 	}
-	return completeStrictSync(ctx, environment, repository, transaction, invocationStash, options, strictSyncCompletion{
-		BranchName:            reportBranchName,
-		CreatedPullRequestURL: pullRequestSyncResult.CreatedPullRequestURL,
-		Stashed:               invocationStash != nil,
-	})
+	completion.Publication = pullRequestSyncResult.Publication
+	return completeStrictSync(ctx, environment, repository, transaction, invocationStash, options, completion)
 }
 
 func completeStrictSync(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, transaction *strictSyncTransaction, invocationStash *strictSyncStash, options strictSyncOptions, completion strictSyncCompletion) error {
@@ -882,12 +887,8 @@ type strictPullRequestBranchOptions struct {
 }
 
 type strictPullRequestBranchResult struct {
-	CreatedPullRequestURL string
-	SyncedBranch          string
-}
-
-type mergedPullRequestSyncResult struct {
 	SyncedBranch string
+	Publication  strictSyncReviewPublication
 }
 
 type strictSyncBranchTip struct {
@@ -898,8 +899,8 @@ type strictSyncBranchTip struct {
 }
 
 type strictSyncReviewPublication struct {
-	status                strictSyncReviewPublicationStatus
-	createdPullRequestURL string
+	status         strictSyncReviewPublicationStatus
+	pullRequestURL string
 }
 
 type strictSyncReviewPublicationStatus uint8
@@ -910,6 +911,8 @@ const (
 	strictSyncPullRequestCreated
 	strictSyncPullRequestConfirmed
 	strictSyncPullRequestCreatedSuffix = " (pull request created): "
+	strictSyncPullRequestOpenSuffix    = " (pull request): "
+	strictSyncRepositorySuffix         = " (repository): "
 	strictSyncEmptyReviewMessage       = "pull request skipped for %q: no file changes against review base %q"
 )
 
@@ -917,38 +920,37 @@ func (publication strictSyncReviewPublication) published() bool {
 	return publication.status != strictSyncReviewUnpublished
 }
 
-func syncBaseBranch(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, remoteName string, baseBranch string, commitMessages worktreeAdoptionCommitMessageOptions) (strictPullRequestBranchResult, error) {
-	result := strictPullRequestBranchResult{SyncedBranch: baseBranch}
+func syncBaseBranch(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, remoteName string, baseBranch string, commitMessages worktreeAdoptionCommitMessageOptions) error {
 	remoteReference := fmt.Sprintf("%s/%s", remoteName, baseBranch)
 	remoteExists, remoteExistsErr := remoteReferenceExists(ctx, environment.GitExecutor, repository.Path, remoteReference)
 	if remoteExistsErr != nil {
-		return result, remoteExistsErr
+		return remoteExistsErr
 	}
 	if !remoteExists {
-		return result, fmt.Errorf("remote base branch %q does not exist", remoteReference)
+		return fmt.Errorf("remote base branch %q does not exist", remoteReference)
 	}
 	localExists, localExistsErr := localBranchExists(ctx, environment.GitExecutor, repository.Path, baseBranch)
 	if localExistsErr != nil {
-		return result, localExistsErr
+		return localExistsErr
 	}
 	if !localExists {
-		return result, createStrictSyncTrackingBranch(ctx, environment.GitExecutor, repository.Path, remoteName, baseBranch)
+		return createStrictSyncTrackingBranch(ctx, environment.GitExecutor, repository.Path, remoteName, baseBranch)
 	}
 	if switchErr := switchToLocalOrRemoteBranchWithAdoption(ctx, environment, repository, remoteName, baseBranch, commitMessages); switchErr != nil {
-		return result, switchErr
+		return switchErr
 	}
 	aheadCount, aheadErr := commitCount(ctx, environment.GitExecutor, repository.Path, fmt.Sprintf("%s..%s", remoteReference, baseBranch))
 	if aheadErr != nil {
-		return result, aheadErr
+		return aheadErr
 	}
 	if aheadCount == 0 {
-		return result, fastForwardRemoteBranchIntoLocal(ctx, environment.GitExecutor, repository.Path, remoteName, baseBranch)
+		return fastForwardRemoteBranchIntoLocal(ctx, environment.GitExecutor, repository.Path, remoteName, baseBranch)
 	}
 	if mergeErr := mergeRemoteBranchIntoLocal(ctx, environment, repository, environment.GitExecutor, repository.Path, remoteName, baseBranch, commitMessages); mergeErr != nil {
-		return result, mergeErr
+		return mergeErr
 	}
 	_, pushErr := publishStrictSyncBranch(ctx, environment, repository, remoteName, baseBranch, []string{gitPushSubcommandConstant, remoteName, baseBranch})
-	return result, pushErr
+	return pushErr
 }
 
 func syncPullRequestBranch(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, options strictPullRequestBranchOptions) (strictPullRequestBranchResult, error) {
@@ -977,17 +979,21 @@ func syncPullRequestBranch(ctx context.Context, environment *workflow.Environmen
 				return strictPullRequestBranchResult{}, syncBaseBranchErr
 			}
 			if mergedSyncResult.SyncedBranch != "" {
-				return strictPullRequestBranchResult{SyncedBranch: mergedSyncResult.SyncedBranch}, nil
+				return mergedSyncResult, nil
 			}
 			publication, createPullRequestErr := syncExistingRemoteBranchWithoutPullRequest(ctx, environment, repository, repositoryIdentifier, options)
 			if createPullRequestErr != nil {
 				return strictPullRequestBranchResult{}, createPullRequestErr
 			}
-			return strictPullRequestBranchResult{CreatedPullRequestURL: publication.createdPullRequestURL}, nil
+			return strictPullRequestBranchResult{Publication: publication}, nil
 		}
 		pullRequestBaseBranch, pullRequestBaseBranchErr := openPullRequestBaseBranch(*openPullRequest, options.BranchName)
 		if pullRequestBaseBranchErr != nil {
 			return strictPullRequestBranchResult{}, pullRequestBaseBranchErr
+		}
+		publication, linkErr := openPullRequestPublication(*openPullRequest)
+		if linkErr != nil {
+			return strictPullRequestBranchResult{}, linkErr
 		}
 		if switchErr := switchToLocalOrRemoteBranchWithAdoption(ctx, environment, repository, options.RemoteName, options.BranchName, options.CommitMessages); switchErr != nil {
 			return strictPullRequestBranchResult{}, switchErr
@@ -1011,7 +1017,7 @@ func syncPullRequestBranch(ctx context.Context, environment *workflow.Environmen
 			return strictPullRequestBranchResult{}, mergeErr
 		}
 		_, pushErr := publishStrictSyncBranch(ctx, environment, repository, options.RemoteName, options.BranchName, []string{gitPushSubcommandConstant, options.RemoteName, options.BranchName})
-		return strictPullRequestBranchResult{}, pushErr
+		return strictPullRequestBranchResult{Publication: publication}, pushErr
 	}
 
 	localExists, localExistsErr := localBranchExists(ctx, environment.GitExecutor, repository.Path, options.BranchName)
@@ -1024,7 +1030,7 @@ func syncPullRequestBranch(ctx context.Context, environment *workflow.Environmen
 			return strictPullRequestBranchResult{}, syncBaseBranchErr
 		}
 		if mergedSyncResult.SyncedBranch != "" {
-			return strictPullRequestBranchResult{SyncedBranch: mergedSyncResult.SyncedBranch}, nil
+			return mergedSyncResult, nil
 		}
 		if switchErr := switchToLocalOrRemoteBranchWithAdoption(ctx, environment, repository, options.RemoteName, options.BranchName, options.CommitMessages); switchErr != nil {
 			return strictPullRequestBranchResult{}, switchErr
@@ -1036,7 +1042,7 @@ func syncPullRequestBranch(ctx context.Context, environment *workflow.Environmen
 		if pullRequestErr != nil {
 			return strictPullRequestBranchResult{}, pullRequestErr
 		}
-		return strictPullRequestBranchResult{CreatedPullRequestURL: publication.createdPullRequestURL}, nil
+		return strictPullRequestBranchResult{Publication: publication}, nil
 	}
 
 	baseReference := fmt.Sprintf("%s/%s", options.RemoteName, options.BaseBranch)
@@ -1057,7 +1063,7 @@ func syncPullRequestBranch(ctx context.Context, environment *workflow.Environmen
 	if pullRequestErr != nil {
 		return strictPullRequestBranchResult{}, pullRequestErr
 	}
-	return strictPullRequestBranchResult{CreatedPullRequestURL: publication.createdPullRequestURL}, nil
+	return strictPullRequestBranchResult{Publication: publication}, nil
 }
 
 func syncKnownMergedPullRequestBranch(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, repositoryIdentifier string, options strictPullRequestBranchOptions) (strictPullRequestBranchResult, error) {
@@ -1068,50 +1074,51 @@ func syncKnownMergedPullRequestBranch(ctx context.Context, environment *workflow
 	if options.BaseBranch == options.BranchName {
 		return strictPullRequestBranchResult{}, fmt.Errorf(strictSyncStackedReviewBaseCycleTemplate, options.BranchName)
 	}
-	syncedBranch, syncErr := resolveMergedPullRequestBaseTarget(ctx, environment, repository, repositoryIdentifier, options.RemoteName, options.BaseBranch, defaultBranch, map[string]struct{}{
+	target, syncErr := resolveMergedPullRequestBaseTarget(ctx, environment, repository, repositoryIdentifier, options.RemoteName, options.BaseBranch, defaultBranch, map[string]struct{}{
 		options.BranchName: {},
 	})
 	if syncErr != nil {
 		return strictPullRequestBranchResult{}, syncErr
 	}
-	syncBaseBranchConfirmed, confirmErr := confirmSyncBaseAfterMergedPullRequest(environment, options.BranchName, syncedBranch)
+	syncBaseBranchConfirmed, confirmErr := confirmSyncBaseAfterMergedPullRequest(environment, options.BranchName, target.SyncedBranch)
 	if confirmErr != nil {
 		return strictPullRequestBranchResult{}, confirmErr
 	}
 	if !syncBaseBranchConfirmed {
 		return strictPullRequestBranchResult{}, fmt.Errorf(strictSyncMissingPullRequestTemplate, options.BranchName)
 	}
-	return syncBaseBranch(ctx, environment, repository, options.RemoteName, syncedBranch, options.CommitMessages)
+	return target, syncBaseBranch(ctx, environment, repository, options.RemoteName, target.SyncedBranch, options.CommitMessages)
 }
 
-func resolveMergedPullRequestBaseTarget(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, repositoryIdentifier string, remoteName string, branchName string, defaultBranch string, visitedBranches map[string]struct{}) (string, error) {
+func resolveMergedPullRequestBaseTarget(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, repositoryIdentifier string, remoteName string, branchName string, defaultBranch string, visitedBranches map[string]struct{}) (strictPullRequestBranchResult, error) {
 	if _, visited := visitedBranches[branchName]; visited {
-		return "", fmt.Errorf(strictSyncStackedReviewBaseCycleTemplate, branchName)
+		return strictPullRequestBranchResult{}, fmt.Errorf(strictSyncStackedReviewBaseCycleTemplate, branchName)
 	}
 	visitedBranches[branchName] = struct{}{}
 	if branchName == defaultBranch {
-		return branchName, nil
+		return strictPullRequestBranchResult{SyncedBranch: branchName}, nil
 	}
 
 	openPullRequest, openPullRequestErr := openPullRequestForBranch(ctx, environment, repositoryIdentifier, branchName)
 	if openPullRequestErr != nil {
-		return "", openPullRequestErr
+		return strictPullRequestBranchResult{}, openPullRequestErr
 	}
 	if openPullRequest != nil {
 		if _, baseBranchErr := openPullRequestBaseBranch(*openPullRequest, branchName); baseBranchErr != nil {
-			return "", baseBranchErr
+			return strictPullRequestBranchResult{}, baseBranchErr
 		}
-		return branchName, nil
+		publication, linkErr := openPullRequestPublication(*openPullRequest)
+		return strictPullRequestBranchResult{SyncedBranch: branchName, Publication: publication}, linkErr
 	}
 
 	mergedPullRequest, mergedPullRequestErr := mergedPullRequestForCurrentBranchTip(ctx, environment, repository, repositoryIdentifier, remoteName, branchName)
 	if mergedPullRequestErr != nil {
-		return "", mergedPullRequestErr
+		return strictPullRequestBranchResult{}, mergedPullRequestErr
 	}
 	if mergedPullRequest != nil {
 		mergedBaseBranch, mergedBaseBranchErr := openPullRequestBaseBranch(*mergedPullRequest, branchName)
 		if mergedBaseBranchErr != nil {
-			return "", mergedBaseBranchErr
+			return strictPullRequestBranchResult{}, mergedBaseBranchErr
 		}
 		return resolveMergedPullRequestBaseTarget(ctx, environment, repository, repositoryIdentifier, remoteName, mergedBaseBranch, defaultBranch, visitedBranches)
 	}
@@ -1119,12 +1126,12 @@ func resolveMergedPullRequestBaseTarget(ctx context.Context, environment *workfl
 	baseReference := fmt.Sprintf("%s/%s", remoteName, branchName)
 	remoteBaseExists, remoteBaseExistsErr := remoteReferenceExists(ctx, environment.GitExecutor, repository.Path, baseReference)
 	if remoteBaseExistsErr != nil {
-		return "", remoteBaseExistsErr
+		return strictPullRequestBranchResult{}, remoteBaseExistsErr
 	}
 	if !remoteBaseExists {
-		return "", fmt.Errorf("remote base branch %q does not exist", baseReference)
+		return strictPullRequestBranchResult{}, fmt.Errorf("remote base branch %q does not exist", baseReference)
 	}
-	return branchName, nil
+	return strictPullRequestBranchResult{SyncedBranch: branchName}, nil
 }
 
 func syncExistingRemoteBranchWithoutPullRequest(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, repositoryIdentifier string, options strictPullRequestBranchOptions) (strictSyncReviewPublication, error) {
@@ -1163,24 +1170,20 @@ func referenceHasCommitsBeyondBase(ctx context.Context, executor shared.GitExecu
 	return aheadCount > 0, nil
 }
 
-func syncBaseBranchAfterMergedPullRequest(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, repositoryIdentifier string, options strictPullRequestBranchOptions) (mergedPullRequestSyncResult, error) {
+func syncBaseBranchAfterMergedPullRequest(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, repositoryIdentifier string, options strictPullRequestBranchOptions) (strictPullRequestBranchResult, error) {
 	mergedPullRequest, mergedPullRequestErr := mergedPullRequestForCurrentBranchTip(ctx, environment, repository, repositoryIdentifier, options.RemoteName, options.BranchName)
 	if mergedPullRequestErr != nil {
-		return mergedPullRequestSyncResult{}, mergedPullRequestErr
+		return strictPullRequestBranchResult{}, mergedPullRequestErr
 	}
 	if mergedPullRequest == nil {
-		return mergedPullRequestSyncResult{}, nil
+		return strictPullRequestBranchResult{}, nil
 	}
 	mergedBaseBranch, mergedBaseBranchErr := openPullRequestBaseBranch(*mergedPullRequest, options.BranchName)
 	if mergedBaseBranchErr != nil {
-		return mergedPullRequestSyncResult{}, mergedBaseBranchErr
+		return strictPullRequestBranchResult{}, mergedBaseBranchErr
 	}
 	options.BaseBranch = mergedBaseBranch
-	mergedResult, syncErr := syncKnownMergedPullRequestBranch(ctx, environment, repository, repositoryIdentifier, options)
-	if syncErr != nil {
-		return mergedPullRequestSyncResult{}, syncErr
-	}
-	return mergedPullRequestSyncResult{SyncedBranch: mergedResult.SyncedBranch}, nil
+	return syncKnownMergedPullRequestBranch(ctx, environment, repository, repositoryIdentifier, options)
 }
 
 func pushAndCreatePullRequest(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, repositoryIdentifier string, options strictPullRequestBranchOptions) (strictSyncReviewPublication, error) {
@@ -1313,7 +1316,7 @@ func pullRequestForBranchWithState(ctx context.Context, environment *workflow.En
 		return nil, pullRequestErr
 	}
 	for _, pullRequest := range pullRequests {
-		if strings.TrimSpace(pullRequest.HeadRefName) == branchName {
+		if strings.TrimSpace(pullRequest.HeadRefName) == branchName && !pullRequest.IsCrossRepository() {
 			matchedPullRequest := pullRequest
 			return &matchedPullRequest, nil
 		}
@@ -1569,7 +1572,11 @@ func strictSyncRepositoryIdentifier(ctx context.Context, environment *workflow.E
 	if remoteErr != nil {
 		return "", fmt.Errorf("resolve repository for remote %q: %w", remoteName, remoteErr)
 	}
-	remote, parseErr := gitrepo.ParseRemoteURL(result.StandardOutput)
+	return strictSyncGitHubIdentifier(remoteName, result.StandardOutput)
+}
+
+func strictSyncGitHubIdentifier(remoteName, remoteURL string) (string, error) {
+	remote, parseErr := gitrepo.ParseRemoteURL(remoteURL)
 	if parseErr != nil || !strings.EqualFold(remote.Host, "github.com") {
 		return "", fmt.Errorf("resolve repository for remote %q: %w", remoteName, errors.New(strictSyncMissingRepositoryMessage))
 	}
@@ -1625,7 +1632,7 @@ func commitCount(ctx context.Context, executor shared.GitExecutor, repositoryPat
 }
 
 func reportStrictSync(repository *workflow.RepositoryState, environment *workflow.Environment, completion strictSyncCompletion, source string) {
-	created := completion.CreatedPullRequestURL != ""
+	created := completion.Publication.status == strictSyncPullRequestCreated
 	details := map[string]string{
 		"branch":  completion.BranchName,
 		"source":  strings.TrimSpace(source),
@@ -1635,9 +1642,16 @@ func reportStrictSync(repository *workflow.RepositoryState, environment *workflo
 		details["stash"] = "true"
 	}
 	message := fmt.Sprintf("→ %s", completion.BranchName)
-	if created {
-		message += strictSyncPullRequestCreatedSuffix + completion.CreatedPullRequestURL
-		details["pull_request_url"] = completion.CreatedPullRequestURL
+	if pullRequestURL := completion.Publication.pullRequestURL; pullRequestURL != "" {
+		suffix := strictSyncPullRequestOpenSuffix
+		if created {
+			suffix = strictSyncPullRequestCreatedSuffix
+		}
+		message += suffix + pullRequestURL
+		details["pull_request_url"] = pullRequestURL
+	} else {
+		message += strictSyncRepositorySuffix + completion.RepositoryURL
+		details["repository_url"] = completion.RepositoryURL
 	}
 	environment.ReportRepositoryEvent(repository, shared.EventLevelInfo, shared.EventCodeRepoSwitched, message, details)
 	if environment.Output != nil {

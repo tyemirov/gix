@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"github.com/tyemirov/gix/internal/execshell"
 	"github.com/tyemirov/gix/internal/utils"
 	flagutils "github.com/tyemirov/gix/internal/utils/flags"
 	"github.com/tyemirov/gix/internal/workflow"
@@ -336,7 +337,47 @@ func TestCommandRemoteTargetClonesIntoEmptyDirectory(t *testing.T) {
 	require.Len(t, executor.recorded, 2)
 	require.Equal(t, []string{"rev-parse", "--is-inside-work-tree"}, executor.recorded[0].Arguments)
 	require.Equal(t, []string{"clone", "https://github.com/owner/project.git", "."}, executor.recorded[1].Arguments)
-	require.Contains(t, output.String(), "CLONED: https://github.com/owner/project.git")
+	require.Equal(t, "CLONED: https://github.com/owner/project\n", output.String())
+}
+
+func TestCommandRemoteTargetShowsRepositoryLinkWhenAttached(t *testing.T) {
+	const remote = "git@github.com:owner/project.git"
+	executor := &stubGitExecutor{responses: []stubGitResponse{
+		{result: execshell.ExecutionResult{StandardOutput: "true\n"}},
+		{result: execshell.ExecutionResult{StandardOutput: remote + "\n"}},
+	}}
+	command := &cobra.Command{}
+	command.SetContext(context.Background())
+	output := &strings.Builder{}
+	command.SetOut(output)
+	require.NoError(t, syncRemoteTarget(command, executor, remote))
+	require.Equal(t, "ATTACHED: https://github.com/owner/project\n", output.String())
+}
+
+func TestSyncRepositoryURL(t *testing.T) {
+	for _, test := range []struct{ remote, want string }{
+		{"ssh://git@github.com:22/owner/project.git", "https://github.com/owner/project"},
+		{"https://user@example.com:8443/team/project.git/?query=1#section", "https://example.com:8443/team/project"},
+		{"../local repo.git", "file:///workspace/local%20repo.git"},
+		{"file:///workspace/project.git", "file:///workspace/project.git"},
+	} {
+		t.Run(test.remote, func(t *testing.T) {
+			link, err := syncRepositoryURL(test.remote, "/workspace/project")
+			require.NoError(t, err)
+			require.Equal(t, test.want, link)
+		})
+	}
+}
+
+func TestSyncLocalRepositoryURL(t *testing.T) {
+	for _, test := range []struct{ path, want string }{
+		{"C:/repos/project.git", "file:///C:/repos/project.git"},
+		{"//server/share/local repo.git", "file://server/share/local%20repo.git"},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			require.Equal(t, test.want, syncLocalRepositoryURL(test.path))
+		})
+	}
 }
 
 func TestCommandRejectsConflictingRecoveryFlags(t *testing.T) {

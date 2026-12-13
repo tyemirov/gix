@@ -18,6 +18,14 @@ const (
 	strictSyncPullRequestLookupError    = "verify open pull request in %s from %q into %q: %w"
 )
 
+func openPullRequestPublication(pullRequest githubcli.PullRequest) (strictSyncReviewPublication, error) {
+	link, err := pullRequest.WebURL()
+	if err != nil {
+		return strictSyncReviewPublication{}, fmt.Errorf("read link for pull request #%d: %w", pullRequest.Number, err)
+	}
+	return strictSyncReviewPublication{status: strictSyncPullRequestConfirmed, pullRequestURL: link}, nil
+}
+
 func createPullRequest(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, options githubcli.PullRequestCreateOptions) (strictSyncReviewPublication, error) {
 	branchPublication := strictSyncReviewPublication{status: strictSyncBranchPublished}
 	client := environment.GitHubClient
@@ -33,7 +41,7 @@ func createPullRequest(ctx context.Context, environment *workflow.Environment, r
 		pullRequestURL, attemptErr := client.CreatePullRequest(ctx, options)
 		if attemptErr == nil {
 			markStrictSyncPublished(ctx)
-			return strictSyncReviewPublication{status: strictSyncPullRequestCreated, createdPullRequestURL: pullRequestURL}, nil
+			return strictSyncReviewPublication{status: strictSyncPullRequestCreated, pullRequestURL: pullRequestURL}, nil
 		}
 		// A successful create command has already published the review, even if its result cannot be decoded.
 		var responseErr githubcli.ResponseDecodingError
@@ -57,7 +65,7 @@ func createPullRequest(ctx context.Context, environment *workflow.Environment, r
 			environment.ReportRepositoryEvent(repository, shared.EventLevelInfo, shared.EventCodeSyncPullRequestConfirmed,
 				fmt.Sprintf(strictSyncPullRequestFoundMessage, pullRequest.Number, options.Head, options.Base),
 				map[string]string{"head": options.Head, "base": options.Base, "pull_request": strconv.Itoa(pullRequest.Number)})
-			return strictSyncReviewPublication{status: strictSyncPullRequestConfirmed}, nil
+			return openPullRequestPublication(*pullRequest)
 		}
 		if attempt == 0 && ctx.Err() == nil {
 			environment.ReportRepositoryEvent(repository, shared.EventLevelWarn, shared.EventCodeSyncPullRequestRetry,

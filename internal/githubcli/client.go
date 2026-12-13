@@ -46,7 +46,7 @@ const (
 	requiredValueMessageConstant               = "value required"
 	executorNotConfiguredMessageConstant       = "github cli executor not configured"
 	pullRequestLimitDefaultValueConstant       = 100
-	pullRequestJSONFieldsConstant              = "number,title,headRefName,headRefOid,headRepository,baseRefName,isCrossRepository"
+	pullRequestJSONFieldsConstant              = "number,title,headRefName,headRefOid,headRepository,baseRefName,isCrossRepository,url"
 	repoViewJSONFieldsConstant                 = "defaultBranchRef,nameWithOwner,description,isInOrganization"
 	operationErrorMessageTemplateConstant      = "%s operation failed"
 	operationErrorWithCauseTemplateConstant    = "%s operation failed: %s"
@@ -70,7 +70,7 @@ const (
 	checkBranchProtectionOperationNameConstant = OperationName("CheckBranchProtection")
 	createPullRequestOperationNameConstant     = OperationName("CreatePullRequest")
 	pullRequestCreateInternalErrorDiagnostic   = "GraphQL: Something went wrong while executing your query"
-	pullRequestCreateInvalidURLMessage         = "expected a pull request web URL on standard output"
+	pullRequestInvalidURLMessage               = "expected a pull request web URL on standard output"
 	pullRequestListNullMessage                 = "pull request list is null"
 	pullRequestIdentityMissingMessage          = "incomplete pull request identity"
 	pullRequestSearchLimitMessage              = "pull request list reached the result limit before confirming absence"
@@ -109,12 +109,23 @@ type RepositoryMetadata struct {
 // PullRequest represents minimal PR details returned by GitHub CLI.
 type PullRequest struct {
 	Number                      int
+	webURL                      string
 	Title                       string
 	HeadRefName                 string
 	HeadRefOID                  string
 	HeadRepositoryNameWithOwner string
 	BaseRefName                 string
 	isCrossRepository           *bool
+}
+
+// WebURL returns the browser link reported by GitHub for this pull request.
+func (pullRequest PullRequest) WebURL() (string, error) {
+	return parsePullRequestWebURL(pullRequest.webURL, listPullRequestsOperationNameConstant)
+}
+
+// IsCrossRepository reports whether GitHub identifies the head as belonging to another repository.
+func (pullRequest PullRequest) IsCrossRepository() bool {
+	return pullRequest.isCrossRepository != nil && *pullRequest.isCrossRepository
 }
 
 // PullRequestListOptions configures ListPullRequests queries.
@@ -305,7 +316,7 @@ func (client *Client) FindOpenPullRequest(executionContext context.Context, repo
 	}
 	incompleteCandidate := false
 	for _, pullRequest := range pullRequests {
-		if pullRequest.isCrossRepository != nil && *pullRequest.isCrossRepository {
+		if pullRequest.IsCrossRepository() {
 			continue
 		}
 		headMissing := strings.TrimSpace(pullRequest.HeadRefName) == ""
@@ -378,6 +389,7 @@ func (client *Client) listPullRequests(executionContext context.Context, reposit
 
 	var response []struct {
 		Number         int    `json:"number"`
+		URL            string `json:"url"`
 		Title          string `json:"title"`
 		HeadRefName    string `json:"headRefName"`
 		HeadRefOID     string `json:"headRefOid"`
@@ -400,6 +412,7 @@ func (client *Client) listPullRequests(executionContext context.Context, reposit
 	for _, pullRequestEntry := range response {
 		pullRequests = append(pullRequests, PullRequest{
 			Number:                      pullRequestEntry.Number,
+			webURL:                      pullRequestEntry.URL,
 			Title:                       pullRequestEntry.Title,
 			HeadRefName:                 pullRequestEntry.HeadRefName,
 			HeadRefOID:                  pullRequestEntry.HeadRefOID,
@@ -467,10 +480,13 @@ func (client *Client) CreatePullRequest(executionContext context.Context, option
 		return "", OperationError{Operation: createPullRequestOperationNameConstant, Cause: executionError}
 	}
 
-	pullRequestURL := strings.TrimSpace(result.StandardOutput)
-	parsedURL, parseError := url.ParseRequestURI(pullRequestURL)
+	return parsePullRequestWebURL(result.StandardOutput, createPullRequestOperationNameConstant)
+}
+
+func parsePullRequestWebURL(raw string, operation OperationName) (string, error) {
+	parsedURL, parseError := url.ParseRequestURI(strings.TrimSpace(raw))
 	if parseError != nil || parsedURL.Hostname() == "" || parsedURL.User != nil || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") {
-		return "", ResponseDecodingError{Operation: createPullRequestOperationNameConstant, Cause: errors.New(pullRequestCreateInvalidURLMessage)}
+		return "", ResponseDecodingError{Operation: operation, Cause: errors.New(pullRequestInvalidURLMessage)}
 	}
 	return parsedURL.String(), nil
 }

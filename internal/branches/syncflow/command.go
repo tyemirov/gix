@@ -3,7 +3,9 @@ package syncflow
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -298,6 +300,10 @@ func syncRemoteTarget(command *cobra.Command, executor shared.GitExecutor, remot
 	if err != nil {
 		return err
 	}
+	repositoryURL, linkErr := syncRepositoryURL(remoteURL, workingDirectory)
+	if linkErr != nil {
+		return linkErr
+	}
 
 	insideWorktree := false
 	result, worktreeErr := executor.ExecuteGit(command.Context(), execshellDetails([]string{"rev-parse", "--is-inside-work-tree"}, workingDirectory))
@@ -314,7 +320,7 @@ func syncRemoteTarget(command *cobra.Command, executor shared.GitExecutor, remot
 		if normalizeRemoteURL(originURL) != normalizeRemoteURL(remoteURL) {
 			return fmt.Errorf(remoteTargetMismatchTemplate, originURL, remoteURL)
 		}
-		fmt.Fprintf(command.OutOrStdout(), remoteTargetAttachedTemplate, remoteURL)
+		fmt.Fprintf(command.OutOrStdout(), remoteTargetAttachedTemplate, repositoryURL)
 		return nil
 	}
 
@@ -328,8 +334,48 @@ func syncRemoteTarget(command *cobra.Command, executor shared.GitExecutor, remot
 	if _, cloneErr := executor.ExecuteGit(command.Context(), execshellDetails([]string{"clone", remoteURL, "."}, workingDirectory)); cloneErr != nil {
 		return cloneErr
 	}
-	fmt.Fprintf(command.OutOrStdout(), remoteTargetClonedTemplate, remoteURL)
+	fmt.Fprintf(command.OutOrStdout(), remoteTargetClonedTemplate, repositoryURL)
 	return nil
+}
+
+// syncRepositoryURL converts the selected Git transport to a link suitable for display.
+func syncRepositoryURL(remote, directory string) (string, error) {
+	remote = strings.TrimSpace(remote)
+	if !strings.Contains(remote, "://") {
+		host, path, scp := strings.Cut(remote, ":")
+		if scp && !strings.Contains(host, "/") && filepath.VolumeName(remote) == "" {
+			remote = "ssh://" + host + "/" + strings.TrimPrefix(path, "/")
+		} else {
+			if !filepath.IsAbs(remote) {
+				remote = filepath.Join(directory, remote)
+			}
+			return syncLocalRepositoryURL(filepath.ToSlash(remote)), nil
+		}
+	}
+	link, err := url.Parse(remote)
+	if err != nil {
+		return "", errors.New("invalid repository link")
+	}
+	link.User = nil
+	link.RawQuery = ""
+	link.ForceQuery = false
+	link.Fragment = ""
+	if link.Scheme != "file" {
+		if link.Scheme == "ssh" || link.Scheme == "git" {
+			link.Scheme = "https"
+			link.Host = strings.TrimSuffix(link.Host, ":"+link.Port())
+		}
+		link.Path = strings.TrimSuffix(strings.TrimRight(link.Path, "/"), ".git")
+	}
+	return link.String(), nil
+}
+
+func syncLocalRepositoryURL(slashPath string) string {
+	var host string
+	if networkPath, networkShare := strings.CutPrefix(slashPath, "//"); networkShare {
+		host, slashPath, _ = strings.Cut(networkPath, "/")
+	}
+	return (&url.URL{Scheme: "file", Host: host, Path: "/" + strings.TrimPrefix(slashPath, "/")}).String()
 }
 
 func normalizeRemoteURL(raw string) string {
