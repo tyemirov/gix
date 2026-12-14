@@ -316,7 +316,7 @@ func TestCommandRemoteTargetClonesIntoEmptyDirectory(t *testing.T) {
 		require.NoError(t, os.Chdir(originalWorkingDirectory))
 	})
 
-	executor := &stubGitExecutor{}
+	executor := &stubGitExecutor{responses: []stubGitResponse{{err: errors.New("not a git repository")}}}
 	builder := CommandBuilder{
 		LoggerProvider: func() *zap.Logger { return zap.NewNop() },
 		ConfigurationProvider: func() CommandConfiguration {
@@ -335,7 +335,7 @@ func TestCommandRemoteTargetClonesIntoEmptyDirectory(t *testing.T) {
 
 	require.NoError(t, command.RunE(command, []string{"https://github.com/owner/project.git"}))
 	require.Len(t, executor.recorded, 2)
-	require.Equal(t, []string{"rev-parse", "--is-inside-work-tree"}, executor.recorded[0].Arguments)
+	require.Equal(t, []string{"rev-parse", "--show-toplevel"}, executor.recorded[0].Arguments)
 	require.Equal(t, []string{"clone", "https://github.com/owner/project.git", "."}, executor.recorded[1].Arguments)
 	require.Equal(t, "CLONED: https://github.com/owner/project\n", output.String())
 }
@@ -343,23 +343,31 @@ func TestCommandRemoteTargetClonesIntoEmptyDirectory(t *testing.T) {
 func TestCommandRemoteTargetShowsRepositoryLinkWhenAttached(t *testing.T) {
 	const remote = "git@github.com:owner/project.git"
 	executor := &stubGitExecutor{responses: []stubGitResponse{
-		{result: execshell.ExecutionResult{StandardOutput: "true\n"}},
+		{result: execshell.ExecutionResult{StandardOutput: "/workspace/project\n"}},
 		{result: execshell.ExecutionResult{StandardOutput: remote + "\n"}},
 	}}
 	command := &cobra.Command{}
 	command.SetContext(context.Background())
 	output := &strings.Builder{}
 	command.SetOut(output)
-	require.NoError(t, syncRemoteTarget(command, executor, remote))
+	require.NoError(t, syncRemoteTarget(command, executor, "https://github.com/OWNER/project"))
 	require.Equal(t, "ATTACHED: https://github.com/owner/project\n", output.String())
 }
 
 func TestSyncRepositoryURL(t *testing.T) {
 	for _, test := range []struct{ remote, want string }{
 		{"ssh://git@github.com:22/owner/project.git", "https://github.com/owner/project"},
+		{"git@[::1]:team/project.git", "https://[::1]/team/project"},
+		{"[2001:db8::1]:/team/project.git", "https://[2001:db8::1]/team/project"},
+		{"git@[fe80::1%en0]:team/project.git", "https://[fe80::1%25en0]/team/project"},
+		{"git@host:team/issue#20?100%Project.git", "https://host/team/issue%2320%3F100%25Project"},
+		{"git@host:team/one%20two.git", "https://host/team/one%2520two"},
 		{"https://user@example.com:8443/team/project.git/?query=1#section", "https://example.com:8443/team/project"},
 		{"../local repo.git", "file:///workspace/local%20repo.git"},
 		{"file:///workspace/project.git", "file:///workspace/project.git"},
+		{"file:///tmp/issue#20.git", "file:///tmp/issue%2320.git"},
+		{"file:///tmp/100%Project.git", "file:///tmp/100%25Project.git"},
+		{"file://server/share/A%20B?100%Project.git", "file://server/share/A%20B%3F100%25Project.git"},
 	} {
 		t.Run(test.remote, func(t *testing.T) {
 			link, err := syncRepositoryURL(test.remote, "/workspace/project")
