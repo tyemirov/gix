@@ -19,7 +19,8 @@ import (
 const (
 	syncMergedBranchIntegrationTimeout          = 20 * time.Second
 	syncMergedBranchOwnerRepository             = "owner/project"
-	syncMergedBranchRemoteURL                   = "https://github.com/" + syncMergedBranchOwnerRepository + ".git"
+	syncFixtureRepositoryURL                    = "https://github.com/" + syncMergedBranchOwnerRepository
+	syncMergedBranchRemoteURL                   = syncFixtureRepositoryURL + ".git"
 	syncMergedBranchGitLogVariable              = "GIX_SYNC_TEST_GIT_LOG"
 	syncMergedBranchGitHubLogVariable           = "GIX_SYNC_TEST_GH_LOG"
 	syncMergedBranchOperationLogVariable        = "GIX_SYNC_TEST_OPERATION_LOG"
@@ -360,6 +361,11 @@ func TestSyncTransitivelyMergedBranchWithUnchangedMergeTip(testInstance *testing
 			require.Contains(testInstance, output, "Sync "+scenario.target+" instead?")
 			require.Equal(testInstance, 1, strings.Count(output, "instead?"))
 			require.Contains(testInstance, output, fmt.Sprintf("SYNCED: %s (%s)", fixture.RepositoryPath, scenario.target))
+			if scenario.openParent {
+				require.Contains(testInstance, output, "→ "+scenario.target+" (pull request): "+syncFixturePullRequestURL+"\n")
+			} else {
+				require.Contains(testInstance, output, "→ "+scenario.target+" (repository): "+syncFixtureRepositoryURL+"\n")
+			}
 			require.Equal(testInstance, scenario.target, strings.TrimSpace(runGit(testInstance, fixture.RepositoryPath, "branch", "--show-current")))
 			require.Empty(testInstance, runGit(testInstance, fixture.RepositoryPath, "status", "--porcelain"))
 			require.Equal(testInstance, "child review\n", readTextFile(testInstance, filepath.Join(fixture.RepositoryPath, "child.txt")))
@@ -1207,7 +1213,7 @@ operations:
 	return configurationPath
 }
 
-const syncFixturePullRequestURL = "https://github.com/owner/project/pull/10"
+const syncFixturePullRequestURL = syncFixtureRepositoryURL + "/pull/10"
 
 func syncMergedBranchGitHubStubScript() string {
 	return `#!/bin/sh
@@ -1264,11 +1270,16 @@ find_pull_request_marker() {
 }
 
 if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
+  repo=""
   state=""
   base=""
   head=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      --repo)
+        repo="$2"
+        shift
+        ;;
       --state)
         state="$2"
         shift
@@ -1332,7 +1343,7 @@ if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
       base="$(printf '%s\n' "$created_pull_request" | sed -n 's/.*--base \([^ ]*\) --head.*/\1/p')"
       head_oid="$(printf '%s\n' "$created_pull_request" | sed -n 's/.*--oid \([^ ]*\).*/\1/p')"
       head_repo="$(printf '%s\n' "$created_pull_request" | sed -n 's/.*--repo \([^ ]*\).*/\1/p')"
-      printf '[{"number":10,"title":"Open","headRefName":"%s","headRefOid":"%s","baseRefName":"%s","headRepository":{"nameWithOwner":"%s"},"isCrossRepository":false}]\n' "$head" "$head_oid" "$base" "$head_repo"
+      printf '[{"number":10,"url":"https://github.com/%s/pull/10","title":"Open","headRefName":"%s","headRefOid":"%s","baseRefName":"%s","headRepository":{"nameWithOwner":"%s"},"isCrossRepository":false}]\n' "$repo" "$head" "$head_oid" "$base" "$head_repo"
       exit 0
     fi
     printf '%s\n' '[]'
@@ -1415,7 +1426,7 @@ if [ "$1" = "pr" ] && [ "$2" = "create" ]; then
   if [ -n "$GIX_SYNC_TEST_OPERATION_LOG" ]; then
     printf 'gh-created --base %s --head %s\n' "$base" "$head" >>"$GIX_SYNC_TEST_OPERATION_LOG"
   fi
-  printf '%s\n' '` + syncFixturePullRequestURL + `'
+  printf 'https://github.com/%s/pull/10\n' "$repo"
   exit 0
 fi
 

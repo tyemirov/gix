@@ -155,7 +155,8 @@ func reconcileStrictSyncReviewBase(ctx context.Context, environment *workflow.En
 	if baseErr != nil {
 		return "", baseErr
 	}
-	return resolveMergedPullRequestBaseTarget(ctx, environment, repository, identifier, remoteName, base, defaultBranch, map[string]struct{}{childBranch: {}, parentBranch: {}})
+	target, targetErr := resolveMergedPullRequestBaseTarget(ctx, environment, repository, identifier, remoteName, base, defaultBranch, map[string]struct{}{childBranch: {}, parentBranch: {}})
+	return target.SyncedBranch, targetErr
 }
 
 func recordStrictSyncStackReviewBase(ctx context.Context, executor shared.GitExecutor, repositoryPath string, plan strictSyncStackPlan) error {

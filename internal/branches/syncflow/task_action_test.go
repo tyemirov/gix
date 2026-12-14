@@ -27,6 +27,7 @@ import (
 	"github.com/tyemirov/utils/llm"
 )
 
+const openFeatureFooPullRequestJSON = `[{"number":7,"url":"https://github.com/owner/project/pull/7","title":"Feature","headRefName":"feature/foo","baseRefName":"master"}]`
 const mergedFeatureFooPullRequestJSON = `[{"number":7,"title":"Merged","headRefName":"feature/foo","headRefOid":"` + strictSyncGitTestCommit + `","baseRefName":"master"}]`
 
 func onlyGitHubCommand(t *testing.T, commands []execshell.CommandDetails, action string) execshell.CommandDetails {
@@ -782,10 +783,15 @@ func TestBranchSyncAlwaysUsesTransactionalMergeAndPublication(t *testing.T) {
 	gitExecutor := &strictSyncGitExecutor{}
 	gitManager, managerError := gitrepo.NewRepositoryManager(gitExecutor)
 	require.NoError(t, managerError)
-	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":7,"title":"Feature","headRefName":"feature/foo","baseRefName":"master"}]`}
+	const openURL = "https://github.com/owner/renamed/pull/7"
+	githubExecutor := &strictSyncGitHubExecutor{output: `[
+		{"number":8,"url":"https://github.com/owner/renamed/pull/8","headRefName":"feature/foo","baseRefName":"master","isCrossRepository":true},
+		{"number":7,"url":"` + openURL + `","headRefName":"feature/foo","baseRefName":"master","isCrossRepository":false}
+	]`}
 	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
 	require.NoError(t, githubClientError)
 	buffer := &strings.Builder{}
+	reporter := &recordingReporter{}
 	environment := &workflow.Environment{
 		GitExecutor:       gitExecutor,
 		RepositoryManager: gitManager,
@@ -793,7 +799,7 @@ func TestBranchSyncAlwaysUsesTransactionalMergeAndPublication(t *testing.T) {
 		Logger:            zap.NewNop(),
 		Output:            buffer,
 		Errors:            io.Discard,
-		Reporter:          &recordingReporter{},
+		Reporter:          reporter,
 	}
 	repository := &workflow.RepositoryState{
 		Path: "/tmp/project",
@@ -817,6 +823,12 @@ func TestBranchSyncAlwaysUsesTransactionalMergeAndPublication(t *testing.T) {
 	require.Contains(t, recordedGitCommands(gitExecutor.commands), "push origin feature/foo")
 	require.NotContains(t, recordedGitCommands(gitExecutor.commands), "pull --rebase")
 	require.Contains(t, buffer.String(), "SYNCED: /tmp/project (feature/foo)")
+	require.NotEmpty(t, reporter.events)
+	completed := reporter.events[len(reporter.events)-1]
+	require.Equal(t, shared.EventCodeRepoSwitched, completed.Code)
+	require.Contains(t, completed.Message, "→ feature/foo (pull request): "+openURL)
+	require.Equal(t, openURL, completed.Details["pull_request_url"])
+	require.Equal(t, "false", completed.Details["created"])
 	require.Len(t, githubExecutor.commands, 1)
 	require.Contains(t, githubExecutor.commands[0].Arguments, "list")
 }
@@ -863,7 +875,7 @@ func TestBranchSyncSelectsLiveBranchAfterWorkflowCheckout(t *testing.T) {
 	gitExecutor := &strictSyncGitExecutor{currentBranch: "feature/foo"}
 	gitManager, managerError := gitrepo.NewRepositoryManager(gitExecutor)
 	require.NoError(t, managerError)
-	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":7,"title":"Feature","headRefName":"feature/foo","baseRefName":"master"}]`}
+	githubExecutor := &strictSyncGitHubExecutor{output: openFeatureFooPullRequestJSON}
 	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
 	require.NoError(t, githubClientError)
 	buffer := &strings.Builder{}
@@ -903,7 +915,7 @@ func TestHandleBranchSyncActionStrictPRBranchUsesOpenPullRequestBase(t *testing.
 	gitExecutor := &strictSyncGitExecutor{}
 	gitManager, managerError := gitrepo.NewRepositoryManager(gitExecutor)
 	require.NoError(t, managerError)
-	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":665,"title":"Feature","headRefName":"feature/foo","baseRefName":"tyemirov/bugfix/B012-parent"}]`}
+	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":665,"url":"https://github.com/owner/project/pull/665","title":"Feature","headRefName":"feature/foo","baseRefName":"tyemirov/bugfix/B012-parent"}]`}
 	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
 	require.NoError(t, githubClientError)
 	buffer := &strings.Builder{}
@@ -948,7 +960,7 @@ func TestHandleBranchSyncActionStrictPRBranchPushesLocalAheadOpenPullRequest(t *
 	}
 	gitManager, managerError := gitrepo.NewRepositoryManager(gitExecutor)
 	require.NoError(t, managerError)
-	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":7,"title":"Open","headRefName":"feature/foo","baseRefName":"master"}]`}
+	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":7,"url":"https://github.com/owner/project/pull/7","title":"Open","headRefName":"feature/foo","baseRefName":"master"}]`}
 	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
 	require.NoError(t, githubClientError)
 	environment := &workflow.Environment{
@@ -988,7 +1000,7 @@ func TestHandleBranchSyncActionStrictPRBranchRejectsOpenPullRequestWithoutBase(t
 	gitExecutor := &strictSyncGitExecutor{}
 	gitManager, managerError := gitrepo.NewRepositoryManager(gitExecutor)
 	require.NoError(t, managerError)
-	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":665,"title":"Feature","headRefName":"feature/foo"}]`}
+	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":665,"url":"https://github.com/owner/project/pull/665","title":"Feature","headRefName":"feature/foo"}]`}
 	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
 	require.NoError(t, githubClientError)
 	environment := &workflow.Environment{
@@ -1028,7 +1040,7 @@ func TestHandleBranchSyncActionStrictPRBranchAutoCommitsDirtySameBranch(t *testi
 	}
 	gitManager, managerError := gitrepo.NewRepositoryManager(gitExecutor)
 	require.NoError(t, managerError)
-	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":7,"title":"Feature","headRefName":"feature/foo","baseRefName":"master"}]`}
+	githubExecutor := &strictSyncGitHubExecutor{output: openFeatureFooPullRequestJSON}
 	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
 	require.NoError(t, githubClientError)
 	chatClient := &strictSyncChatClient{}
@@ -1081,7 +1093,7 @@ func TestHandleBranchSyncActionStrictPRBranchStagesTrackedPathsMatchedByIgnoreRu
 	}
 	gitManager, managerError := gitrepo.NewRepositoryManager(gitExecutor)
 	require.NoError(t, managerError)
-	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":7,"title":"Feature","headRefName":"feature/foo","baseRefName":"master"}]`}
+	githubExecutor := &strictSyncGitHubExecutor{output: openFeatureFooPullRequestJSON}
 	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
 	require.NoError(t, githubClientError)
 	chatClient := &strictSyncChatClient{response: commitMessage}
@@ -1131,7 +1143,7 @@ func TestHandleBranchSyncActionStrictPRBranchTreatsIgnoredOnlyStatusAsClean(t *t
 	}
 	gitManager, managerError := gitrepo.NewRepositoryManager(gitExecutor)
 	require.NoError(t, managerError)
-	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":8,"title":"Generated","headRefName":"gix/sync-dirty-work","baseRefName":"master"}]`}
+	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":8,"url":"https://github.com/owner/project/pull/8","title":"Generated","headRefName":"gix/sync-dirty-work","baseRefName":"master"}]`}
 	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
 	require.NoError(t, githubClientError)
 	chatClient := &strictSyncChatClient{}
@@ -1182,7 +1194,7 @@ func TestHandleBranchSyncActionStrictPRBranchAdoptsDirtySiblingWorktree(t *testi
 	}
 	gitManager, managerError := gitrepo.NewRepositoryManager(gitExecutor)
 	require.NoError(t, managerError)
-	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":7,"title":"Feature","headRefName":"feature/foo","baseRefName":"master"}]`}
+	githubExecutor := &strictSyncGitHubExecutor{output: openFeatureFooPullRequestJSON}
 	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
 	require.NoError(t, githubClientError)
 	chatClient := &strictSyncChatClient{response: "fix: adopt sibling worktree"}
@@ -1236,7 +1248,7 @@ func TestHandleBranchSyncActionStrictPRBranchRequireCleanRejectsDirtyWorktree(t 
 	gitExecutor := &strictSyncGitExecutor{statusOutput: " M README.md\n"}
 	gitManager, managerError := gitrepo.NewRepositoryManager(gitExecutor)
 	require.NoError(t, managerError)
-	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":7,"title":"Feature","headRefName":"feature/foo","baseRefName":"master"}]`}
+	githubExecutor := &strictSyncGitHubExecutor{output: openFeatureFooPullRequestJSON}
 	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
 	require.NoError(t, githubClientError)
 	chatClient := &strictSyncChatClient{}
@@ -1495,7 +1507,7 @@ func TestHandleBranchSyncActionStrictPRBranchAssumeYesSyncsMasterForMergedPullRe
 
 func TestResolveMergedPullRequestBaseTargetPrefersActiveOpenPullRequest(t *testing.T) {
 	gitExecutor := &strictSyncGitExecutor{}
-	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":8,"title":"Active parent","headRefName":"feature/parent","baseRefName":"master"}]`}
+	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":8,"url":"https://github.com/owner/project/pull/8","title":"Active parent","headRefName":"feature/parent","baseRefName":"master"}]`}
 	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
 	require.NoError(t, githubClientError)
 	environment := &workflow.Environment{
@@ -1516,7 +1528,8 @@ func TestResolveMergedPullRequestBaseTargetPrefersActiveOpenPullRequest(t *testi
 	)
 
 	require.NoError(t, targetErr)
-	require.Equal(t, "feature/parent", targetBranch)
+	require.Equal(t, "feature/parent", targetBranch.SyncedBranch)
+	require.Equal(t, "https://github.com/owner/project/pull/8", targetBranch.Publication.pullRequestURL)
 	require.Len(t, githubExecutor.commands, 1)
 	require.Equal(t, string(githubcli.PullRequestStateOpen), githubCommandOption(githubExecutor.commands[0].Arguments, "--state"))
 }
@@ -1582,7 +1595,7 @@ func TestResolveMergedPullRequestBaseTargetStopsAtAdvancedMergedParent(t *testin
 	)
 
 	require.NoError(t, targetErr)
-	require.Equal(t, "feature/parent", targetBranch)
+	require.Equal(t, "feature/parent", targetBranch.SyncedBranch)
 	require.Len(t, githubExecutor.commands, 2)
 }
 
@@ -1706,7 +1719,7 @@ func TestHandleBranchSyncActionStrictPRBranchCommitFlagUsesDirtySyncCommitWithRe
 	}
 	gitManager, managerError := gitrepo.NewRepositoryManager(gitExecutor)
 	require.NoError(t, managerError)
-	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":7,"title":"Feature","headRefName":"feature/foo","baseRefName":"master"}]`}
+	githubExecutor := &strictSyncGitHubExecutor{output: openFeatureFooPullRequestJSON}
 	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
 	require.NoError(t, githubClientError)
 	chatClient := &strictSyncChatClient{response: "fix: describe dirty sync"}
@@ -2334,6 +2347,7 @@ func TestHandleBranchSyncActionStrictPRBranchCommitsDirtyWorkToExplicitMaster(t 
 	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
 	require.NoError(t, githubClientError)
 	chatClient := &strictSyncChatClient{responses: []string{"docs: preserve dirty work on explicit master"}}
+	reporter := &recordingReporter{}
 	environment := &workflow.Environment{
 		GitExecutor:       gitExecutor,
 		RepositoryManager: gitManager,
@@ -2341,7 +2355,7 @@ func TestHandleBranchSyncActionStrictPRBranchCommitsDirtyWorkToExplicitMaster(t 
 		Logger:            zap.NewNop(),
 		Output:            io.Discard,
 		Errors:            io.Discard,
-		Reporter:          &recordingReporter{},
+		Reporter:          reporter,
 	}
 	repository := &workflow.RepositoryState{
 		Path: "/tmp/project",
@@ -2369,6 +2383,11 @@ func TestHandleBranchSyncActionStrictPRBranchCommitsDirtyWorkToExplicitMaster(t 
 	require.Contains(t, recordedCommands, "commit -m docs: preserve dirty work on explicit master")
 	require.Contains(t, recordedCommands, "merge --no-edit origin/master")
 	require.Contains(t, recordedCommands, "push origin master")
+	require.NotEmpty(t, reporter.events)
+	completed := reporter.events[len(reporter.events)-1]
+	require.Equal(t, "https://github.com/owner/project", completed.Details["repository_url"])
+	require.NotContains(t, completed.Details, "pull_request_url")
+	require.Equal(t, "false", completed.Details["created"])
 	require.NotContains(t, recordedCommands, "switch -c gix/")
 	require.Empty(t, githubExecutor.commands)
 	require.Empty(t, githubExecutor.protectionCommands)
@@ -2453,7 +2472,7 @@ func TestHandleBranchSyncActionStrictPRBranchStopsBeforePushOnMergeConflict(t *t
 	gitExecutor := &strictSyncGitExecutor{mergeError: commandFailedError("CONFLICT (content): Merge conflict in README.md")}
 	gitManager, managerError := gitrepo.NewRepositoryManager(gitExecutor)
 	require.NoError(t, managerError)
-	githubExecutor := &strictSyncGitHubExecutor{output: `[{"number":7,"title":"Feature","headRefName":"feature/foo","baseRefName":"master"}]`}
+	githubExecutor := &strictSyncGitHubExecutor{output: openFeatureFooPullRequestJSON}
 	githubClient, githubClientError := githubcli.NewClient(githubExecutor)
 	require.NoError(t, githubClientError)
 	environment := &workflow.Environment{
@@ -2603,8 +2622,8 @@ func TestCreatePullRequestMarksStrictSyncPublished(testInstance *testing.T) {
 			name:   "valid_url",
 			output: strictSyncTestPullRequestURL + "\n",
 			expected: strictSyncReviewPublication{
-				status:                strictSyncPullRequestCreated,
-				createdPullRequestURL: strictSyncTestPullRequestURL,
+				status:         strictSyncPullRequestCreated,
+				pullRequestURL: strictSyncTestPullRequestURL,
 			},
 		},
 		{name: "invalid_url", output: "unexpected output\n", expected: strictSyncReviewPublication{status: strictSyncBranchPublished}},
@@ -2625,7 +2644,7 @@ func TestCreatePullRequestMarksStrictSyncPublished(testInstance *testing.T) {
 				Body:       "Body",
 			})
 
-			if testCase.expected.createdPullRequestURL == "" {
+			if testCase.expected.pullRequestURL == "" {
 				require.ErrorAs(testInstance, createErr, new(githubcli.ResponseDecodingError))
 			} else {
 				require.NoError(testInstance, createErr)

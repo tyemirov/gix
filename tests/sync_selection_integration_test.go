@@ -2,6 +2,7 @@ package tests
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,70 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestSyncLocalRemoteLinksFromSubdirectory(t *testing.T) {
+	t.Parallel()
+	binary := buildIntegrationBinary(t, integrationRepositoryRoot(t))
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	const name = "issue#100%Project.git"
+	remote := filepath.Join(workspace, name)
+	initializeBareGitRepository(t, remote)
+	slashPath := "/" + strings.TrimPrefix(filepath.ToSlash(remote), "/")
+	want := (&url.URL{Scheme: "file", Path: slashPath}).String()
+
+	for _, test := range []struct{ name, target string }{
+		{"relative", "../" + name},
+		{"file_url", "file://" + slashPath},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project, err := os.MkdirTemp(workspace, "project")
+			require.NoError(t, err)
+			arguments := []string{"sync", test.target}
+			output, err := runBinaryIntegrationCommand(t, binary, project, nil, syncMergedBranchIntegrationTimeout, arguments)
+			require.NoError(t, err, output)
+			require.Contains(t, output, "CLONED: "+want+"\n")
+
+			// Git converts relative clone sources to absolute origins.
+			runGit(t, project, "remote", "set-url", "origin", test.target)
+			nested, err := os.MkdirTemp(project, "src")
+			require.NoError(t, err)
+			output, err = runBinaryIntegrationCommand(t, binary, nested, nil, syncMergedBranchIntegrationTimeout, arguments)
+			require.NoError(t, err, output)
+			require.Contains(t, output, "ATTACHED: "+want+"\n")
+		})
+	}
+}
+
+func TestSyncShowsOpenPullRequestOnRepeat(t *testing.T) {
+	t.Parallel()
+	binary := buildIntegrationBinary(t, integrationRepositoryRoot(t))
+	fixture := newSyncFixture(t, "master")
+	output, err := fixture.run(t, binary, "sync")
+	require.NoError(t, err, output)
+	require.Contains(t, output, "→ master (repository): "+syncFixtureRepositoryURL+"\n")
+	require.Empty(t, readTextFile(t, fixture.githubLog))
+
+	writeFile(t, filepath.Join(fixture.repository, "work.txt"), "initial change\n")
+	output, err = fixture.run(t, binary, "sync")
+	require.NoError(t, err, output)
+	require.Contains(t, output, "(pull request created): "+syncFixturePullRequestURL+"\n")
+	branch := strings.TrimSpace(runGit(t, fixture.repository, "branch", "--show-current"))
+
+	for _, stage := range []string{"unchanged", "updated"} {
+		t.Run(stage, func(t *testing.T) {
+			if stage == "updated" {
+				writeFile(t, filepath.Join(fixture.repository, "work.txt"), "another change\n")
+			}
+			output, err := fixture.run(t, binary, "sync")
+			require.NoError(t, err, output)
+			require.Contains(t, output, "→ "+branch+" (pull request): "+syncFixturePullRequestURL+"\n")
+			require.NotContains(t, output, "pull request created")
+			require.Equal(t, 1, strings.Count(output, syncFixturePullRequestURL))
+			require.Equal(t, 1, strings.Count(readTextFile(t, fixture.githubLog), "created-pr "))
+		})
+	}
+}
 
 func TestSyncExplicitBranchNamesHaveEqualBehavior(t *testing.T) {
 	t.Parallel()
@@ -35,6 +100,7 @@ func TestSyncExplicitBranchNamesHaveEqualBehavior(t *testing.T) {
 				require.NotContains(t, log, "/branches/", "sync must not query branch protection")
 				if role == "default" {
 					require.Empty(t, log)
+					require.Contains(t, output, "→ "+branch+" (repository): "+syncFixtureRepositoryURL+"\n")
 					require.NotContains(t, output, "(pull request created)")
 				} else {
 					require.Contains(t, output, "→ "+branch+" (pull request created): "+syncFixturePullRequestURL+"\n")
@@ -171,6 +237,7 @@ func TestSyncExplicitBranchWithoutReviewDelta(t *testing.T) {
 			require.NotContains(t, output, "(created)")
 			require.NotContains(t, output, "(pull request created)")
 			require.Contains(t, output, `pull request skipped for "wwww": no file changes against review base "qqq"`)
+			require.Contains(t, output, "→ wwww (repository): "+syncFixtureRepositoryURL+"\n")
 			require.Equal(t, "wwww", strings.TrimSpace(runGit(t, fixture.repository, "branch", "--show-current")))
 			require.Equal(t, selectedTip, strings.TrimSpace(runGit(t, fixture.remote, "rev-parse", "wwww")))
 			require.Equal(t, initial, strings.TrimSpace(runGit(t, fixture.repository, "rev-parse", "qqq")))

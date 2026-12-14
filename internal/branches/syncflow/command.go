@@ -3,7 +3,10 @@ package syncflow
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -298,14 +301,8 @@ func syncRemoteTarget(command *cobra.Command, executor shared.GitExecutor, remot
 	if err != nil {
 		return err
 	}
-
-	insideWorktree := false
-	result, worktreeErr := executor.ExecuteGit(command.Context(), execshellDetails([]string{"rev-parse", "--is-inside-work-tree"}, workingDirectory))
-	if worktreeErr == nil && strings.TrimSpace(result.StandardOutput) == "true" {
-		insideWorktree = true
-	}
-
-	if insideWorktree {
+	root, worktreeErr := executor.ExecuteGit(command.Context(), execshellDetails([]string{"rev-parse", "--show-toplevel"}, workingDirectory))
+	if worktreeErr == nil {
 		originResult, originErr := executor.ExecuteGit(command.Context(), execshellDetails([]string{"remote", "get-url", defaultRemoteNameConstant}, workingDirectory))
 		if originErr != nil {
 			return originErr
@@ -314,7 +311,11 @@ func syncRemoteTarget(command *cobra.Command, executor shared.GitExecutor, remot
 		if normalizeRemoteURL(originURL) != normalizeRemoteURL(remoteURL) {
 			return fmt.Errorf(remoteTargetMismatchTemplate, originURL, remoteURL)
 		}
-		fmt.Fprintf(command.OutOrStdout(), remoteTargetAttachedTemplate, remoteURL)
+		repositoryURL, linkErr := syncRepositoryURL(originURL, strings.TrimRight(root.StandardOutput, "\r\n"))
+		if linkErr != nil {
+			return linkErr
+		}
+		fmt.Fprintf(command.OutOrStdout(), remoteTargetAttachedTemplate, repositoryURL)
 		return nil
 	}
 
@@ -325,11 +326,72 @@ func syncRemoteTarget(command *cobra.Command, executor shared.GitExecutor, remot
 	if len(entries) > 0 {
 		return errors.New(remoteTargetDirtyDirectoryMessage)
 	}
+	repositoryURL, linkErr := syncRepositoryURL(remoteURL, workingDirectory)
+	if linkErr != nil {
+		return linkErr
+	}
 	if _, cloneErr := executor.ExecuteGit(command.Context(), execshellDetails([]string{"clone", remoteURL, "."}, workingDirectory)); cloneErr != nil {
 		return cloneErr
 	}
-	fmt.Fprintf(command.OutOrStdout(), remoteTargetClonedTemplate, remoteURL)
+	fmt.Fprintf(command.OutOrStdout(), remoteTargetClonedTemplate, repositoryURL)
 	return nil
+}
+
+// The SCP separator follows the complete host, including any bracketed IPv6 address.
+var syncSCPRemote = regexp.MustCompile(`^(?:[^@/:]+@)?(\[[^]/]+\]|[^@/:]+):(.*)$`)
+
+// Git decodes valid percent escapes in file URLs and treats other path characters literally.
+var syncFileURLTokens = regexp.MustCompile(`%[[:xdigit:]]{2}|[%?#]`)
+
+// syncRepositoryURL converts the selected Git transport to a link suitable for display.
+func syncRepositoryURL(remote, directory string) (string, error) {
+	remote = strings.TrimSpace(remote)
+	if !strings.Contains(remote, "://") {
+		scp := syncSCPRemote.FindStringSubmatch(remote)
+		if scp == nil || filepath.VolumeName(remote) != "" {
+			if !filepath.IsAbs(remote) {
+				remote = filepath.Join(directory, remote)
+			}
+			return syncLocalRepositoryURL(filepath.ToSlash(remote)), nil
+		}
+		return (&url.URL{Scheme: "https", Host: scp[1], Path: syncRepositoryWebPath(scp[2])}).String(), nil
+	}
+	if strings.HasPrefix(remote, "file://") {
+		remote = syncFileURLTokens.ReplaceAllStringFunc(remote, func(token string) string {
+			if len(token) == 1 {
+				return url.PathEscape(token)
+			}
+			return token
+		})
+	}
+	link, err := url.Parse(remote)
+	if err != nil {
+		return "", errors.New("invalid repository link")
+	}
+	link.User = nil
+	link.RawQuery = ""
+	link.ForceQuery = false
+	link.Fragment = ""
+	if link.Scheme != "file" {
+		if link.Scheme == "ssh" || link.Scheme == "git" {
+			link.Scheme = "https"
+			link.Host = strings.TrimSuffix(link.Host, ":"+link.Port())
+		}
+		link.Path = syncRepositoryWebPath(link.Path)
+	}
+	return link.String(), nil
+}
+
+func syncRepositoryWebPath(path string) string {
+	return strings.TrimSuffix(strings.TrimRight(path, "/"), ".git")
+}
+
+func syncLocalRepositoryURL(slashPath string) string {
+	var host string
+	if networkPath, networkShare := strings.CutPrefix(slashPath, "//"); networkShare {
+		host, slashPath, _ = strings.Cut(networkPath, "/")
+	}
+	return (&url.URL{Scheme: "file", Host: host, Path: "/" + strings.TrimPrefix(slashPath, "/")}).String()
 }
 
 func normalizeRemoteURL(raw string) string {

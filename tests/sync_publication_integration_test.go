@@ -63,9 +63,9 @@ func TestSyncPullRequestCreateRecovery(t *testing.T) {
 	binary := buildIntegrationBinary(t, integrationRepositoryRoot(t))
 	const baseBranch = "qqq"
 	const reviewBranch = "review/recover"
-	const matchingPullRequest = `{"number":10,"headRefName":"review/recover","baseRefName":"qqq","headRepository":{"nameWithOwner":"owner/project"},"isCrossRepository":false}`
-	const renamedPullRequest = `{"number":10,"headRefName":"review/recover","baseRefName":"qqq","headRepository":{"nameWithOwner":"owner/renamed-project"},"isCrossRepository":false}`
-	const sameRepositoryWithoutHeadMetadata = `{"number":10,"headRefName":"review/recover","baseRefName":"qqq","headRepository":null,"isCrossRepository":false}`
+	const matchingPullRequest = `{"number":10,"url":"` + syncFixturePullRequestURL + `","headRefName":"review/recover","baseRefName":"qqq","headRepository":{"nameWithOwner":"owner/project"},"isCrossRepository":false}`
+	const renamedPullRequest = `{"number":10,"url":"` + syncFixturePullRequestURL + `","headRefName":"review/recover","baseRefName":"qqq","headRepository":{"nameWithOwner":"owner/renamed-project"},"isCrossRepository":false}`
+	const sameRepositoryWithoutHeadMetadata = `{"number":10,"url":"` + syncFixturePullRequestURL + `","headRefName":"review/recover","baseRefName":"qqq","headRepository":null,"isCrossRepository":false}`
 	const incompletePullRequest = `{"number":14,"headRefName":"review/recover","baseRefName":"qqq","headRepository":null,"isCrossRepository":null}`
 	const unrelatedPullRequests = `[
 		{"number":11,"headRefName":"review/recover","baseRefName":"qqq","headRepository":{"nameWithOwner":"fork/project"},"isCrossRepository":true},
@@ -163,6 +163,7 @@ func TestSyncPullRequestCreateRecovery(t *testing.T) {
 			if scenario.confirmed {
 				require.Contains(t, output, "confirmed open pull request #10")
 				require.NotContains(t, output, "(pull request created)")
+				require.Contains(t, output, "→ "+reviewBranch+" (pull request): "+syncFixturePullRequestURL+"\n")
 			} else {
 				require.Contains(t, output, "→ "+reviewBranch+" (pull request created): "+syncFixturePullRequestURL+"\n")
 			}
@@ -485,6 +486,7 @@ func TestSyncDefaultPublicationReviewRegressions(t *testing.T) {
 				require.NotEqual(t, "qqq", current)
 				require.Contains(t, log, "pr create --repo upstream/project ")
 				require.NotContains(t, log, "pr create --repo owner/project ")
+				require.Contains(t, output, "(pull request created): https://github.com/upstream/project/pull/10\n")
 				runGit(t, fixture.repository, "switch", "qqq")
 				output, err = fixture.run(t, binary, "sync", "--remote", "upstream")
 				require.NoError(t, err, output)
@@ -492,6 +494,7 @@ func TestSyncDefaultPublicationReviewRegressions(t *testing.T) {
 				require.Equal(t, 2, strings.Count(readTextFile(t, fixture.githubLog), "created-pr --base qqq --head "))
 			} else {
 				require.Equal(t, "qqq", current)
+				require.Contains(t, output, "→ qqq (repository): https://github.com/upstream/project\n")
 				require.NotContains(t, log, "pr create ")
 			}
 			require.Equal(t, originHead, strings.TrimSpace(runGit(t, fixture.remote, "rev-parse", "qqq")))

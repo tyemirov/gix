@@ -160,6 +160,23 @@ func TestResolveRepoMetadata(testInstance *testing.T) {
 	}
 }
 
+func TestPullRequestWebURLRejectsInvalidLinks(t *testing.T) {
+	for _, raw := range []string{"", "not a link", "ssh://github.com/owner/example/pull/42", "https://user@github.com/owner/example/pull/42"} {
+		t.Run(raw, func(t *testing.T) {
+			client, err := githubcli.NewClient(&stubGitHubExecutor{executeFunc: func(context.Context, execshell.CommandDetails) (execshell.ExecutionResult, error) {
+				return execshell.ExecutionResult{StandardOutput: `[{"number":42,"url":"` + raw + `"}]`}, nil
+			}})
+			require.NoError(t, err)
+			requests, err := client.ListPullRequests(context.Background(), testRepositoryIdentifierConstant, githubcli.PullRequestListOptions{State: githubcli.PullRequestStateOpen})
+			require.NoError(t, err)
+			require.Len(t, requests, 1)
+			link, err := requests[0].WebURL()
+			require.ErrorAs(t, err, &githubcli.ResponseDecodingError{})
+			require.Empty(t, link)
+		})
+	}
+}
+
 func TestListPullRequests(testInstance *testing.T) {
 	testCases := []struct {
 		name        string
@@ -180,11 +197,14 @@ func TestListPullRequests(testInstance *testing.T) {
 				ResultLimit: 50,
 			},
 			executor: &stubGitHubExecutor{executeFunc: func(context.Context, execshell.CommandDetails) (execshell.ExecutionResult, error) {
-				return execshell.ExecutionResult{StandardOutput: `[{"number":42,"title":"Example","headRefName":"feature/example","headRefOid":"0123456789abcdef0123456789abcdef01234567","headRepository":{"nameWithOwner":"owner/example"},"baseRefName":"main"}]`}, nil
+				return execshell.ExecutionResult{StandardOutput: `[{"number":42,"url":"https://github.com/owner/example/pull/42","title":"Example","headRefName":"feature/example","headRefOid":"0123456789abcdef0123456789abcdef01234567","headRepository":{"nameWithOwner":"owner/example"},"baseRefName":"main"}]`}, nil
 			}},
 			verify: func(testInstance *testing.T, pullRequests []githubcli.PullRequest, executor *stubGitHubExecutor) {
 				require.Len(testInstance, pullRequests, 1)
 				require.Equal(testInstance, 42, pullRequests[0].Number)
+				link, err := pullRequests[0].WebURL()
+				require.NoError(testInstance, err)
+				require.Equal(testInstance, "https://github.com/owner/example/pull/42", link)
 				require.Equal(testInstance, testPullRequestTitleConstant, pullRequests[0].Title)
 				require.Equal(testInstance, testPullRequestHeadConstant, pullRequests[0].HeadRefName)
 				require.Equal(testInstance, "0123456789abcdef0123456789abcdef01234567", pullRequests[0].HeadRefOID)
@@ -195,7 +215,7 @@ func TestListPullRequests(testInstance *testing.T) {
 				require.Contains(testInstance, executor.recordedDetails[0].Arguments, testBaseBranchConstant)
 				require.Contains(testInstance, executor.recordedDetails[0].Arguments, "--head")
 				require.Contains(testInstance, executor.recordedDetails[0].Arguments, testPullRequestHeadConstant)
-				require.Contains(testInstance, executor.recordedDetails[0].Arguments, "number,title,headRefName,headRefOid,headRepository,baseRefName,isCrossRepository")
+				require.Contains(testInstance, executor.recordedDetails[0].Arguments, "number,title,headRefName,headRefOid,headRepository,baseRefName,isCrossRepository,url")
 			},
 		},
 		{
