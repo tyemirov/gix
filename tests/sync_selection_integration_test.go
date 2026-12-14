@@ -2,6 +2,7 @@ package tests
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,40 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestSyncLocalRemoteLinksFromSubdirectory(t *testing.T) {
+	t.Parallel()
+	binary := buildIntegrationBinary(t, integrationRepositoryRoot(t))
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	const name = "issue#100%Project.git"
+	remote := filepath.Join(workspace, name)
+	initializeBareGitRepository(t, remote)
+	slashPath := "/" + strings.TrimPrefix(filepath.ToSlash(remote), "/")
+	want := (&url.URL{Scheme: "file", Path: slashPath}).String()
+
+	for _, test := range []struct{ name, target string }{
+		{"relative", "../" + name},
+		{"file_url", "file://" + slashPath},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project, err := os.MkdirTemp(workspace, "project")
+			require.NoError(t, err)
+			arguments := []string{"sync", test.target}
+			output, err := runBinaryIntegrationCommand(t, binary, project, nil, syncMergedBranchIntegrationTimeout, arguments)
+			require.NoError(t, err, output)
+			require.Contains(t, output, "CLONED: "+want+"\n")
+
+			// Git converts relative clone sources to absolute origins.
+			runGit(t, project, "remote", "set-url", "origin", test.target)
+			nested, err := os.MkdirTemp(project, "src")
+			require.NoError(t, err)
+			output, err = runBinaryIntegrationCommand(t, binary, nested, nil, syncMergedBranchIntegrationTimeout, arguments)
+			require.NoError(t, err, output)
+			require.Contains(t, output, "ATTACHED: "+want+"\n")
+		})
+	}
+}
 
 func TestSyncShowsOpenPullRequestOnRepeat(t *testing.T) {
 	t.Parallel()
