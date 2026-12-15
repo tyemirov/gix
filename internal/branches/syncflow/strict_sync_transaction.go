@@ -41,8 +41,9 @@ const (
 	strictSyncPublishedHandoffMessage         = "strict sync published remote changes but finalization failed; gix preserved the invocation-owned recovery state and did not report SYNCED"
 	strictSyncRejectedPushHandoffMessage      = "strict sync preserved local commits and recovery snapshots after a rejected push; finalization failed; resolve the reported failure before retrying"
 	strictSyncStashConflictHandoffTemplate    = "strict sync kept the updated branch %s and every restored file; started from %s"
-	strictSyncStashConflictGuidanceTemplate   = "; unresolved conflicts remain in %s; resolve and stage each file, then remove stash %s with git stash drop %s"
-	strictSyncOriginalWorkGuidanceTemplate    = "; stash %s keeps the original local work from before an earlier conflict resolution"
+	strictSyncStashConflictGuidanceTemplate   = "; unresolved conflicts remain in %s; resolve and stage each file, then remove stash %s"
+	strictSyncStashDropGuidanceTemplate       = " with git stash drop %s"
+	strictSyncOriginalWorkGuidanceTemplate    = "; stash %s keeps the original local work from before an earlier restoration"
 	strictSyncStashCompareFailureTemplate     = "compare strict sync recovery stashes at %s: %w"
 	strictSyncReferenceOwnershipTemplate      = "local branch %s changed outside the strict-sync transaction: expected %s, found %s"
 	strictSyncPushStatusMissingMessage        = "successful strict-sync push did not return a porcelain ref status"
@@ -185,7 +186,9 @@ func (transaction *strictSyncTransaction) finalizeSnapshots(ctx context.Context)
 		if snapshot.Backup == nil || snapshot.BackupDropped || snapshot.Retained {
 			continue
 		}
-		if dropErr := dropStrictSyncStash(ctx, transaction.environment.GitExecutor, *snapshot.Backup); dropErr != nil {
+		// All worktrees share one stash list. Adoption can remove a sibling worktree.
+		backup := strictSyncStash{CommitID: snapshot.Backup.CommitID, Path: transaction.repository.Path}
+		if dropErr := dropStrictSyncStash(ctx, transaction.environment.GitExecutor, backup); dropErr != nil {
 			return fmt.Errorf(strictSyncFinalizeFailureTemplate, snapshot.Worktree.Path, dropErr)
 		}
 		snapshot.BackupDropped = true
@@ -436,21 +439,21 @@ func (transaction *strictSyncTransaction) reportOwnershipHandoff() {
 
 // retainOriginalWork keeps the caller snapshot when an intermediate restoration
 // already resolved conflicts, because the invocation stash then holds that result.
+// An owned stash remains only when its restoration did not complete.
 func (transaction *strictSyncTransaction) retainOriginalWork(ctx context.Context) error {
-	if transaction.stashConflict == nil {
-		return nil
-	}
 	executor := transaction.environment.GitExecutor
 	for snapshotIndex := range transaction.touchedWorktrees {
 		snapshot := &transaction.touchedWorktrees[snapshotIndex]
-		if snapshot.Backup == nil || !sameFilesystemPath(snapshot.Worktree.Path, transaction.stashConflict.Stash.Path) {
-			continue
-		}
-		originalTrees, originalErr := strictSyncStashTrees(ctx, executor, *snapshot.Backup)
-		carriedTrees, carriedErr := strictSyncStashTrees(ctx, executor, transaction.stashConflict.Stash)
-		snapshot.Retained = originalErr != nil || carriedErr != nil || originalTrees != carriedTrees
-		if compareErr := errors.Join(originalErr, carriedErr); compareErr != nil {
-			return fmt.Errorf(strictSyncStashCompareFailureTemplate, snapshot.Worktree.Path, compareErr)
+		for _, carried := range transaction.ownedStashes {
+			if snapshot.Backup == nil || !sameFilesystemPath(snapshot.Worktree.Path, carried.Path) {
+				continue
+			}
+			originalTrees, originalErr := strictSyncStashTrees(ctx, executor, *snapshot.Backup)
+			carriedTrees, carriedErr := strictSyncStashTrees(ctx, executor, carried)
+			snapshot.Retained = originalErr != nil || carriedErr != nil || originalTrees != carriedTrees
+			if compareErr := errors.Join(originalErr, carriedErr); compareErr != nil {
+				return fmt.Errorf(strictSyncStashCompareFailureTemplate, snapshot.Worktree.Path, compareErr)
+			}
 		}
 	}
 	return nil
@@ -462,18 +465,19 @@ func (transaction *strictSyncTransaction) finalizeHandoff(ctx context.Context) e
 	return errors.Join(transaction.retainOriginalWork(ctx), transaction.finalizeSnapshots(ctx))
 }
 
-// stashConflictGuidance names the remaining work. Call it after snapshot
-// cleanup, because that cleanup moves the stash list positions.
-func (transaction *strictSyncTransaction) stashConflictGuidance(ctx context.Context) string {
-	conflict := transaction.stashConflict
-	if conflict == nil {
-		return ""
+// stashGuidance names the remaining work. Call it after snapshot cleanup,
+// because that cleanup moves the stash list positions.
+func (transaction *strictSyncTransaction) stashGuidance(ctx context.Context) string {
+	guidance := ""
+	if conflict := transaction.stashConflict; conflict != nil {
+		guidance = fmt.Sprintf(strictSyncStashConflictGuidanceTemplate, strings.Join(conflict.Paths, ", "), conflict.Stash.CommitID)
+		reference, referenceErr := strictSyncStashReference(ctx, transaction.environment.GitExecutor, conflict.Stash)
+		if referenceErr != nil {
+			guidance += fmt.Sprintf("; %s", referenceErr)
+		} else {
+			guidance += fmt.Sprintf(strictSyncStashDropGuidanceTemplate, reference)
+		}
 	}
-	reference, referenceErr := strictSyncStashReference(ctx, transaction.environment.GitExecutor, conflict.Stash)
-	if referenceErr != nil {
-		return fmt.Sprintf("; %s", referenceErr)
-	}
-	guidance := fmt.Sprintf(strictSyncStashConflictGuidanceTemplate, strings.Join(conflict.Paths, ", "), conflict.Stash.CommitID, reference)
 	for _, snapshot := range transaction.touchedWorktrees {
 		if snapshot.Retained {
 			guidance += fmt.Sprintf(strictSyncOriginalWorkGuidanceTemplate, snapshot.Backup.CommitID)
@@ -492,7 +496,7 @@ func (transaction *strictSyncTransaction) reportStashConflictHandoff(ctx context
 		transaction.repository,
 		shared.EventLevelError,
 		shared.EventCodeSyncSwitchHandoff,
-		fmt.Sprintf(strictSyncStashConflictHandoffTemplate, conflict.Branch, startingReference)+transaction.stashConflictGuidance(ctx),
+		fmt.Sprintf(strictSyncStashConflictHandoffTemplate, conflict.Branch, startingReference)+transaction.stashGuidance(ctx),
 		map[string]string{
 			"target_branch":      conflict.Branch,
 			"starting_reference": startingReference,
@@ -507,7 +511,7 @@ func (transaction *strictSyncTransaction) reportPublishedHandoff(ctx context.Con
 		transaction.repository,
 		shared.EventLevelError,
 		shared.EventCodeSyncSwitchHandoff,
-		strictSyncPublishedHandoffMessage+transaction.stashConflictGuidance(ctx),
+		strictSyncPublishedHandoffMessage+transaction.stashGuidance(ctx),
 		map[string]string{
 			"target_branch": transaction.targetBranch,
 			"reason":        strings.TrimSpace(reason.Error()),
@@ -898,6 +902,6 @@ func sortedStrictSyncMutationReferenceNames(references map[string]strictSyncBran
 
 func (transaction *strictSyncTransaction) reportRejectedPushHandoff(ctx context.Context, reason error) {
 	transaction.environment.ReportRepositoryEvent(transaction.repository, shared.EventLevelError, shared.EventCodeSyncSwitchHandoff,
-		strictSyncRejectedPushHandoffMessage+transaction.stashConflictGuidance(ctx),
+		strictSyncRejectedPushHandoffMessage+transaction.stashGuidance(ctx),
 		map[string]string{"target_branch": transaction.targetBranch, "reason": strings.TrimSpace(reason.Error()), "published": fmt.Sprintf("%t", transaction.published)})
 }

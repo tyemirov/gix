@@ -555,7 +555,7 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 			if transaction.localFinalized && err == transaction.pushRejection {
 				return
 			}
-			err = errors.Join(transaction.pushRejection, err)
+			err = errors.Join(transaction.pushRejection, err, transaction.retainOriginalWork(cleanupContext))
 			transaction.reportRejectedPushHandoff(cleanupContext, err)
 			return
 		}

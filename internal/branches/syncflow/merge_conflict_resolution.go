@@ -62,6 +62,9 @@ const (
 	mergeConflictResolutionProgressMaximum      = 10 * time.Second
 	mergeConflictResolutionRollbackTimeout      = 30 * time.Second
 	mergeConflictUnresolvedPathTemplate         = "%s keeps its conflict: %s"
+	mergeConflictStartMarker                    = "<<<<<<<"
+	mergeConflictMarkerTextError                = "source text of %s contains a conflict marker and requires an explicit Git resolution"
+	gitDiffCheckFailureExitCode                 = 2
 )
 
 var (
@@ -123,11 +126,13 @@ type mergeConflictFile struct {
 	TheirsPresent   bool
 	Theirs          string
 	WorktreeContent string
+	Renumbered      []mergeConflictRenumberedIssue
 }
 
 type mergeConflictFileResolution struct {
-	Delete  bool
-	Content string
+	Delete     bool
+	Content    string
+	Renumbered []mergeConflictRenumberedIssue
 }
 
 type mergeConflictDocument struct {
@@ -282,6 +287,7 @@ func (service mergeConflictResolutionService) Resolve(ctx context.Context, optio
 			if stageErr := service.stageResolvedFile(ctx, conflictFile.Path); stageErr != nil {
 				return true, service.normalizeResolutionError(ctx, stageErr)
 			}
+			service.reportRenumberedIssues(conflictFile.Path, resolution.Renumbered)
 		}
 		service.resolvedSources[conflictFile.Path] = conflictFile
 	}
@@ -322,17 +328,15 @@ func (service mergeConflictResolutionService) Resolve(ctx context.Context, optio
 // symbolic link changes its target instead of the link.
 func (service mergeConflictResolutionService) rejectSymbolicLinkConflicts(paths []string) error {
 	for _, path := range paths {
-		entries, err := os.ReadDir(filepath.Dir(filepath.Join(service.repositoryPath, path)))
+		info, err := os.Lstat(filepath.Join(service.repositoryPath, path))
 		if os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {
 			return fmt.Errorf("inspect conflict file type for %q: %w", path, err)
 		}
-		for _, entry := range entries {
-			if entry.Name() == filepath.Base(path) && entry.Type()&os.ModeSymlink != 0 {
-				return fmt.Errorf("symbolic link conflict for %q requires an explicit Git resolution", path)
-			}
+		if info.Mode().Type() == os.ModeSymlink {
+			return fmt.Errorf("symbolic link conflict for %q requires an explicit Git resolution", path)
 		}
 	}
 	return nil
@@ -420,7 +424,7 @@ func (service mergeConflictResolutionService) validateResolvedMergeIndex(ctx con
 		}
 
 		incomingParentCheckErr := service.executeGitForPath(ctx, path, gitDiffSubcommandConstant, gitDiffCachedFlagConstant, gitDiffCheckFlagConstant, incomingParentCommit)
-		if incomingParentCheckErr != nil {
+		if incomingParentCheckErr != nil && !inheritedWhitespaceErrors(path, currentParentCheckErr, incomingParentCheckErr) {
 			return fmt.Errorf(
 				mergeConflictResolutionIndexCheckTemplate,
 				errors.Join(
@@ -451,6 +455,32 @@ func (service mergeConflictResolutionService) normalizeResolutionError(ctx conte
 		return fmt.Errorf("merge resolution caller deadline exceeded: %w", resolutionErr)
 	}
 	return resolutionErr
+}
+
+// inheritedWhitespaceErrors reports whether each whitespace error in a path comes
+// from one parent. Git reports an error that the merge created against both parents.
+func inheritedWhitespaceErrors(path string, parentCheckErrs ...error) bool {
+	reported := map[string]bool{}
+	for _, parentCheckErr := range parentCheckErrs {
+		var checkFailure execshell.CommandFailedError
+		if !errors.As(parentCheckErr, &checkFailure) || checkFailure.Result.ExitCode != gitDiffCheckFailureExitCode {
+			return false
+		}
+		previouslyReported := len(reported)
+		for _, line := range strings.Split(checkFailure.Result.StandardOutput, "\n") {
+			if !strings.HasPrefix(line, path+":") {
+				continue
+			}
+			if reported[line] {
+				return false
+			}
+			reported[line] = true
+		}
+		if len(reported) == previouslyReported {
+			return false
+		}
+	}
+	return true
 }
 
 func (service mergeConflictResolutionService) reportConflictDetected(paths []string, options mergeConflictResolutionOptions, timeout time.Duration) {
@@ -668,7 +698,12 @@ func (service mergeConflictResolutionService) resolveConflictFile(ctx context.Co
 	}
 	conflictFile = normalizedFile
 	if cleanMerge {
-		return mergeConflictFileResolution{Content: conflictFile.WorktreeContent}, nil
+		return mergeConflictFileResolution{Content: conflictFile.WorktreeContent, Renumbered: conflictFile.Renumbered}, nil
+	}
+	for _, source := range []string{conflictFile.Base, conflictFile.Ours, conflictFile.Theirs} {
+		if strings.HasPrefix(source, mergeConflictStartMarker) || strings.Contains(source, "\n"+mergeConflictStartMarker) {
+			return mergeConflictFileResolution{}, fmt.Errorf(mergeConflictMarkerTextError, conflictFile.Path)
+		}
 	}
 	document, parseErr := parseMergeConflictDocument(conflictFile.WorktreeContent)
 	if parseErr != nil {
@@ -702,7 +737,7 @@ func (service mergeConflictResolutionService) resolveConflictFile(ctx context.Co
 		resolvedRegions = append(resolvedRegions, resolvedRegion)
 	}
 
-	resolution := mergeConflictFileResolution{Content: document.resolve(resolvedRegions)}
+	resolution := mergeConflictFileResolution{Content: document.resolve(resolvedRegions), Renumbered: conflictFile.Renumbered}
 	service.report(
 		shared.EventLevelInfo,
 		shared.EventCodeAIMergeResolution,

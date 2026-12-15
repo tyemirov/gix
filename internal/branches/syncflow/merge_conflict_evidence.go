@@ -15,13 +15,11 @@ type mergeReviewEvidence struct {
 	Lacks    []string `json:"lacks,omitempty"`
 }
 
-// mergeReviewedResult holds the assembled file that a review evaluates.
-// Decided omits the conflict regions after the reviewed region. Ours and Theirs
-// complete those regions from one source, so each compares only merged content.
+// mergeReviewedResult holds the assembled file that a review evaluates. Ours and
+// Theirs complete the conflict regions after the reviewed region from one source.
 type mergeReviewedResult struct {
 	File    mergeConflictFile
 	Related []mergeRelatedFile
-	Decided string
 	Ours    string
 	Theirs  string
 }
@@ -37,7 +35,6 @@ func newMergeReviewedResult(file mergeConflictFile, document mergeConflictDocume
 	return mergeReviewedResult{
 		File:    file,
 		Related: related,
-		Decided: assemble(func(mergeConflictRegion) string { return "" }),
 		Ours:    assemble(func(region mergeConflictRegion) string { return region.Ours }),
 		Theirs:  assemble(func(region mergeConflictRegion) string { return region.Theirs }),
 	}
@@ -55,12 +52,12 @@ func (evidence *mergeReviewEvidence) verify(result mergeReviewedResult) error {
 		}
 	}
 	for _, text := range evidence.Contains {
-		if !strings.Contains(result.Decided, text) && !result.relatedContains(text, mergeSideOurs, mergeSideTheirs, mergeRelatedIndexSource) {
+		if !result.contains(text) && !result.relatedContains(text, mergeSideOurs, mergeSideTheirs, mergeRelatedIndexSource) {
 			return fmt.Errorf("evidence text %q does not occur in the merged result", text)
 		}
 	}
 	for _, text := range evidence.Lacks {
-		if strings.Contains(result.Decided, text) {
+		if result.contains(text) {
 			return fmt.Errorf("evidence text %q still occurs in the merged result", text)
 		}
 	}
@@ -104,6 +101,11 @@ func (evidence *mergeReviewEvidence) describesSource(result mergeReviewedResult,
 		previous = position
 	}
 	return true
+}
+
+// contains reports text that occurs with each source of the undecided regions.
+func (result mergeReviewedResult) contains(text string) bool {
+	return strings.Contains(result.Ours, text) && strings.Contains(result.Theirs, text)
 }
 
 func (result mergeReviewedResult) relatedContains(text string, sources ...string) bool {

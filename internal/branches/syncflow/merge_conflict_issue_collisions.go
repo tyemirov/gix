@@ -31,6 +31,11 @@ type mergeConflictIssueIdentity struct {
 	Title string
 }
 
+type mergeConflictRenumberedIssue struct {
+	Previous string
+	Current  string
+}
+
 func mergeConflictIssueIdentities(content string) []mergeConflictIssueIdentity {
 	var identities []mergeConflictIssueIdentity
 	for _, line := range mergeConflictLines(content) {
@@ -94,9 +99,7 @@ func (service mergeConflictResolutionService) resolveIssueIdentifierCollisions(c
 		}
 		maximumNumbers[id[0]] = next
 		replacements[id] = fmt.Sprintf("%c%03d%s", id[0], next, id[4:])
-		service.report(shared.EventLevelInfo, shared.EventCodeAIMergeResolution,
-			fmt.Sprintf("renumbered independent incoming issue %s to %s in %s", id, replacements[id], file.Path),
-			map[string]string{"path": file.Path, "old_issue_id": id, "new_issue_id": replacements[id]})
+		file.Renumbered = append(file.Renumbered, mergeConflictRenumberedIssue{Previous: id, Current: replacements[id]})
 	}
 	file.Theirs = mergeConflictIssueReference.ReplaceAllStringFunc(file.Theirs, func(id string) string {
 		if replacement, exists := replacements[id]; exists {
@@ -136,4 +139,12 @@ func (service mergeConflictResolutionService) resolveIssueIdentifierCollisions(c
 	}
 	file.WorktreeContent = merged.StandardOutput
 	return file, merged.ExitCode == 0, nil
+}
+
+func (service mergeConflictResolutionService) reportRenumberedIssues(path string, renumbered []mergeConflictRenumberedIssue) {
+	for _, issue := range renumbered {
+		service.report(shared.EventLevelInfo, shared.EventCodeAIMergeResolution,
+			fmt.Sprintf("renumbered independent incoming issue %s to %s in %s", issue.Previous, issue.Current, path),
+			map[string]string{"path": path, "old_issue_id": issue.Previous, "new_issue_id": issue.Current})
+	}
 }

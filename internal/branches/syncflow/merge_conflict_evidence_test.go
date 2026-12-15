@@ -29,7 +29,7 @@ func TestMergeReviewEvidenceRequiresDefectFromTheCombination(t *testing.T) {
 		NonConflictingRegions: []string{"start()\n", "middle()\n", "end()\n"},
 		ConflictRegions: []mergeConflictRegion{
 			{Base: "timeout := base\nserve()\n", BasePresent: true, Ours: "limit := 5\nserve()\nshared()\n", Theirs: "timeout := base\nserve(timeout)\nlimit := 5\nlocal()\n"},
-			{Base: "tail()\n", BasePresent: true, Ours: "limit := 5\ntail(1)\n", Theirs: "limit := 5\ntail(2)\n"},
+			{Base: "tail()\n", BasePresent: true, Ours: "limit := 5\nkept()\ntail(1)\n", Theirs: "limit := 5\nkept()\ntail(2)\n"},
 		},
 	}
 	source := func(side func(mergeConflictRegion) string) string {
@@ -69,6 +69,7 @@ func TestMergeReviewEvidenceRequiresDefectFromTheCombination(t *testing.T) {
 		{name: "related text outside the result", evidence: &mergeReviewEvidence{Contains: []string{"func obsolete(value int)"}}, expected: "does not occur"},
 		{name: "text of an undecided region", evidence: &mergeReviewEvidence{Contains: []string{"tail(1)"}}, expected: "does not occur"},
 		{name: "removed text that remains", evidence: &mergeReviewEvidence{Lacks: []string{"shared()"}}, expected: `"shared()" still occurs`},
+		{name: "text that each source keeps in an undecided region", evidence: &mergeReviewEvidence{Contains: []string{"shared()", "local()"}, Lacks: []string{"kept()"}}, expected: `"kept()" still occurs`},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			err := scenario.evidence.verify(result)
