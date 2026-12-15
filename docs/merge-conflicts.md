@@ -89,7 +89,7 @@ A region without decision blocks contains only independent changes, so no decisi
 ```
 
 - `contains` lists exact text of the merged result, or of a supplied related file, that takes part in the defect.
-- `lacks` lists exact text that the merge removed and the result still needs.
+- `lacks` lists exact text that the merge removed and the result still needs. Text that both sources keep in a later conflict region is not removed.
 
 Gix examines the evidence locally. A source already contains the defect when these conditions are true:
 
@@ -155,9 +155,9 @@ Each region has a budget of four provider requests, including audits and context
 
 1. Construct fixed content and validate the response scope.
 2. Require semantic approval of each two-sided candidate.
-3. Parse complete assembled Go, JSON, and YAML files.
+3. Parse complete assembled Go, JSON, and YAML files. Reject a syntax error unless the local or incoming source already fails the same parser.
 4. Reject issue tracker identifiers that the merge duplicates. An identifier can occur as many times as it occurs in the local or incoming source.
-5. Require no unmerged paths and apply the existing staged whitespace checks.
+5. Require no unmerged paths and reject staged whitespace errors that are new to both sources.
 6. Complete the merge commit or restored stash index through the transaction.
 
 The parsers establish syntax. They do not prove runtime behavior or product intent. Other file formats depend on source preservation and semantic audit. Repository-specific tests remain a separate qualification gate.
@@ -165,6 +165,8 @@ The parsers establish syntax. They do not prove runtime behavior or product inte
 ## Incomplete Resolution
 
 A file that one side deleted has no conflict regions. Text in that file that looks like a conflict marker stays unchanged.
+
+If both sides have the file and one source contains a line that starts with `<<<<<<<`, the file requires an explicit Git resolution. Gix cannot separate that text from a Git conflict region.
 
 Gix stops before any file write when a conflicted path is a symbolic link. A write to that path would change the link target.
 
