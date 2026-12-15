@@ -22,13 +22,14 @@ const (
 	gitRestoreStagedFlag             = "--staged"
 	gitSourceFlag                    = "--source"
 	gitCommitParentFlag              = "-p"
+	gitIndexParentSuffix             = "^2"
+	gitUntrackedParentSuffix         = "^3"
 )
 
 type strictSyncStashProjection struct {
-	stash         strictSyncStash
-	indexTree     string
-	untrackedTree string
-	remaining     []string
+	stash      strictSyncStash
+	collisions []string
+	remaining  []string
 }
 
 // Project only untracked additions that became tracked at the destination.
@@ -69,18 +70,17 @@ func projectStrictSyncStash(ctx context.Context, executor shared.GitExecutor, st
 		return projection, err
 	}
 	trackedPaths := newStrictSyncTrackedPaths(tracked)
-	var collisions []string
 	for _, path := range untracked {
 		if trackedPath := trackedPaths.prefixConflict(path); trackedPath != "" {
 			return projection, fmt.Errorf("untracked path %q conflicts with destination tracked path %q", path, trackedPath)
 		}
 		if _, exists := trackedPaths.exact[path]; exists {
-			collisions = append(collisions, path)
+			projection.collisions = append(projection.collisions, path)
 		} else {
 			projection.remaining = append(projection.remaining, path)
 		}
 	}
-	if len(collisions) == 0 {
+	if len(projection.collisions) == 0 {
 		return projection, nil
 	}
 	cleanup, err := command.privateIndex()
@@ -89,30 +89,10 @@ func projectStrictSyncStash(ctx context.Context, executor shared.GitExecutor, st
 	}
 	defer func() { resultErr = errors.Join(resultErr, cleanup()) }()
 
-	// Save C + (B -> I) before stash apply, which omits index restoration
-	// when its working-tree merge conflicts.
-	if _, err := command.run(gitReadTreeSubcommand, gitHeadReferenceConstant); err != nil {
-		return projection, err
-	}
-	patch, err := command.run(gitDiffSubcommandConstant, "--binary", "--no-textconv", "--no-ext-diff", "--no-color",
-		"--src-prefix=a/", "--dst-prefix=b/", "--no-relative", "--unified=3", gitDiffNoRenamesFlagConstant,
-		parents[0], parents[1], gitPathspecSeparatorConstant)
-	if err != nil {
-		return projection, err
-	}
-	if patch != "" {
-		if _, err := command.execute([]string{"apply", "--cached"}, []byte(patch)); err != nil {
-			return projection, err
-		}
-	}
-	projection.indexTree, err = command.object(gitWriteTreeSubcommand)
-	if err != nil {
-		return projection, err
-	}
 	if _, err := command.run(gitReadTreeSubcommand, stash.CommitID); err != nil {
 		return projection, err
 	}
-	if _, err := command.run(append([]string{gitRestoreSubcommand, gitRestoreStagedFlag, gitSourceFlag, parents[2], gitPathspecSeparatorConstant}, collisions...)...); err != nil {
+	if _, err := command.run(append([]string{gitRestoreSubcommand, gitRestoreStagedFlag, gitSourceFlag, parents[2], gitPathspecSeparatorConstant}, projection.collisions...)...); err != nil {
 		return projection, err
 	}
 	workingTree, err := command.object(gitWriteTreeSubcommand)
@@ -122,14 +102,14 @@ func projectStrictSyncStash(ctx context.Context, executor shared.GitExecutor, st
 	if _, err := command.run(gitReadTreeSubcommand, parents[2]); err != nil {
 		return projection, err
 	}
-	if _, err := command.run(append([]string{"update-index", "--force-remove", gitPathspecSeparatorConstant}, collisions...)...); err != nil {
+	if _, err := command.run(append([]string{"update-index", "--force-remove", gitPathspecSeparatorConstant}, projection.collisions...)...); err != nil {
 		return projection, err
 	}
-	projection.untrackedTree, err = command.object(gitWriteTreeSubcommand)
+	untrackedTree, err := command.object(gitWriteTreeSubcommand)
 	if err != nil {
 		return projection, err
 	}
-	remainingCommit, err := command.object(gitCommitTreeSubcommand, projection.untrackedTree, gitCommitMessageFlagConstant, strictSyncStashProjectionMessage)
+	remainingCommit, err := command.object(gitCommitTreeSubcommand, untrackedTree, gitCommitMessageFlagConstant, strictSyncStashProjectionMessage)
 	if err != nil {
 		return projection, err
 	}
@@ -170,7 +150,7 @@ func (paths strictSyncTrackedPaths) prefixConflict(path string) string {
 }
 
 func (projection strictSyncStashProjection) rejectSymbolicLinkConflicts(ctx context.Context, service mergeConflictResolutionService) error {
-	if projection.indexTree == "" {
+	if len(projection.collisions) == 0 {
 		return nil
 	}
 	paths, err := service.unmergedPaths(ctx)
@@ -191,29 +171,47 @@ func (projection strictSyncStashProjection) rejectSymbolicLinkConflicts(ctx cont
 	return nil
 }
 
+// Git skips index restoration when the working-tree merge of a stash conflicts,
+// and it leaves every cleanly merged path staged. After conflict resolution,
+// apply the original staged changes to the destination and restore that index.
 func (projection strictSyncStashProjection) restoreIndex(ctx context.Context, executor shared.GitExecutor) (resultErr error) {
-	if projection.indexTree == "" {
-		return nil
-	}
 	command := strictSyncStashGit{ctx: ctx, executor: executor, path: projection.stash.Path}
+	cleanup, err := command.privateIndex()
+	if err != nil {
+		return err
+	}
+	defer func() { resultErr = errors.Join(resultErr, cleanup()) }()
 	// A remaining untracked restoration failure must not be mistaken for a
 	// resolved tracked conflict and permit the recovery stash to be dropped.
 	if len(projection.remaining) > 0 {
-		cleanup, err := command.privateIndex()
-		if err != nil {
+		if _, err := command.run(gitReadTreeSubcommand, projection.stash.CommitID+gitUntrackedParentSuffix); err != nil {
 			return err
 		}
-		defer func() { resultErr = errors.Join(resultErr, cleanup()) }()
-		if _, err := command.run(gitReadTreeSubcommand, projection.untrackedTree); err != nil {
-			return err
-		}
-		if _, err := command.run(append([]string{"update-index", "--refresh", gitPathspecSeparatorConstant}, projection.remaining...)...); err != nil {
+		if _, err := command.run("update-index", "--refresh"); err != nil {
 			return fmt.Errorf("verify restored strict sync untracked files: %w", err)
 		}
 	}
+	if _, err := command.run(gitReadTreeSubcommand, gitHeadReferenceConstant); err != nil {
+		return err
+	}
+	patch, err := command.run(gitDiffSubcommandConstant, "--binary", "--no-textconv", "--no-ext-diff", "--no-color",
+		"--src-prefix=a/", "--dst-prefix=b/", "--no-relative", "--unified=3", gitDiffNoRenamesFlagConstant,
+		projection.stash.CommitID+gitParentSuffix, projection.stash.CommitID+gitIndexParentSuffix, gitPathspecSeparatorConstant)
+	if err != nil {
+		return err
+	}
+	if patch != "" {
+		if _, err := command.execute([]string{"apply", "--cached"}, []byte(patch)); err != nil {
+			return err
+		}
+	}
+	indexTree, err := command.object(gitWriteTreeSubcommand)
+	if err != nil {
+		return err
+	}
 	command.environment = nil
 	// Merge the saved tree into the index to retain skip-worktree metadata.
-	_, err := command.run(gitReadTreeSubcommand, "-m", projection.indexTree)
+	_, err = command.run(gitReadTreeSubcommand, "-m", indexTree)
 	return err
 }
 

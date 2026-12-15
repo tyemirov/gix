@@ -263,7 +263,7 @@ func (service mergeConflictResolutionService) Resolve(ctx context.Context, optio
 	}
 
 	if options.Completion == mergeConflictCompletionPreserveIndex {
-		service.report(shared.EventLevelInfo, shared.EventCodeAIMergeResolution, "all conflict resolution strategies validated; preserving the restored index", map[string]string{
+		service.report(shared.EventLevelInfo, shared.EventCodeAIMergeResolution, "all conflict resolution strategies validated; restoring the original Git index", map[string]string{
 			"paths": strings.Join(paths, ", "),
 		})
 	} else {
@@ -403,10 +403,14 @@ func (service mergeConflictResolutionService) reportConflictDetected(paths []str
 	if len(paths) == 1 {
 		pathNoun = "path"
 	}
+	operation := fmt.Sprintf("merging %s into %s", strings.TrimSpace(options.SourceReference), strings.TrimSpace(options.TargetBranch))
+	if options.Completion == mergeConflictCompletionPreserveIndex {
+		operation = fmt.Sprintf("restoring stash %s on %s", strings.TrimSpace(options.SourceReference), strings.TrimSpace(options.TargetBranch))
+	}
 	service.report(
 		shared.EventLevelInfo,
 		shared.EventCodeMergeConflict,
-		fmt.Sprintf("detected %d conflicted %s while merging %s into %s; exhausting fidelity-first resolution strategies before rollback", len(paths), pathNoun, strings.TrimSpace(options.SourceReference), strings.TrimSpace(options.TargetBranch)),
+		fmt.Sprintf("detected %d conflicted %s while %s; exhausting fidelity-first resolution strategies before rollback", len(paths), pathNoun, operation),
 		map[string]string{
 			"paths":            strings.Join(paths, ", "),
 			"source_reference": strings.TrimSpace(options.SourceReference),

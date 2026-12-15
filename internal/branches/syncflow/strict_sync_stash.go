@@ -247,9 +247,9 @@ func restoreStrictSyncStash(ctx context.Context, executor shared.GitExecutor, st
 		if !conflictObserved {
 			return errors.Join(applyErr, errors.New(strictSyncStashUnmergedStateMessage))
 		}
-	}
-	if indexErr := projection.restoreIndex(ctx, executor); indexErr != nil {
-		return fmt.Errorf(strictSyncStashIndexFailureTemplate, stash.Path, indexErr)
+		if indexErr := projection.restoreIndex(ctx, executor); indexErr != nil {
+			return fmt.Errorf(strictSyncStashIndexFailureTemplate, stash.Path, indexErr)
+		}
 	}
 	if intentErr := restoreStrictSyncIntentToAdd(ctx, executor, stash); intentErr != nil {
 		return intentErr
