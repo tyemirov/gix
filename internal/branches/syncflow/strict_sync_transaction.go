@@ -39,6 +39,12 @@ const (
 	strictSyncHandoffMessage                  = "failed sync could not restore the starting checkout, local state, and adopted worktree topology"
 	strictSyncOwnershipHandoffMessage         = "strict sync detected a concurrent checkout or index change; gix preserved the current state and transaction snapshots for manual recovery; stop the other writer before retrying"
 	strictSyncPublishedHandoffMessage         = "strict sync published remote changes but finalization failed; gix preserved the invocation-owned recovery state and did not report SYNCED"
+	strictSyncRejectedPushHandoffMessage      = "strict sync preserved local commits and recovery snapshots after a rejected push; finalization failed; resolve the reported failure before retrying"
+	strictSyncStashConflictHandoffTemplate    = "strict sync kept the updated branch %s and every restored file; started from %s"
+	strictSyncStashConflictGuidanceTemplate   = "; unresolved conflicts remain in %s; resolve and stage each file, then remove stash %s"
+	strictSyncStashDropGuidanceTemplate       = " with git stash drop %s"
+	strictSyncOriginalWorkGuidanceTemplate    = "; stash %s keeps the original local work from before an earlier restoration"
+	strictSyncStashCompareFailureTemplate     = "compare strict sync recovery stashes at %s: %w"
 	strictSyncReferenceOwnershipTemplate      = "local branch %s changed outside the strict-sync transaction: expected %s, found %s"
 	strictSyncPushStatusMissingMessage        = "successful strict-sync push did not return a porcelain ref status"
 	strictSyncPushStatusInvalidTemplate       = "successful strict-sync push returned unknown porcelain status %q"
@@ -57,6 +63,8 @@ type strictSyncTransaction struct {
 	worktreeMutations map[string]struct{}
 	targetBranch      string
 	pushRejection     *strictSyncPushRejection
+	stashConflict     *strictSyncStashConflictError
+	completing        bool
 	localFinalized    bool
 	published         bool
 	restoring         bool
@@ -78,6 +86,8 @@ type strictSyncWorktreeSnapshot struct {
 	Worktree      listedWorktree
 	Backup        *strictSyncStash
 	BackupDropped bool
+	// Retained keeps a Backup that holds work that no other stash contains.
+	Retained bool
 }
 
 type strictSyncRollbackResult struct {
@@ -173,10 +183,12 @@ func (transaction *strictSyncTransaction) finalizeSnapshots(ctx context.Context)
 		if restoreErr := transaction.editEvidence.restoreWorktreeTimes(ctx, transaction.environment.GitExecutor, snapshot.Worktree.Path); restoreErr != nil {
 			return fmt.Errorf(strictSyncFinalizeFailureTemplate, snapshot.Worktree.Path, restoreErr)
 		}
-		if snapshot.Backup == nil || snapshot.BackupDropped {
+		if snapshot.Backup == nil || snapshot.BackupDropped || snapshot.Retained {
 			continue
 		}
-		if dropErr := dropStrictSyncStash(ctx, transaction.environment.GitExecutor, *snapshot.Backup); dropErr != nil {
+		// All worktrees share one stash list. Adoption can remove a sibling worktree.
+		backup := strictSyncStash{CommitID: snapshot.Backup.CommitID, Path: transaction.repository.Path}
+		if dropErr := dropStrictSyncStash(ctx, transaction.environment.GitExecutor, backup); dropErr != nil {
 			return fmt.Errorf(strictSyncFinalizeFailureTemplate, snapshot.Worktree.Path, dropErr)
 		}
 		snapshot.BackupDropped = true
@@ -425,12 +437,81 @@ func (transaction *strictSyncTransaction) reportOwnershipHandoff() {
 	)
 }
 
-func (transaction *strictSyncTransaction) reportPublishedHandoff(reason error) {
+// retainOriginalWork keeps the caller snapshot when an intermediate restoration
+// already resolved conflicts, because the invocation stash then holds that result.
+// An owned stash remains only when its restoration did not complete.
+func (transaction *strictSyncTransaction) retainOriginalWork(ctx context.Context) error {
+	executor := transaction.environment.GitExecutor
+	for snapshotIndex := range transaction.touchedWorktrees {
+		snapshot := &transaction.touchedWorktrees[snapshotIndex]
+		for _, carried := range transaction.ownedStashes {
+			if snapshot.Backup == nil || !sameFilesystemPath(snapshot.Worktree.Path, carried.Path) {
+				continue
+			}
+			originalTrees, originalErr := strictSyncStashTrees(ctx, executor, *snapshot.Backup)
+			carriedTrees, carriedErr := strictSyncStashTrees(ctx, executor, carried)
+			snapshot.Retained = originalErr != nil || carriedErr != nil || originalTrees != carriedTrees
+			if compareErr := errors.Join(originalErr, carriedErr); compareErr != nil {
+				return fmt.Errorf(strictSyncStashCompareFailureTemplate, snapshot.Worktree.Path, compareErr)
+			}
+		}
+	}
+	return nil
+}
+
+// finalizeHandoff removes the snapshots that the operator does not need. The
+// handoff continues when this cleanup fails.
+func (transaction *strictSyncTransaction) finalizeHandoff(ctx context.Context) error {
+	return errors.Join(transaction.retainOriginalWork(ctx), transaction.finalizeSnapshots(ctx))
+}
+
+// stashGuidance names the remaining work. Call it after snapshot cleanup,
+// because that cleanup moves the stash list positions.
+func (transaction *strictSyncTransaction) stashGuidance(ctx context.Context) string {
+	guidance := ""
+	if conflict := transaction.stashConflict; conflict != nil {
+		guidance = fmt.Sprintf(strictSyncStashConflictGuidanceTemplate, strings.Join(conflict.Paths, ", "), conflict.Stash.CommitID)
+		reference, referenceErr := strictSyncStashReference(ctx, transaction.environment.GitExecutor, conflict.Stash)
+		if referenceErr != nil {
+			guidance += fmt.Sprintf("; %s", referenceErr)
+		} else {
+			guidance += fmt.Sprintf(strictSyncStashDropGuidanceTemplate, reference)
+		}
+	}
+	for _, snapshot := range transaction.touchedWorktrees {
+		if snapshot.Retained {
+			guidance += fmt.Sprintf(strictSyncOriginalWorkGuidanceTemplate, snapshot.Backup.CommitID)
+		}
+	}
+	return guidance
+}
+
+func (transaction *strictSyncTransaction) reportStashConflictHandoff(ctx context.Context) {
+	conflict := transaction.stashConflict
+	startingReference := transaction.startingWorktree.BranchName
+	if startingReference == "" {
+		startingReference = transaction.startingWorktree.Commit
+	}
 	transaction.environment.ReportRepositoryEvent(
 		transaction.repository,
 		shared.EventLevelError,
 		shared.EventCodeSyncSwitchHandoff,
-		strictSyncPublishedHandoffMessage,
+		fmt.Sprintf(strictSyncStashConflictHandoffTemplate, conflict.Branch, startingReference)+transaction.stashGuidance(ctx),
+		map[string]string{
+			"target_branch":      conflict.Branch,
+			"starting_reference": startingReference,
+			"paths":              strings.Join(conflict.Paths, ", "),
+			"stash":              conflict.Stash.CommitID,
+		},
+	)
+}
+
+func (transaction *strictSyncTransaction) reportPublishedHandoff(ctx context.Context, reason error) {
+	transaction.environment.ReportRepositoryEvent(
+		transaction.repository,
+		shared.EventLevelError,
+		shared.EventCodeSyncSwitchHandoff,
+		strictSyncPublishedHandoffMessage+transaction.stashGuidance(ctx),
 		map[string]string{
 			"target_branch": transaction.targetBranch,
 			"reason":        strings.TrimSpace(reason.Error()),
@@ -819,8 +900,8 @@ func sortedStrictSyncMutationReferenceNames(references map[string]strictSyncBran
 	return names
 }
 
-func (transaction *strictSyncTransaction) reportRejectedPushHandoff(reason error) {
+func (transaction *strictSyncTransaction) reportRejectedPushHandoff(ctx context.Context, reason error) {
 	transaction.environment.ReportRepositoryEvent(transaction.repository, shared.EventLevelError, shared.EventCodeSyncSwitchHandoff,
-		"strict sync preserved local commits and recovery snapshots after a rejected push; finalization failed; resolve the reported failure before retrying",
+		strictSyncRejectedPushHandoffMessage+transaction.stashGuidance(ctx),
 		map[string]string{"target_branch": transaction.targetBranch, "reason": strings.TrimSpace(reason.Error()), "published": fmt.Sprintf("%t", transaction.published)})
 }

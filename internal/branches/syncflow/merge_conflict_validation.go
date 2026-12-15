@@ -13,10 +13,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Validate the assembled file at the model-output boundary, before staging.
-// Syntax validation does not establish that the merged behavior is correct.
-func validateAssembledMergeFile(conflictFile mergeConflictFile, content string) error {
-	path := conflictFile.Path
+// mergeFileSyntaxError applies the parser that the file extension selects.
+func mergeFileSyntaxError(path string, content string) error {
 	var validationErr error
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".go":
@@ -39,7 +37,18 @@ func validateAssembledMergeFile(conflictFile mergeConflictFile, content string) 
 			}
 		}
 	}
-	if validationErr != nil {
+	return validationErr
+}
+
+// Validate the assembled file at the model-output boundary, before staging.
+// Syntax validation does not establish that the merged behavior is correct.
+func validateAssembledMergeFile(conflictFile mergeConflictFile, content string) error {
+	path := conflictFile.Path
+	// Reject only a syntax error that the merge introduced. A source that already
+	// fails the parser, such as JSON with comments, keeps that state.
+	if validationErr := mergeFileSyntaxError(path, content); validationErr != nil &&
+		(!conflictFile.OursPresent || mergeFileSyntaxError(path, conflictFile.Ours) == nil) &&
+		(!conflictFile.TheirsPresent || mergeFileSyntaxError(path, conflictFile.Theirs) == nil) {
 		return fmt.Errorf("validate assembled merge file %s: %w", path, validationErr)
 	}
 	if filepath.Base(path) == "ISSUES.md" || filepath.Base(path) == "ARCHIVE.md" {

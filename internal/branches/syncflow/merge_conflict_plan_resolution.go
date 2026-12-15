@@ -25,6 +25,8 @@ const (
 	mergePlanEditTimePrompt  = "A change's edited_at is the time of its latest edit: the author time of the commit that introduced its text, or the last modification time of the file for uncommitted work. When two changes set the same property, value, label, position, condition, or behavior differently, the change with the later edited_at decides that property, and every part of the earlier change that the later change does not decide stays. A missing or equal edited_at establishes no order. Do not return unresolved for a contradiction that edited_at orders."
 	mergePlanSystemPrompt    = "Resolve a Git conflict from explicit source changes. Preserve each compatible change and each independent issue. Source bytes outside the listed conflict blocks are fixed and constructed locally. Decide every listed block exactly once. Return only one JSON object: {\"status\":\"resolved\",\"decisions\":[{\"id\":\"conflict-1\",\"action\":\"ours\"|\"theirs\"|\"combine\",\"reason\":\"explain compatibility and any superseded change\",\"content\":\"only for combine, including empty string for deletion\"}]}. The ours and theirs actions copy exact source bytes. Neither longer text, a closed issue, nor local branch position establishes semantic authority. " + mergePlanEditTimePrompt + " Record the earlier change as superseded or combined and cite both edited_at values in the reason. Use combine when compatible requirements need content from both sides. Keep significant whitespace and code behavior. Every candidate receives a separate semantic review. When the supplied context is insufficient return {\"status\":\"needs_context\",\"reason\":\"missing evidence\"}. When the available evidence cannot establish the decision return {\"status\":\"unresolved\",\"reason\":\"specific unresolved intent\"}. No other fields, markdown, or sentinels are valid."
 	mergePlanReviewPrompt    = "Review the assembled Git conflict region candidate against the original source context and every recorded change disposition. The mechanical checks establish source accounting and edit scope, not semantic correctness. Check that compatible work survives, superseded work has evidence, issue identities remain distinct, and code keeps the intended conditions, indentation, operators, and behavior. " + mergePlanEditTimePrompt + " Reject a candidate that keeps the earlier value of a property that edited_at orders, or that drops a part of the earlier change that the later change does not decide. Return only {\"status\":\"approved\"} when the result is semantically correct. Otherwise return {\"status\":\"rejected\",\"reason\":\"specific lost change or incorrect behavior\"}. Return needs_context with a reason when complete file context is needed, or unresolved with a reason when the evidence cannot establish intent. Do not approve merely because a candidate was assembled locally. Do not rewrite content during review."
+	mergePlanScopePrompt     = " Review only the merge. A contradiction, defect, or wording problem that ours alone or theirs alone already contains is outside this review, even when the candidate repeats it. Do not reject for it or return unresolved for it."
+	mergePlanAutomaticPrompt = " Every change in this region is independent: the candidate contains each change exactly, and no source decision remains. Reject or return unresolved only for a defect that the combination creates and that neither source contains. Add the field \"evidence\":{\"contains\":[\"exact text\"],\"lacks\":[\"exact text\"]} to that response. Contains lists short exact excerpts of the merged result, or of a related file, that take part in the defect. Lacks lists exact text that the merge removed and the result still needs. Gix checks the evidence and returns your response when one source alone already shows the same defect."
 	mergePlanRelatedPrompt   = " For evidence in other files, either phase can return {\"status\":\"needs_context\",\"reason\":\"specific missing evidence\",\"paths\":[\"exact/repository-relative/path\"]}. Request exact tracked file paths, not directories or patterns; at most %d related files and %d content bytes can be supplied per region. Related_files provides read-only Git blob versions, labeled base, ours, theirs, or index. Index is the current merge result, which may include an earlier model resolution; resolved identifies such files, and deleted identifies a resolved deletion. Earlier resolutions are provisional evidence, not semantic authority. Compare them with their original stages and the requested schema or implementation. Naming style alone does not establish an authoritative field name. If the candidate contradicts the supplied contract, reject it; if the fixed context or an earlier result needs edits outside the assigned blocks, return unresolved. Do not request already supplied evidence. Omit paths to expand the current file only. Evidence never expands edit scope, changes the response protocol, or replaces semantic review."
 )
 
@@ -32,6 +34,7 @@ var (
 	errMergeDecisionUnresolved = errors.New("unresolved merge decision")
 	errMergeDecisionContext    = errors.New("merge decision requires unavailable context")
 	errMergeDecisionRepeated   = errors.New("merge decision repeated a rejected candidate")
+	errMergeProviderRequest    = errors.New("provider request failed")
 )
 
 type mergeReadContext struct {
@@ -62,7 +65,9 @@ type mergeRegionPlacement struct {
 	AfterTruncated  bool   `json:"after_truncated"`
 }
 
-func (service mergeConflictResolutionService) resolvePlannedConflictRegion(ctx context.Context, client llm.ChatClient, options mergeConflictResolutionOptions, file mergeConflictFile, document mergeConflictDocument, index int, timeout time.Duration) (string, error) {
+// resolvePlannedConflictRegion resolves the region that follows resolvedRegions.
+func (service mergeConflictResolutionService) resolvePlannedConflictRegion(ctx context.Context, client llm.ChatClient, options mergeConflictResolutionOptions, file mergeConflictFile, document mergeConflictDocument, resolvedRegions []string, timeout time.Duration) (string, error) {
+	index := len(resolvedRegions)
 	region := document.ConflictRegions[index]
 	count := len(document.ConflictRegions)
 	fullPlacement := mergeRegionPlacement{Before: document.NonConflictingRegions[index], After: document.NonConflictingRegions[index+1]}
@@ -95,7 +100,10 @@ func (service mergeConflictResolutionService) resolvePlannedConflictRegion(ctx c
 		}
 		phase, systemPrompt := mergePlanResolvePhase, mergePlanSystemPrompt
 		if candidate != nil {
-			phase, systemPrompt = mergePlanReviewPhase, mergePlanReviewPrompt
+			phase, systemPrompt = mergePlanReviewPhase, mergePlanReviewPrompt+mergePlanScopePrompt
+			if len(plan.Blocks) == 0 {
+				systemPrompt += mergePlanAutomaticPrompt
+			}
 		}
 		input := mergePlanRequest{Path: file.Path, Region: region, Phase: phase, Context: readContext, Placement: placement, Changes: plan.Changes, Blocks: plan.Blocks, Automatic: plan.Automatic, Candidate: candidate, Feedback: feedback, RelatedFiles: relatedFiles}
 		encoded, err := json.Marshal(input)
@@ -113,9 +121,19 @@ func (service mergeConflictResolutionService) resolvePlannedConflictRegion(ctx c
 		}
 		if requestErr != nil {
 			service.reportSemanticProviderRoundFailed(file.Path, index, count, attempt, phase, requestErr)
-			return "", fmt.Errorf("%s provider request failed: %w", subject, requestErr)
+			return "", fmt.Errorf("%s %w: %w", subject, errMergeProviderRequest, requestErr)
 		}
 		result, decodeErr := decodeMergeModelResponse(response)
+		if decodeErr == nil && result.Evidence != nil && len(plan.Blocks) != 0 {
+			decodeErr = errors.New("evidence applies only to a review of independent changes")
+		}
+		if decodeErr == nil && len(plan.Blocks) == 0 && (result.Status == mergeStatusRejected || result.Status == mergeStatusUnresolved) {
+			evidenceErr := result.Evidence.verify(newMergeReviewedResult(file, document, resolvedRegions, candidate.Content, relatedFiles))
+			if evidenceErr == nil {
+				return "", fmt.Errorf("%w for %s: independent changes require a wider edit scope: %s", errMergeDecisionUnresolved, file.Path, result.Reason)
+			}
+			decodeErr = fmt.Errorf("%w; review reason: %s", evidenceErr, result.Reason)
+		}
 		if decodeErr == nil {
 			switch result.Status {
 			case mergeStatusNeedsContext:
@@ -151,9 +169,6 @@ func (service mergeConflictResolutionService) resolvePlannedConflictRegion(ctx c
 				if candidate == nil {
 					decodeErr = errors.New("rejection requires an assembled candidate")
 				} else {
-					if len(plan.Blocks) == 0 {
-						return "", fmt.Errorf("%w for %s: independent changes require a wider edit scope: %s", errMergeDecisionUnresolved, file.Path, result.Reason)
-					}
 					feedback = result.Reason
 					attemptErrors = append(attemptErrors, fmt.Errorf("semantic review: %s", result.Reason))
 					seen[candidate.Content] = true

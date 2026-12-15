@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,10 +61,16 @@ const (
 	mergeConflictResolutionAbsentStage          = "(file absent in this stage)"
 	mergeConflictResolutionProgressMaximum      = 10 * time.Second
 	mergeConflictResolutionRollbackTimeout      = 30 * time.Second
+	mergeConflictUnresolvedPathTemplate         = "%s keeps its conflict: %s"
+	mergeConflictStartMarker                    = "<<<<<<<"
+	mergeConflictMarkerTextError                = "source text of %s contains a conflict marker and requires an explicit Git resolution"
+	gitDiffCheckFailureExitCode                 = 2
 )
 
 var (
 	errMergeConflictResolutionDeadline = errors.New("AI merge resolution deadline exceeded")
+	errMergeRequestsStopped            = errors.New("no model request after an earlier provider failure")
+	errMergeLinkedPaths                = errors.New("structural conflict requires an explicit Git resolution of linked paths")
 )
 
 type mergeConflictResolutionService struct {
@@ -94,6 +102,21 @@ const (
 	mergeConflictCompletionPreserveIndex
 )
 
+// mergeConflictUnresolvedError lists the files that stay unmerged after a stash
+// restoration processed every conflicted file.
+type mergeConflictUnresolvedError struct {
+	Paths  []string
+	Causes []error
+}
+
+func (unresolved *mergeConflictUnresolvedError) Error() string {
+	return errors.Join(unresolved.Causes...).Error()
+}
+
+func (unresolved *mergeConflictUnresolvedError) Unwrap() []error {
+	return unresolved.Causes
+}
+
 type mergeConflictFile struct {
 	Path            string
 	Base            string
@@ -103,11 +126,13 @@ type mergeConflictFile struct {
 	TheirsPresent   bool
 	Theirs          string
 	WorktreeContent string
+	Renumbered      []mergeConflictRenumberedIssue
 }
 
 type mergeConflictFileResolution struct {
-	Delete  bool
-	Content string
+	Delete     bool
+	Content    string
+	Renumbered []mergeConflictRenumberedIssue
 }
 
 type mergeConflictDocument struct {
@@ -200,6 +225,9 @@ func (service mergeConflictResolutionService) Resolve(ctx context.Context, optio
 		return false, nil
 	}
 	service.reportConflictDetected(paths, options, timeout)
+	if linkErr := service.rejectSymbolicLinkConflicts(paths); linkErr != nil {
+		return true, linkErr
+	}
 	service.resolvedSources = make(map[string]mergeConflictFile)
 	incomingParentCommit, incomingParentErr := service.resolveIncomingParentCommit(ctx, options)
 	if incomingParentErr != nil {
@@ -212,41 +240,54 @@ func (service mergeConflictResolutionService) Resolve(ctx context.Context, optio
 	service.changeDater = changeDater
 
 	var client llm.ChatClient
+	var providerErr error
 	clientProvider := func() (llm.ChatClient, error) {
+		if providerErr != nil {
+			return nil, errMergeRequestsStopped
+		}
 		if client != nil {
 			return client, nil
 		}
-		resolvedClient, clientErr := resolveMergeConflictResolutionClient(service.commitMessages)
-		if clientErr != nil {
-			return nil, clientErr
-		}
-		client = resolvedClient
-		return client, nil
+		client, providerErr = resolveMergeConflictResolutionClient(service.commitMessages)
+		return client, providerErr
 	}
 
+	unresolved := &mergeConflictUnresolvedError{}
 	for pathIndex := range paths {
 		conflictFile, conflictFileErr := service.collectConflictFile(ctx, paths[pathIndex])
 		if conflictFileErr != nil {
 			return true, service.normalizeResolutionError(ctx, conflictFileErr)
 		}
 		resolution, resolutionErr := service.resolveConflictFile(ctx, clientProvider, options, conflictFile, timeout)
+		if resolutionErr == nil && !resolution.Delete {
+			resolutionErr = validateAssembledMergeFile(conflictFile, resolution.Content)
+		}
 		if resolutionErr != nil {
-			return true, service.normalizeResolutionError(ctx, resolutionErr)
+			if options.Completion != mergeConflictCompletionPreserveIndex || mergeConflictStopsRestoration(ctx, resolutionErr) {
+				return true, service.normalizeResolutionError(ctx, resolutionErr)
+			}
+			if errors.Is(resolutionErr, errMergeProviderRequest) {
+				providerErr = resolutionErr
+			}
+			unresolved.Paths = append(unresolved.Paths, conflictFile.Path)
+			unresolved.Causes = append(unresolved.Causes, resolutionErr)
+			service.report(shared.EventLevelWarn, shared.EventCodeAIMergeResolution,
+				fmt.Sprintf(mergeConflictUnresolvedPathTemplate, conflictFile.Path, strings.ReplaceAll(strings.TrimSpace(resolutionErr.Error()), "\n", "; ")),
+				map[string]string{"path": conflictFile.Path, "reason": resolutionErr.Error()})
+			continue
 		}
 		if resolution.Delete {
 			if deleteErr := service.stageDeletedFile(ctx, conflictFile.Path); deleteErr != nil {
 				return true, service.normalizeResolutionError(ctx, deleteErr)
 			}
 		} else {
-			if validationErr := validateAssembledMergeFile(conflictFile, resolution.Content); validationErr != nil {
-				return true, validationErr
-			}
 			if writeErr := service.writeResolvedFile(conflictFile.Path, resolution.Content); writeErr != nil {
 				return true, service.normalizeResolutionError(ctx, writeErr)
 			}
 			if stageErr := service.stageResolvedFile(ctx, conflictFile.Path); stageErr != nil {
 				return true, service.normalizeResolutionError(ctx, stageErr)
 			}
+			service.reportRenumberedIssues(conflictFile.Path, resolution.Renumbered)
 		}
 		service.resolvedSources[conflictFile.Path] = conflictFile
 	}
@@ -255,11 +296,14 @@ func (service mergeConflictResolutionService) Resolve(ctx context.Context, optio
 	if remainingErr != nil {
 		return true, service.normalizeResolutionError(ctx, fmt.Errorf(mergeConflictResolutionInspectFailure, remainingErr))
 	}
-	if len(remainingPaths) > 0 {
+	if !slices.Equal(remainingPaths, unresolved.Paths) {
 		return true, fmt.Errorf("unresolved merge conflicts remain: %s", strings.Join(remainingPaths, ", "))
 	}
 	if indexCheckErr := service.validateResolvedMergeIndex(ctx, options.SourceReference, incomingParentCommit); indexCheckErr != nil {
 		return true, service.normalizeResolutionError(ctx, indexCheckErr)
+	}
+	if len(unresolved.Paths) > 0 {
+		return true, unresolved
 	}
 
 	if options.Completion == mergeConflictCompletionPreserveIndex {
@@ -278,6 +322,34 @@ func (service mergeConflictResolutionService) Resolve(ctx context.Context, optio
 		"paths": strings.Join(paths, ", "),
 	})
 	return true, nil
+}
+
+// rejectSymbolicLinkConflicts stops before any file write, because a write to a
+// symbolic link changes its target instead of the link.
+func (service mergeConflictResolutionService) rejectSymbolicLinkConflicts(paths []string) error {
+	for _, path := range paths {
+		info, err := os.Lstat(filepath.Join(service.repositoryPath, path))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect conflict file type for %q: %w", path, err)
+		}
+		if info.Mode().Type() == os.ModeSymlink {
+			return fmt.Errorf("symbolic link conflict for %q requires an explicit Git resolution", path)
+		}
+	}
+	return nil
+}
+
+// mergeConflictStopsRestoration separates failures that stop a stash restoration
+// from a file that stays unmerged. Linked paths stop it because the original
+// staged changes can name a path that the destination moved.
+func mergeConflictStopsRestoration(ctx context.Context, resolutionErr error) bool {
+	var commandFailure execshell.CommandFailedError
+	var executionFailure execshell.CommandExecutionError
+	var fileFailure *fs.PathError
+	return ctx.Err() != nil || errors.Is(resolutionErr, errMergeLinkedPaths) || errors.As(resolutionErr, &commandFailure) || errors.As(resolutionErr, &executionFailure) || errors.As(resolutionErr, &fileFailure)
 }
 
 func (service mergeConflictResolutionService) resolveIncomingParentCommit(ctx context.Context, options mergeConflictResolutionOptions) (string, error) {
@@ -346,26 +418,13 @@ func (service mergeConflictResolutionService) validateResolvedMergeIndex(ctx con
 
 	for pathIndex := range stagedPaths {
 		path := stagedPaths[pathIndex]
-		currentParentCheckErr := executeGit(ctx, service.executor, service.repositoryPath, []string{
-			gitDiffSubcommandConstant,
-			gitDiffCachedFlagConstant,
-			gitDiffCheckFlagConstant,
-			gitPathspecSeparatorConstant,
-			path,
-		})
+		currentParentCheckErr := service.executeGitForPath(ctx, path, gitDiffSubcommandConstant, gitDiffCachedFlagConstant, gitDiffCheckFlagConstant)
 		if currentParentCheckErr == nil {
 			continue
 		}
 
-		incomingParentCheckErr := executeGit(ctx, service.executor, service.repositoryPath, []string{
-			gitDiffSubcommandConstant,
-			gitDiffCachedFlagConstant,
-			gitDiffCheckFlagConstant,
-			incomingParentCommit,
-			gitPathspecSeparatorConstant,
-			path,
-		})
-		if incomingParentCheckErr != nil {
+		incomingParentCheckErr := service.executeGitForPath(ctx, path, gitDiffSubcommandConstant, gitDiffCachedFlagConstant, gitDiffCheckFlagConstant, incomingParentCommit)
+		if incomingParentCheckErr != nil && !inheritedWhitespaceErrors(path, currentParentCheckErr, incomingParentCheckErr) {
 			return fmt.Errorf(
 				mergeConflictResolutionIndexCheckTemplate,
 				errors.Join(
@@ -398,6 +457,32 @@ func (service mergeConflictResolutionService) normalizeResolutionError(ctx conte
 	return resolutionErr
 }
 
+// inheritedWhitespaceErrors reports whether each whitespace error in a path comes
+// from one parent. Git reports an error that the merge created against both parents.
+func inheritedWhitespaceErrors(path string, parentCheckErrs ...error) bool {
+	reported := map[string]bool{}
+	for _, parentCheckErr := range parentCheckErrs {
+		var checkFailure execshell.CommandFailedError
+		if !errors.As(parentCheckErr, &checkFailure) || checkFailure.Result.ExitCode != gitDiffCheckFailureExitCode {
+			return false
+		}
+		previouslyReported := len(reported)
+		for _, line := range strings.Split(checkFailure.Result.StandardOutput, "\n") {
+			if !strings.HasPrefix(line, path+":") {
+				continue
+			}
+			if reported[line] {
+				return false
+			}
+			reported[line] = true
+		}
+		if len(reported) == previouslyReported {
+			return false
+		}
+	}
+	return true
+}
+
 func (service mergeConflictResolutionService) reportConflictDetected(paths []string, options mergeConflictResolutionOptions, timeout time.Duration) {
 	pathNoun := "paths"
 	if len(paths) == 1 {
@@ -410,7 +495,7 @@ func (service mergeConflictResolutionService) reportConflictDetected(paths []str
 	service.report(
 		shared.EventLevelInfo,
 		shared.EventCodeMergeConflict,
-		fmt.Sprintf("detected %d conflicted %s while %s; exhausting fidelity-first resolution strategies before rollback", len(paths), pathNoun, operation),
+		fmt.Sprintf("detected %d conflicted %s while %s; starting fidelity-first resolution strategies", len(paths), pathNoun, operation),
 		map[string]string{
 			"paths":            strings.Join(paths, ", "),
 			"source_reference": strings.TrimSpace(options.SourceReference),
@@ -505,7 +590,10 @@ func (service mergeConflictResolutionService) collectConflictFile(ctx context.Co
 	if worktreeContentErr != nil {
 		return mergeConflictFile{}, worktreeContentErr
 	}
-	if containsConflictMarker(worktreeContent) {
+	_, oursPresent := stages[2]
+	_, basePresent := stages[1]
+	_, theirsPresent := stages[3]
+	if oursPresent && theirsPresent && containsConflictMarker(worktreeContent) {
 		if diff3Err := service.renderDiff3ConflictRegions(ctx, path); diff3Err != nil {
 			return mergeConflictFile{}, diff3Err
 		}
@@ -514,9 +602,6 @@ func (service mergeConflictResolutionService) collectConflictFile(ctx context.Co
 			return mergeConflictFile{}, worktreeContentErr
 		}
 	}
-	_, oursPresent := stages[2]
-	_, basePresent := stages[1]
-	_, theirsPresent := stages[3]
 	return mergeConflictFile{
 		Path:            path,
 		Base:            base,
@@ -530,17 +615,7 @@ func (service mergeConflictResolutionService) collectConflictFile(ctx context.Co
 }
 
 func (service mergeConflictResolutionService) renderDiff3ConflictRegions(ctx context.Context, path string) error {
-	if checkoutErr := executeGit(
-		ctx,
-		service.executor,
-		service.repositoryPath,
-		[]string{
-			gitCheckoutSubcommandConstant,
-			gitCheckoutConflictDiff3FlagConstant,
-			gitPathspecSeparatorConstant,
-			path,
-		},
-	); checkoutErr != nil {
+	if checkoutErr := service.executeGitForPath(ctx, path, gitCheckoutSubcommandConstant, gitCheckoutConflictDiff3FlagConstant); checkoutErr != nil {
 		return fmt.Errorf(mergeConflictResolutionDiff3Template, path, checkoutErr)
 	}
 	return nil
@@ -607,10 +682,15 @@ func (service mergeConflictResolutionService) resolveConflictFile(ctx context.Co
 	// Path-local content comparisons cannot establish their resolution.
 	if (!conflictFile.BasePresent && (!conflictFile.OursPresent || !conflictFile.TheirsPresent)) ||
 		(!conflictFile.OursPresent && !conflictFile.TheirsPresent) {
-		return mergeConflictFileResolution{}, fmt.Errorf(mergeConflictStructuralError, conflictFile.Path)
+		return mergeConflictFileResolution{}, fmt.Errorf("%w: %s", errMergeLinkedPaths, conflictFile.Path)
 	}
 	if !mergeConflictFileIsText(conflictFile) {
 		return mergeConflictFileResolution{}, fmt.Errorf(mergeConflictBinaryError, conflictFile.Path)
+	}
+	// Git renders conflict regions only from two sides. Text from one side can
+	// contain a marker example, which is not a conflict region.
+	if !conflictFile.OursPresent || !conflictFile.TheirsPresent {
+		return service.resolveMarkerFreeConflictFile(ctx, clientProvider, options, conflictFile, timeout)
 	}
 	normalizedFile, cleanMerge, collisionErr := service.resolveIssueIdentifierCollisions(ctx, conflictFile)
 	if collisionErr != nil {
@@ -618,7 +698,12 @@ func (service mergeConflictResolutionService) resolveConflictFile(ctx context.Co
 	}
 	conflictFile = normalizedFile
 	if cleanMerge {
-		return mergeConflictFileResolution{Content: conflictFile.WorktreeContent}, nil
+		return mergeConflictFileResolution{Content: conflictFile.WorktreeContent, Renumbered: conflictFile.Renumbered}, nil
+	}
+	for _, source := range []string{conflictFile.Base, conflictFile.Ours, conflictFile.Theirs} {
+		if strings.HasPrefix(source, mergeConflictStartMarker) || strings.Contains(source, "\n"+mergeConflictStartMarker) {
+			return mergeConflictFileResolution{}, fmt.Errorf(mergeConflictMarkerTextError, conflictFile.Path)
+		}
 	}
 	document, parseErr := parseMergeConflictDocument(conflictFile.WorktreeContent)
 	if parseErr != nil {
@@ -628,32 +713,31 @@ func (service mergeConflictResolutionService) resolveConflictFile(ctx context.Co
 		return service.resolveMarkerFreeConflictFile(ctx, clientProvider, options, conflictFile, timeout)
 	}
 
-	resolvedRegions := make([]string, len(document.ConflictRegions))
-	for regionIndex := range document.ConflictRegions {
-		region := document.ConflictRegions[regionIndex]
+	resolvedRegions := make([]string, 0, len(document.ConflictRegions))
+	for _, region := range document.ConflictRegions {
 		switch {
 		case region.Ours == region.Theirs:
-			resolvedRegions[regionIndex] = region.Ours
+			resolvedRegions = append(resolvedRegions, region.Ours)
 			continue
 		case region.BasePresent && region.Ours == region.Base:
-			resolvedRegions[regionIndex] = region.Theirs
+			resolvedRegions = append(resolvedRegions, region.Theirs)
 			continue
 		case region.BasePresent && region.Theirs == region.Base:
-			resolvedRegions[regionIndex] = region.Ours
+			resolvedRegions = append(resolvedRegions, region.Ours)
 			continue
 		}
 		client, clientErr := clientProvider()
 		if clientErr != nil {
 			return mergeConflictFileResolution{}, clientErr
 		}
-		resolvedRegion, resolutionErr := service.resolvePlannedConflictRegion(ctx, client, options, conflictFile, document, regionIndex, timeout)
+		resolvedRegion, resolutionErr := service.resolvePlannedConflictRegion(ctx, client, options, conflictFile, document, resolvedRegions, timeout)
 		if resolutionErr != nil {
 			return mergeConflictFileResolution{}, resolutionErr
 		}
-		resolvedRegions[regionIndex] = resolvedRegion
+		resolvedRegions = append(resolvedRegions, resolvedRegion)
 	}
 
-	resolution := mergeConflictFileResolution{Content: document.resolve(resolvedRegions)}
+	resolution := mergeConflictFileResolution{Content: document.resolve(resolvedRegions), Renumbered: conflictFile.Renumbered}
 	service.report(
 		shared.EventLevelInfo,
 		shared.EventCodeAIMergeResolution,
@@ -749,7 +833,7 @@ func (service mergeConflictResolutionService) requestMergeConflictResolution(ctx
 	service.report(
 		shared.EventLevelInfo,
 		shared.EventCodeAIMergeResolution,
-		fmt.Sprintf("resolving %s with AI (attempt deadline %s; rollback remains deferred until bounded strategies are exhausted)", subject, timeout),
+		fmt.Sprintf("resolving %s with AI (attempt deadline %s)", subject, timeout),
 		map[string]string{
 			"path":      path,
 			"timeout":   timeout.String(),
@@ -870,6 +954,15 @@ func mergeConflictResolutionSemanticAttemptTimeout(options worktreeAdoptionCommi
 	return time.Duration(connectionCount) * connectionTimeout
 }
 
+// executeGitForPath selects one exact path, including a path with pattern characters.
+func (service mergeConflictResolutionService) executeGitForPath(ctx context.Context, path string, arguments ...string) error {
+	return executeGitDetails(ctx, service.executor, execshell.CommandDetails{
+		Arguments:            append(arguments, gitPathspecSeparatorConstant, path),
+		WorkingDirectory:     service.repositoryPath,
+		EnvironmentVariables: map[string]string{gitLiteralPathspecsEnvironment: "1"},
+	})
+}
+
 func (service mergeConflictResolutionService) writeResolvedFile(path string, content string) error {
 	resolvedPath, pathErr := mergeConflictResolutionFilesystemPath(service.repositoryPath, path)
 	if pathErr != nil {
@@ -882,7 +975,7 @@ func (service mergeConflictResolutionService) writeResolvedFile(path string, con
 }
 
 func (service mergeConflictResolutionService) stageResolvedFile(ctx context.Context, path string) error {
-	if stageErr := executeGit(ctx, service.executor, service.repositoryPath, []string{gitAddSubcommandConstant, gitPathspecSeparatorConstant, path}); stageErr != nil {
+	if stageErr := service.executeGitForPath(ctx, path, gitAddSubcommandConstant); stageErr != nil {
 		return fmt.Errorf(mergeConflictResolutionStageTemplate, path, stageErr)
 	}
 	return nil
@@ -892,7 +985,7 @@ func (service mergeConflictResolutionService) stageDeletedFile(ctx context.Conte
 	if _, pathErr := mergeConflictResolutionFilesystemPath(service.repositoryPath, path); pathErr != nil {
 		return pathErr
 	}
-	if deleteErr := executeGit(ctx, service.executor, service.repositoryPath, []string{gitRmSubcommandConstant, gitRmForceFlagConstant, gitPathspecSeparatorConstant, path}); deleteErr != nil {
+	if deleteErr := service.executeGitForPath(ctx, path, gitRmSubcommandConstant, gitRmForceFlagConstant); deleteErr != nil {
 		return fmt.Errorf(mergeConflictResolutionDeleteTemplate, path, deleteErr)
 	}
 	return nil

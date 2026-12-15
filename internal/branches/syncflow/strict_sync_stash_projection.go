@@ -24,6 +24,9 @@ const (
 	gitCommitParentFlag              = "-p"
 	gitIndexParentSuffix             = "^2"
 	gitUntrackedParentSuffix         = "^3"
+	gitResetQuietFlag                = "--quiet"
+	gitRootPathspec                  = ":(top)"
+	gitRootExclusionPathspec         = ":(top,exclude,literal)"
 )
 
 type strictSyncStashProjection struct {
@@ -149,32 +152,11 @@ func (paths strictSyncTrackedPaths) prefixConflict(path string) string {
 	return ""
 }
 
-func (projection strictSyncStashProjection) rejectSymbolicLinkConflicts(ctx context.Context, service mergeConflictResolutionService) error {
-	if len(projection.collisions) == 0 {
-		return nil
-	}
-	paths, err := service.unmergedPaths(ctx)
-	if err != nil {
-		return err
-	}
-	for _, path := range paths {
-		entries, err := os.ReadDir(filepath.Dir(filepath.Join(projection.stash.Path, path)))
-		if err != nil {
-			return fmt.Errorf("inspect strict sync conflict file type for %q: %w", path, err)
-		}
-		for _, entry := range entries {
-			if entry.Name() == filepath.Base(path) && entry.Type()&os.ModeSymlink != 0 {
-				return fmt.Errorf("symbolic link conflict for %q requires an explicit Git resolution", path)
-			}
-		}
-	}
-	return nil
-}
-
 // Git skips index restoration when the working-tree merge of a stash conflicts,
 // and it leaves every cleanly merged path staged. After conflict resolution,
 // apply the original staged changes to the destination and restore that index.
-func (projection strictSyncStashProjection) restoreIndex(ctx context.Context, executor shared.GitExecutor) (resultErr error) {
+// Unresolved paths keep their unmerged index entries.
+func (projection strictSyncStashProjection) restoreIndex(ctx context.Context, executor shared.GitExecutor, unresolvedPaths []string) (resultErr error) {
 	command := strictSyncStashGit{ctx: ctx, executor: executor, path: projection.stash.Path}
 	cleanup, err := command.privateIndex()
 	if err != nil {
@@ -210,6 +192,17 @@ func (projection strictSyncStashProjection) restoreIndex(ctx context.Context, ex
 		return err
 	}
 	command.environment = nil
+	if len(unresolvedPaths) > 0 {
+		// One reset updates the index in one write. A stage 0 entry beside
+		// unmerged entries would hide the conflict from the next sync.
+		arguments := []string{gitResetSubcommandConstant, gitResetQuietFlag, indexTree, gitPathspecSeparatorConstant, gitRootPathspec}
+		for _, path := range unresolvedPaths {
+			arguments = append(arguments, gitRootExclusionPathspec+path)
+		}
+		command.environment = map[string]string{gitLiteralPathspecsEnvironmentName: "0"}
+		_, err = command.run(arguments...)
+		return err
+	}
 	// Merge the saved tree into the index to retain skip-worktree metadata.
 	_, err = command.run(gitReadTreeSubcommand, "-m", indexTree)
 	return err

@@ -84,6 +84,7 @@ type mergeModelResponse struct {
 	Decisions []mergeBlockDecision `json:"decisions,omitempty"`
 	Reason    string               `json:"reason,omitempty"`
 	Paths     []string             `json:"paths,omitempty"`
+	Evidence  *mergeReviewEvidence `json:"evidence,omitempty"`
 }
 
 type mergePlanCandidate struct {
@@ -108,6 +109,9 @@ func decodeMergeModelResponse(response string) (mergeModelResponse, error) {
 	}
 	if len(result.Paths) != 0 && result.Status != mergeStatusNeedsContext {
 		return result, errors.New("only needs_context can request repository paths")
+	}
+	if result.Evidence != nil && result.Status != mergeStatusRejected && result.Status != mergeStatusUnresolved {
+		return result, errors.New("only rejected or unresolved can supply evidence")
 	}
 	switch result.Status {
 	case mergeStatusResolved:
@@ -412,7 +416,7 @@ func validateMergeJSONKeys(decoder *json.Decoder) error {
 			}
 			key := token.(string)
 			switch key {
-			case "status", "decisions", "reason", "id", "action", "content", "paths":
+			case "status", "decisions", "reason", "id", "action", "content", "paths", "evidence", "contains", "lacks":
 			default:
 				return fmt.Errorf("unknown JSON field %q", key)
 			}

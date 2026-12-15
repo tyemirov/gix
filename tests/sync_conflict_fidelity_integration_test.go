@@ -54,7 +54,7 @@ func TestSyncConflictFidelityContracts(t *testing.T) {
 		{name: "adjacent base issue keeps local dependency", base: issuePrefix + ledgerBase + ledgerTail, ours: issuePrefix + ledgerTheirs + ledgerTail, theirs: issuePrefix + ledgerOurs + ledgerTail, chooseExpected: true, expected: ledgerExpected},
 		{name: "adjacent base issue stash", dirty: true, stash: true, base: issuePrefix + ledgerBase + ledgerTail, ours: issuePrefix + ledgerTheirs + ledgerTail, theirs: issuePrefix + ledgerOurs + ledgerTail, chooseExpected: true, expected: ledgerExpected},
 		{name: "adjacent base issue rejects stale dependency", base: issuePrefix + ledgerBase + ledgerTail, ours: issuePrefix + ledgerOurs + ledgerTail, theirs: issuePrefix + ledgerTheirs + ledgerTail, responses: []string{mergePlanUnknownBlockForTest}, chooseExpected: true, expected: ledgerExpected, rejection: "unknown merge block"},
-		{name: "adjacent base issue stash rejection restores edits", dirty: true, stash: true, base: issuePrefix + ledgerBase + ledgerTail, ours: issuePrefix + ledgerTheirs + ledgerTail, theirs: issuePrefix + ledgerOurs + ledgerTail, responses: []string{mergePlanUnknownBlockForTest, mergePlanUnknownBlockForTest, mergePlanUnknownBlockForTest, mergePlanUnknownBlockForTest}, failure: true, rejection: "unknown merge block"},
+		{name: "adjacent base issue stash rejection keeps the updated branch", dirty: true, stash: true, base: issuePrefix + ledgerBase + ledgerTail, ours: issuePrefix + ledgerTheirs + ledgerTail, theirs: issuePrefix + ledgerOurs + ledgerTail, responses: []string{mergePlanUnknownBlockForTest, mergePlanUnknownBlockForTest, mergePlanUnknownBlockForTest, mergePlanUnknownBlockForTest}, failure: true, rejection: "unknown merge block"},
 
 		{name: "collision preserves separate requests", base: issuePrefix + issueTail, ours: issuePrefix + csvIssue + issueTail, theirs: issuePrefix + ssoIssue + issueTail, chooseExpected: true, expected: issuePrefix + csvIssue + strings.ReplaceAll(ssoIssue, "I002", "I003") + issueTail},
 		{name: "collision allocates multiple linked requests", base: issuePrefix + issueTail, ours: issuePrefix + csvIssue + localDependent + issueTail, theirs: issuePrefix + ssoIssue + strings.ReplaceAll(incomingDependent, "I004", "I003") + issueTail, chooseExpected: true, expected: issuePrefix + csvIssue + localDependent + strings.ReplaceAll(ssoIssue, "I002", "I004") + strings.ReplaceAll(strings.ReplaceAll(incomingDependent, "I004", "I005"), "I002", "I004") + issueTail},
@@ -214,14 +214,20 @@ func TestSyncConflictFidelityContracts(t *testing.T) {
 			}
 			if tc.failure {
 				require.Error(t, err, output)
+				require.Equal(t, incomingCommit, strings.TrimSpace(runGit(t, remote, "rev-parse", "master")))
 				if tc.stash {
-					require.Contains(t, output, "SYNC_SWITCH_ROLLBACK")
+					require.Contains(t, output, "SYNC_SWITCH_HANDOFF")
+					require.Equal(t, incomingCommit, strings.TrimSpace(runGit(t, repository, "rev-parse", "HEAD")))
+					require.Equal(t, "UU "+relativePath+"\n", runGit(t, repository, "status", "--porcelain"))
+					require.Equal(t, tc.ours, runGit(t, repository, "show", "stash@{0}:"+relativePath))
 				} else {
 					require.Contains(t, output, "AI_MERGE_ROLLBACK")
+					require.Equal(t, localCommit, strings.TrimSpace(runGit(t, repository, "rev-parse", "HEAD")))
+					require.Equal(t, initialStatus, runGit(t, repository, "status", "--porcelain"))
 				}
-				require.Equal(t, localCommit, strings.TrimSpace(runGit(t, repository, "rev-parse", "HEAD")))
-				require.Equal(t, incomingCommit, strings.TrimSpace(runGit(t, remote, "rev-parse", "master")))
-				if tc.oursAbsent {
+				if tc.stash {
+					require.Contains(t, readTextFile(t, path), "<<<<<<<")
+				} else if tc.oursAbsent {
 					require.NoFileExists(t, path)
 				} else {
 					require.Equal(t, tc.ours, readTextFile(t, path))
@@ -242,7 +248,7 @@ func TestSyncConflictFidelityContracts(t *testing.T) {
 				require.Equal(t, strings.TrimSpace(runGit(t, repository, "rev-parse", "HEAD")), strings.TrimSpace(runGit(t, remote, "rev-parse", "master")))
 			}
 			if tc.failure {
-				require.Equal(t, initialStatus, runGit(t, repository, "status", "--porcelain"))
+				require.NotContains(t, output, "SYNCED:")
 			} else if tc.stash {
 				require.Equal(t, initialStatus, runGit(t, repository, "status", "--porcelain"))
 				require.Equal(t, tc.theirs, runGit(t, repository, "show", ":"+relativePath))

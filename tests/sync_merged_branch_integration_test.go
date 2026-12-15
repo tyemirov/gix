@@ -1450,6 +1450,9 @@ fi
 if [ -n "$GIX_SYNC_TEST_OPERATION_LOG" ]; then
   printf 'git %%s\n' "$*" >>"$GIX_SYNC_TEST_OPERATION_LOG"
 fi
+if [ -n "$GIX_SYNC_TEST_PROCESS_FILE" ]; then
+  printf '%%s' "$PPID" >"$GIX_SYNC_TEST_PROCESS_FILE"
+fi
 if [ -n "$GIX_SYNC_TEST_ADVANCE_REMOTE_CHECKOUT" ] && [ "$1" = "push" ]; then
   "$real_git_path" -C "$GIX_SYNC_TEST_ADVANCE_REMOTE_CHECKOUT" add --all || exit $?
   "$real_git_path" -C "$GIX_SYNC_TEST_ADVANCE_REMOTE_CHECKOUT" commit -m "concurrent remote work" >/dev/null || exit $?

@@ -550,23 +550,35 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 		}
 		cleanupContext, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), mergeConflictResolutionRollbackTimeout)
 		defer cancelCleanup()
+		errors.As(err, &transaction.stashConflict)
 		if transaction.pushRejection != nil {
 			if transaction.localFinalized && err == transaction.pushRejection {
 				return
 			}
-			err = errors.Join(transaction.pushRejection, err)
-			transaction.reportRejectedPushHandoff(err)
+			err = errors.Join(transaction.pushRejection, err, transaction.retainOriginalWork(cleanupContext))
+			transaction.reportRejectedPushHandoff(cleanupContext, err)
 			return
 		}
 		if transaction.published {
-			transaction.reportPublishedHandoff(err)
-			if finalizeErr := transaction.finalizeSnapshots(cleanupContext); finalizeErr != nil {
+			finalizeErr := transaction.finalizeHandoff(cleanupContext)
+			transaction.reportPublishedHandoff(cleanupContext, err)
+			if finalizeErr != nil {
 				err = errors.Join(err, finalizeErr)
 			}
 			return
 		}
 		if transaction.ownershipLoss != nil {
 			transaction.reportOwnershipHandoff()
+			return
+		}
+		// Only the last restoration can leave conflicts for the operator. The work
+		// after an intermediate restoration did not run, so that failure rolls back.
+		if transaction.completing && transaction.stashConflict != nil {
+			finalizeErr := transaction.finalizeHandoff(cleanupContext)
+			transaction.reportStashConflictHandoff(cleanupContext)
+			if finalizeErr != nil {
+				err = errors.Join(err, finalizeErr)
+			}
 			return
 		}
 		if _, rollbackErr := transaction.rollback(cleanupContext); rollbackErr != nil {
@@ -839,6 +851,7 @@ func handleStrictSyncAction(ctx context.Context, environment *workflow.Environme
 }
 
 func completeStrictSync(ctx context.Context, environment *workflow.Environment, repository *workflow.RepositoryState, transaction *strictSyncTransaction, invocationStash *strictSyncStash, options strictSyncOptions, completion strictSyncCompletion) error {
+	transaction.completing = true
 	if invocationStash != nil {
 		if restoreErr := restoreOwnedStrictSyncStash(ctx, environment, repository, transaction, *invocationStash, completion.BranchName, options.CommitMessages); restoreErr != nil {
 			return restoreErr

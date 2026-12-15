@@ -140,6 +140,7 @@ Add repository-specific technical nouns below this line.
 - `decision block`: An overlap of source changes that requires a semantic decision.
 - `edit scope`: The source bytes that one model decision can replace.
 - `merge plan`: Exact source changes, fixed content, decision blocks, and their recorded results.
+- `independent change`: A source change that overlaps no change from the other source.
 - `read context`: Source content that the model can use as evidence without authority to replace that content.
 - `destination context`: Fixed text before and after a conflict region in the Git merge result.
 - `conflict corpus`: Fixed source inputs and acceptance criteria for conflict evaluation.

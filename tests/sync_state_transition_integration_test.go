@@ -389,6 +389,8 @@ func TestSyncFailureRollbackTable(testInstance *testing.T) {
 				require.Equal(testInstance, targetBranch, strings.TrimSpace(runGit(testInstance, repositoryPath, "branch", "--show-current")))
 				require.Contains(testInstance, strings.TrimSpace(runGit(testInstance, repositoryPath, "status", "--porcelain")), "UU README.md")
 				require.Contains(testInstance, runGit(testInstance, repositoryPath, "stash", "list"), strictSyncInvocationStashMessageForTest)
+				require.Equal(testInstance, 1, strings.Count(runGit(testInstance, repositoryPath, "stash", "list"), "\n"))
+				require.Contains(testInstance, output, "git stash drop stash@{0}")
 				require.NotEqual(testInstance, remoteBefore, strings.TrimSpace(runGit(testInstance, remotePath, "rev-parse", remoteReference)))
 			} else {
 				for snapshotPathIndex := range snapshotPaths {

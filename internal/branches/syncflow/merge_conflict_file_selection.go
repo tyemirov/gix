@@ -19,7 +19,6 @@ const (
 	mergeConflictSelectionUserPrompt   = "Path: %s\nTarget branch: %s\nMerged reference: %s\n\nBASE:\n%s\n\nOURS:\n%s\n\nTHEIRS:\n%s"
 	mergeConflictSelectionError        = "file conflict for %s requires an explicit OURS or THEIRS selection"
 	mergeConflictBinaryError           = "binary conflict for %s requires an explicit Git resolution"
-	mergeConflictStructuralError       = "structural conflict for %s requires an explicit Git resolution of linked paths"
 )
 
 func mergeConflictFileIsText(file mergeConflictFile) bool {
@@ -59,7 +58,7 @@ func (service mergeConflictResolutionService) resolveMarkerFreeConflictFile(ctx 
 		}
 		if requestErr != nil {
 			service.reportSemanticProviderRoundFailed(file.Path, 0, 1, attempt, mergeConflictSelectionStrategy, requestErr)
-			return mergeConflictFileResolution{}, requestErr
+			return mergeConflictFileResolution{}, fmt.Errorf("%s %w: %w", subject, errMergeProviderRequest, requestErr)
 		}
 		var resolution mergeConflictFileResolution
 		switch strings.TrimSpace(response) {

@@ -69,7 +69,37 @@ The next request audits the assembled candidate against the original sources. Th
 {"status":"rejected","reason":"The candidate removes a compatible requirement."}
 ```
 
-A rejection starts a new decision request with its reason. The audit cannot return replacement content. A repeated rejected candidate stops the operation. If fixed content needs changes, the operation reports unresolved intent because the current edit scope cannot support those changes.
+A rejection starts a new decision request with its reason. The audit cannot return replacement content. A repeated rejected candidate ends the resolution of that file. If fixed content needs changes, the operation reports unresolved intent because the current edit scope cannot support those changes.
+
+### Audit Scope
+
+The audit evaluates only the merge. A defect that one source already contains is outside the audit, even when the candidate repeats it.
+
+A region without decision blocks contains only independent changes, so no decision can repair it. A `rejected` or `unresolved` audit of that region must supply evidence that the merge created the defect:
+
+```json
+{
+  "status": "rejected",
+  "reason": "The merged call uses a value that the other change removed.",
+  "evidence": {
+    "contains": ["serve(timeout)"],
+    "lacks": ["timeout := base"]
+  }
+}
+```
+
+- `contains` lists exact text of the merged result, or of a supplied related file, that takes part in the defect.
+- `lacks` lists exact text that the merge removed and the result still needs. Text that both sources keep in a later conflict region is not removed.
+
+Gix examines the evidence locally. A source already contains the defect when these conditions are true:
+
+- The source has every `contains` text in the same order and at least as many times as the merged result.
+- The source has none of the `lacks` text.
+- At least one stage of the conflicted file has each `lacks` text.
+
+If one source already contains the defect, Gix rejects the response and supplies the cause as feedback. Gix does the same when the evidence is missing or does not match the merged result. These responses use the same request budget. They never approve the candidate. Evidence that Gix cannot attribute to one source keeps the rejection.
+
+Audits of regions with decision blocks do not accept `evidence`, because their rejection starts a new decision.
 
 Either phase can return these outcomes:
 
@@ -119,18 +149,46 @@ Gix reads Git blobs without access to untracked content or symbolic link targets
 Related context remains available during subsequent decisions and audits for the region.
 Related context does not expand edit scope or replace the required semantic audit.
 
-Each region has a budget of four provider requests, including audits and context expansion. Provider failures terminate the operation through the existing provider and transaction boundaries. Invalid response shape supplies feedback while requests remain. A candidate awaiting audit cannot pass after the budget expires.
+Each region has a budget of four provider requests, including audits and context expansion. A provider failure stops all subsequent provider requests in the operation. Invalid response shape supplies feedback while requests remain. A candidate awaiting audit cannot pass after the budget expires.
 
 ## Acceptance Gates
 
 1. Construct fixed content and validate the response scope.
 2. Require semantic approval of each two-sided candidate.
-3. Parse complete assembled Go, JSON, and YAML files.
+3. Parse complete assembled Go, JSON, and YAML files. Reject a syntax error unless the local or incoming source already fails the same parser.
 4. Reject issue tracker identifiers that the merge duplicates. An identifier can occur as many times as it occurs in the local or incoming source.
-5. Require no unmerged paths and apply the existing staged whitespace checks.
+5. Require no unmerged paths and reject staged whitespace errors that are new to both sources.
 6. Complete the merge commit or restored stash index through the transaction.
 
 The parsers establish syntax. They do not prove runtime behavior or product intent. Other file formats depend on source preservation and semantic audit. Repository-specific tests remain a separate qualification gate.
+
+## Incomplete Resolution
+
+A file that one side deleted has no conflict regions. Text in that file that looks like a conflict marker stays unchanged.
+
+If both sides have the file and one source contains a line that starts with `<<<<<<<`, the file requires an explicit Git resolution. Gix cannot separate that text from a Git conflict region.
+
+Gix stops before any file write when a conflicted path is a symbolic link. A write to that path would change the link target.
+
+A merge that creates a commit needs all files. The first file without an accepted resolution aborts that merge.
+
+A `--stash` restoration continues with the next file. After the last file, these conditions apply:
+
+- The updated branch stays active.
+- Each resolved file and each file without a conflict has its restored staged and unstaged state.
+- Each unresolved file keeps its Git conflict stages and its conflict markers, if Git supplied them.
+- The stash remains. The `SYNC_SWITCH_HANDOFF` report names the unresolved files, the stash, and the `git stash drop` command.
+- Sync returns a nonzero exit code without `SYNCED`. The next sync stops until no unmerged files remain.
+
+These failures still cause rollback before publication:
+
+- a Git or filesystem failure
+- a failed index or untracked file restoration
+- a failed staged whitespace check
+- a conflict between a staged change and the destination
+- a symbolic link conflict or another linked-path conflict, such as a file in a renamed directory
+- a cancellation
+- an unresolved file in an intermediate restoration, which occurs before sync updates the target branch
 
 ## Evaluation
 

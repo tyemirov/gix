@@ -11,6 +11,74 @@ Format: `- [ ] [B042] (P1) {I007} Title`
 
 ## BugFixes
 
+- [x] [B138] (P1) Correct the defects that the review of B135, B136, and B137 found.
+  Evidence:
+  The code review on December 15, 2026, reproduced these failures with real Git repositories:
+  - A symbolic link whose name on disk differs only in case passed the link check, and Gix changed its target file.
+  - A conflict marker example that both sources contain became a conflict region, and the model output replaced it.
+  - A failure after publication dropped the only stash with the original local text.
+  - Whitespace errors inherited from both sources in one file rolled back the complete sync.
+  - Cleanup of an adopted linked worktree failed because adoption had removed its directory.
+  - A conflict in a JSON file with comments stayed unresolved because the sources already failed the JSON parser.
+  Requirements:
+  - Examine the file system entry of each conflicted path.
+  - Require an explicit Git resolution when a source of a two-sided conflict contains a conflict start marker.
+  - Keep and report the caller snapshot when it differs from the remaining stash.
+  - Reject only whitespace errors that are new to both sources.
+  - Remove each internal snapshot through the caller repository.
+  - Reject evidence for removed text that both sources keep in a later conflict region.
+  - Report an issue renumbering only after the tracker has an accepted resolution.
+  - Reject a syntax error only when each source passes the same parser.
+  Validation:
+  Each new regression case failed before the code change and passed after it.
+  Resolution:
+  The resolver, the evidence check, the syntax check, and the transaction cleanup now meet these requirements.
+
+- [x] [B137] (P1) Protect unrelated files during conflict resolution.
+  Evidence:
+  The independent review of B136 on December 15, 2026, found two data loss cases that existed before B136.
+  Gix wrote the resolution of a symbolic link conflict through the link and into its target file.
+  Gix used a conflicted path as a Git pattern. A resolved deletion of `[id].tsx` also deleted pending edits in `i.tsx`.
+  Requirements:
+  - Stop before any file write when a conflicted path is a symbolic link.
+  - Check out, examine, stage, and delete only the exact conflicted path.
+  - Keep conflict marker examples in a file that one side deleted.
+  Validation:
+  The symbolic link, pattern, and marker example cases in `TestSyncStashConflictPaths` failed before the code change and passed after it.
+  `TestSyncMergeKeepsSpecialConflictPaths` covers symbolic links and marker examples in merge commits.
+  Resolution:
+  The resolver examines all conflicted paths before the first model request. Its Git commands use literal paths.
+
+- [x] [B136] (P1) Keep completed work when a stash restoration stays incomplete.
+  Evidence:
+  `gix sync master --stash` in mpr-ui stopped on one unresolved policy file on December 15, 2026.
+  Gix rolled back the updated branch and 11 files without a conflict. `git stash`, `git pull`, and `git stash pop` kept them.
+  Requirements:
+  - Keep the updated branch, all other restored files, and the stash when a file has no accepted resolution.
+  - Keep the Git conflict stages only for unresolved files, and keep the staged and unstaged state of all others.
+  - Report the unresolved files and the stash through `SYNC_SWITCH_HANDOFF` with a nonzero exit code.
+  - Roll back after an operation failure, a cancellation, or an incomplete intermediate restoration.
+  Validation:
+  All five initial CLI handoff cases failed before the code change.
+  The final cases also cover cancellation, binary conflicts, sparse checkouts, rejected pushes, and earlier publication.
+  Resolution:
+  Stash restoration continues after an unresolved file and then restores the index for all other paths.
+  Gix also keeps the caller snapshot if an earlier restoration in the same sync already resolved conflicts.
+
+- [x] [B135] (P1) Limit the semantic audit to defects that the merge creates.
+  Evidence:
+  The same mpr-ui sync rejected a merge of independent changes in `.mprlab/POLICY.md`.
+  The reported contradiction was between two texts that were both in the stash. No decision could repair it.
+  Requirements:
+  - Exclude defects that one source already contains from the audit.
+  - Require evidence for a rejection of independent changes, and verify it against both sources.
+  - Keep a rejection when the evidence does not identify one source. Never change a rejection into an approval.
+  Validation:
+  The new corpus case reproduced the rejection before the code change.
+  The conflict corpus and the evidence unit tests passed. The live provider evaluation did not run.
+  Resolution:
+  The audit instructions now exclude existing defects. Gix returns incorrect evidence as feedback within the current request budget.
+
 - [x] [B134] (P1) Use the FWD target-based manifest contract.
   Evidence:
   `make deploy` stopped on December 15, 2026, before CI. FWD v9.3.43 rejected the Gix manifest structure.
