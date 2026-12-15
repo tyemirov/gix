@@ -11,6 +11,29 @@ Format: `- [ ] [B042] (P1) {I007} Title`
 
 ## BugFixes
 
+- [x] [B138] (P1) Correct the defects that the review of B135, B136, and B137 found.
+  Evidence:
+  The code review on December 15, 2026, reproduced these failures with real Git repositories:
+  - A symbolic link whose name on disk differs only in case passed the link check, and Gix changed its target file.
+  - A conflict marker example that both sources contain became a conflict region, and the model output replaced it.
+  - A failure after publication dropped the only stash with the original local text.
+  - Whitespace errors inherited from both sources in one file rolled back the complete sync.
+  - Cleanup of an adopted linked worktree failed because adoption had removed its directory.
+  - A conflict in a JSON file with comments stayed unresolved because the sources already failed the JSON parser.
+  Requirements:
+  - Examine the file system entry of each conflicted path.
+  - Require an explicit Git resolution when a source of a two-sided conflict contains a conflict start marker.
+  - Keep and report the caller snapshot when it differs from the remaining stash.
+  - Reject only whitespace errors that are new to both sources.
+  - Remove each internal snapshot through the caller repository.
+  - Reject evidence for removed text that both sources keep in a later conflict region.
+  - Report an issue renumbering only after the tracker has an accepted resolution.
+  - Reject a syntax error only when each source passes the same parser.
+  Validation:
+  Each new regression case failed before the code change and passed after it.
+  Resolution:
+  The resolver, the evidence check, the syntax check, and the transaction cleanup now meet these requirements.
+
 - [x] [B137] (P1) Protect unrelated files during conflict resolution.
   Evidence:
   The independent review of B136 on December 15, 2026, found two data loss cases that existed before B136.
