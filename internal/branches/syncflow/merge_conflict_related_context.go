@@ -13,15 +13,15 @@ import (
 )
 
 const (
-	mergeRelatedFileLimit   = 8
-	mergeRelatedByteLimit   = 256 * 1024
-	mergeRelatedIndexFormat = "--format=%(objectname) %(stage)%x00%(path)"
-	mergeRelatedLiteralPath = ":(top,literal)"
-	mergeRelatedIndexSource = "index"
-	mergeRelatedBaseSource  = "base"
-	gitCatFileSubcommand    = "cat-file"
-	gitCatFileSizeFlag      = "-s"
-	gitBlobObjectType       = "blob"
+	mergeRelatedFileLimit    = 8
+	mergeRelatedByteLimit    = 256 * 1024
+	mergeRelatedIndexFormat  = "--format=%(objectname) %(stage)%x00%(path)"
+	mergeRelatedLiteralPath  = ":(top,literal)"
+	mergeRelatedIndexSource  = "index"
+	mergeRelatedBaseSource   = "base"
+	gitCatFileSubcommand     = "cat-file"
+	gitCatFileBatchCheckFlag = "--batch-check"
+	gitBlobObjectType        = "blob"
 )
 
 type mergeRelatedVersion struct {
@@ -153,14 +153,21 @@ func (service mergeConflictResolutionService) readRelatedMergeFile(ctx context.C
 }
 
 func (service mergeConflictResolutionService) readRelatedMergeBlob(ctx context.Context, object, source string, remaining *int) (mergeRelatedVersion, error) {
-	size, err := service.executor.ExecuteGit(ctx, execshell.CommandDetails{
-		Arguments:        []string{gitCatFileSubcommand, gitCatFileSizeFlag, object},
+	// A batch check reports a submodule commit, which this repository does not
+	// contain, without a command failure.
+	header, err := service.executor.ExecuteGit(ctx, execshell.CommandDetails{
+		Arguments:        []string{gitCatFileSubcommand, gitCatFileBatchCheckFlag},
 		WorkingDirectory: service.repositoryPath,
+		StandardInput:    []byte(object + "\n"),
 	})
 	if err != nil {
 		return mergeRelatedVersion{}, fmt.Errorf("read related Git object size: %w", err)
 	}
-	count, err := strconv.ParseUint(strings.TrimSpace(size.StandardOutput), 10, 64)
+	fields := strings.Fields(header.StandardOutput)
+	if len(fields) != 3 || fields[1] != gitBlobObjectType {
+		return mergeRelatedVersion{}, errors.New("related path is not a Git blob")
+	}
+	count, err := strconv.ParseUint(fields[2], 10, 64)
 	if err != nil {
 		return mergeRelatedVersion{}, fmt.Errorf("parse related Git object size: %w", err)
 	}

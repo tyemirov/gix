@@ -101,6 +101,9 @@ func TestMergeDecisionProtocolRejectsAmbiguousJSON(t *testing.T) {
 		`{"status":"resolved","paths":["schema.py"],"decisions":[]}`,
 		`{"status":"needs_context","reason":"Read schema.","paths":"schema.py"}`,
 		`{"status":"needs_context","reason":"Read schema.","paths":["schema.py"],"paths":["other.py"]}`,
+		`{"status":"approved","evidence":{"contains":["text"]}}`,
+		`{"status":"needs_context","reason":"Read schema.","evidence":{"contains":["text"]}}`,
+		`{"status":"rejected","reason":"Lost text.","evidence":{"missing":["text"]}}`,
 		"GIX_MERGE_REVIEW_APPROVED",
 		"```json\n{}\n```",
 	} {
@@ -127,7 +130,7 @@ func TestMergePlanTerminatesExplicitOutcomesAndRepeatedCandidates(t *testing.T) 
 			client := &strictSyncChatClient{responses: fixture.responses}
 			service := mergeConflictResolutionService{repositoryPath: t.TempDir(), changeDater: undatedMergeChanges{}}
 			document := mergeConflictDocument{NonConflictingRegions: []string{"", ""}, ConflictRegions: []mergeConflictRegion{{Base: "base\n", BasePresent: true, Ours: "ours\n", Theirs: "theirs\n"}}}
-			_, err := service.resolvePlannedConflictRegion(context.Background(), client, mergeConflictResolutionOptions{}, mergeConflictFile{Path: "file.txt", Base: "base\n", Ours: "ours\n", Theirs: "theirs\n"}, document, 0, time.Second)
+			_, err := service.resolvePlannedConflictRegion(context.Background(), client, mergeConflictResolutionOptions{}, mergeConflictFile{Path: "file.txt", Base: "base\n", Ours: "ours\n", Theirs: "theirs\n"}, document, nil, time.Second)
 			require.ErrorContains(t, err, fixture.expected)
 			require.Len(t, client.requests, fixture.calls)
 		})
@@ -145,7 +148,7 @@ func TestCanceledMergePlanningSkipsProvider(t *testing.T) {
 			Base: "count=1\n", BasePresent: true, Ours: "count=2\n", Theirs: "count=3\n",
 		}},
 	}
-	_, err := service.resolvePlannedConflictRegion(ctx, client, mergeConflictResolutionOptions{}, mergeConflictFile{Path: "config.txt"}, document, 0, time.Second)
+	_, err := service.resolvePlannedConflictRegion(ctx, client, mergeConflictResolutionOptions{}, mergeConflictFile{Path: "config.txt"}, document, nil, time.Second)
 	require.Zero(t, len(client.requests))
 	require.ErrorIs(t, err, context.Canceled)
 }
