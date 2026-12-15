@@ -51,7 +51,7 @@ make deploy
 
 `make deploy` uses the installed `fwd` command for CI, artifact preparation, publication, and deployment.
 The optional `release` and `publish` targets stop after their selected phase.
-Each target calls the Gateway v9 command with the same name: `release`, `publish`, or `deploy`.
+Each target calls the FWD command with the same name: `release`, `publish`, or `deploy`.
 Each target supplies the application Git root through `--app-root`.
 
 Use `FWD_EXECUTABLE` to select an installed command by its absolute path.
@@ -61,9 +61,11 @@ Install the runtime with the [Gateway installation procedure](https://github.com
 
 The [resource manifest](.mprlab/deploy/resources.yml) declares the release policy, five Go platforms, and the Pages site. Gateway calls `gix release next` with the declared policy. The CLI validates that policy and selects the next version without reading MPR Lab repository files.
 
-The Gateway v9 manifest separates artifacts, publications, targets, and lifecycle policy.
-The binary and website artifacts have explicit publication destinations.
-The Pages target refers to its publication.
+The manifest separates artifacts, targets, and lifecycle policy.
+The `artifacts` catalog declares the Go binaries and the website directory.
+The `targets` catalog declares the GitHub release that receives the binaries and the Pages site that serves the website.
+The Pages site declares its release snapshot directly. The snapshot binding `website-pages` sets the tag name `mprlab-pages-website-pages-<version>`.
+Operations that use polling inherit `lifecycle.defaults.polling`. The Pages status check sets its own limits.
 
 For an established SemVer sequence, the command examines all committed changes after the latest SemVer tag.
 The evidence includes commit messages, diff summaries, changelog changes from the release range, and the full text diff in evidence packets with fixed limits.
