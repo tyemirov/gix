@@ -47,6 +47,14 @@ Work preservation:
 - Keep the child as the destination. Record its current review base.
 - Create a pull request only when the branch has file changes against its review base.
 
+## Sync Stash Restoration
+
+- Restore the staged and unstaged state of each pending file.
+- If a file has no accepted conflict resolution, keep the updated branch, all other restored files, and the stash.
+- Keep Git conflict stages only for unresolved files.
+- Report the unresolved files and the stash through `SYNC_SWITCH_HANDOFF`. Return a nonzero exit code without `SYNCED`.
+- Roll back before publication after an operation failure, a cancellation, or an incomplete intermediate restoration.
+
 ## Sync GitHub Publication
 
 - Treat GitHub publication as secondary to the Git synchronization operation.
