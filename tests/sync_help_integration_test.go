@@ -51,6 +51,6 @@ func TestSyncHelpDescribesBranchSelectionContract(testInstance *testing.T) {
 	require.Contains(testInstance, output, "When only files from --stash stay unresolved, sync keeps the updated branch, every other restored file, and the stash, then reports SYNC_SWITCH_HANDOFF with a nonzero exit code.")
 	require.Contains(testInstance, output, "Each region permits four provider requests across decisions, audits, and context expansion.")
 	require.Contains(testInstance, output, "Repeated rejected candidates and provider failures stop semantic repair.")
-	require.Contains(testInstance, output, "Complete Go, JSON, and YAML files pass syntax checks before staging.")
+	require.Contains(testInstance, output, "Complete Go, JSON, and YAML files pass syntax checks before staging, unless a source already fails the same check.")
 
 }

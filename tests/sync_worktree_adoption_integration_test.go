@@ -336,6 +336,28 @@ func TestSyncAdoptsSiblingWorktreeWithReadOnlyIgnoredCache(testInstance *testing
 	require.Equal(testInstance, branchName, strings.TrimSpace(runGit(testInstance, repositoryPath, "branch", "--show-current")))
 }
 
+func TestSyncRemovesSnapshotAfterDirtySiblingAdoption(testInstance *testing.T) {
+	testInstance.Parallel()
+
+	binaryPath := buildIntegrationBinary(testInstance, integrationRepositoryRoot(testInstance))
+	fixture := newSyncFixture(testInstance, "qqq")
+	runGit(testInstance, fixture.repository, "switch", "-c", "feature")
+	fixture.commitFile(testInstance, "feature.txt", "feature\n")
+	runGit(testInstance, fixture.repository, "push", "-u", "origin", "feature")
+	runGit(testInstance, fixture.repository, "switch", "qqq")
+	siblingPath := filepath.Join(fixture.workspace, "sibling")
+	runGit(testInstance, fixture.repository, "worktree", "add", siblingPath, "feature")
+	writeFile(testInstance, filepath.Join(siblingPath, "feature.txt"), "feature\npending sibling work\n")
+
+	output, err := fixture.run(testInstance, binaryPath, "sync", "feature")
+	require.NoError(testInstance, err, output)
+	require.Contains(testInstance, output, "SYNCED:")
+	require.NoDirExists(testInstance, siblingPath)
+	require.Equal(testInstance, "feature\npending sibling work\n", runGit(testInstance, fixture.remote, "show", "feature:feature.txt"))
+	require.Empty(testInstance, runGit(testInstance, fixture.repository, "status", "--porcelain"))
+	require.Empty(testInstance, runGit(testInstance, fixture.repository, "stash", "list"))
+}
+
 func createSyncWorktreeAdoptionFixture(testInstance *testing.T) syncWorktreeAdoptionFixture {
 	testInstance.Helper()
 

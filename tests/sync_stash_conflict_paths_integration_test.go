@@ -65,6 +65,7 @@ func TestSyncStashConflictPaths(t *testing.T) {
 		selection             string
 		outcome               string
 		cause                 string
+		absent                string
 		status                string
 		contents              map[string]string
 	}{
@@ -102,6 +103,54 @@ func TestSyncStashConflictPaths(t *testing.T) {
 			selection: selectTheirs, outcome: "SYNCED:",
 			status:   "?? guide.md\n",
 			contents: map[string]string{"guide.md": markerExample + "local line\n"},
+		},
+		{
+			name:      "conflict marker example in both sources",
+			base:      []repositoryEdit{write("guide.md", markerExample+"first rule\nsecond rule\nthird rule\nbase\n")},
+			incoming:  []repositoryEdit{write("guide.md", markerExample+"first rule\nsecond rule\nthird rule\nremote requirement\n")},
+			local:     []repositoryEdit{write("guide.md", markerExample+"first rule\nsecond rule\nthird rule\nlocal requirement\n")},
+			responses: map[string]string{"guide.md": semanticMergeResponse("remote requirement\nlocal requirement\n")},
+			outcome:   "SYNC_SWITCH_HANDOFF", cause: "source text of guide.md contains a conflict marker",
+			status:   "UU guide.md\n",
+			contents: map[string]string{"guide.md": markerExample + "first rule\nsecond rule\nthird rule\n<<<<<<< ours\nremote requirement\n||||||| base\nbase\n=======\nlocal requirement\n>>>>>>> theirs\n"},
+		},
+		{
+			name:      "whitespace from both sources in one file",
+			base:      []repositoryEdit{write("guide.md", conflictBase), write("clean.md", "top\nfirst\nsecond\nthird\nfourth\nbottom\n")},
+			incoming:  []repositoryEdit{write("guide.md", conflictIncoming), write("clean.md", "remote top  \nfirst\nsecond\nthird\nfourth\nbottom\n")},
+			local:     []repositoryEdit{write("guide.md", conflictLocal), write("clean.md", "top\nfirst\nsecond\nthird\nfourth\nlocal bottom  \n")},
+			responses: map[string]string{"guide.md": semanticMergeResponse("remote requirement\nlocal requirement\n")},
+			outcome:   "SYNCED:",
+			status:    " M clean.md\n M guide.md\n",
+			contents:  map[string]string{"clean.md": "remote top  \nfirst\nsecond\nthird\nfourth\nlocal bottom  \n"},
+		},
+		{
+			name:      "JSON file with comments in both sources",
+			base:      []repositoryEdit{write("tsconfig.json", "{\n  // Keep strict checks.\n  \"target\": \"base\"\n}\n")},
+			incoming:  []repositoryEdit{write("tsconfig.json", "{\n  // Keep strict checks.\n  \"target\": \"remote\"\n}\n")},
+			local:     []repositoryEdit{write("tsconfig.json", "{\n  // Keep strict checks.\n  \"target\": \"local\"\n}\n")},
+			responses: map[string]string{"tsconfig.json": semanticMergeResponse("  \"target\": \"combined\"\n")},
+			outcome:   "SYNCED:",
+			status:    " M tsconfig.json\n",
+			contents:  map[string]string{"tsconfig.json": "{\n  // Keep strict checks.\n  \"target\": \"combined\"\n}\n"},
+		},
+		{
+			name:      "whitespace that the resolution adds",
+			base:      []repositoryEdit{write("guide.md", conflictBase)},
+			incoming:  []repositoryEdit{write("guide.md", conflictIncoming)},
+			local:     []repositoryEdit{write("guide.md", conflictLocal)},
+			responses: map[string]string{"guide.md": semanticMergeResponse("combined requirement  \n")},
+			outcome:   "SYNC_SWITCH_ROLLBACK", cause: "trailing whitespace",
+			contents: map[string]string{"guide.md": conflictLocal},
+		},
+		{
+			name:      "unresolved issue tracker with an identifier collision",
+			base:      []repositoryEdit{write("ISSUES.md", "# ISSUES\n\n## BugFixes\n\n- [ ] [B100] (P1) Shared record.\n")},
+			incoming:  []repositoryEdit{write("ISSUES.md", "# ISSUES\n\n## BugFixes\n\n- [x] [B100] (P1) Remote state of the record.\n\n- [ ] [B200] (P1) Remote record.\n")},
+			local:     []repositoryEdit{write("ISSUES.md", "# ISSUES\n\n## BugFixes\n\n- [x] [B100] (P1) Local state of the record.\n\n- [ ] [B200] (P1) Local record.\n")},
+			responses: map[string]string{"ISSUES.md": declinedDecision},
+			outcome:   "SYNC_SWITCH_HANDOFF", cause: "The fixture declines the decision.", absent: "renumbered",
+			status: "UU ISSUES.md\n",
 		},
 		{
 			name:     "whitespace in a file that another path selects as a pattern",
@@ -200,6 +249,9 @@ func TestSyncStashConflictPaths(t *testing.T) {
 			t.Log(output)
 			require.Contains(t, output, scenario.outcome)
 			require.Contains(t, output, scenario.cause)
+			if scenario.absent != "" {
+				require.NotContains(t, output, scenario.absent)
+			}
 			head := strings.TrimSpace(runGit(t, fixture.repository, "rev-parse", "HEAD"))
 			status := runGit(t, fixture.repository, "status", "--porcelain")
 			stashCount := strings.Count(runGit(t, fixture.repository, "stash", "list"), "\n")
@@ -261,7 +313,7 @@ func TestSyncMergeKeepsSpecialConflictPaths(t *testing.T) {
 		return commit
 	}
 
-	t.Run("symbolic link", func(t *testing.T) {
+	testSymbolicLink := func(t *testing.T, diskName string) {
 		fixture := newFixture(t, "GIX_MERGE_SELECT_THEIRS")
 		linkPath := filepath.Join(fixture.repository, "link")
 		retarget := func(path, target string) {
@@ -277,6 +329,10 @@ func TestSyncMergeKeepsSpecialConflictPaths(t *testing.T) {
 		incoming := publishIncoming(t, fixture, func(upstream string) { retarget(filepath.Join(upstream, "link"), "second.txt") })
 		retarget(linkPath, "third.txt")
 		local := commitAll(t, fixture.repository, "select the third file")
+		require.NoError(t, os.Rename(linkPath, filepath.Join(fixture.repository, diskName)))
+		if _, err := os.Lstat(linkPath); os.IsNotExist(err) {
+			t.Skip("the file system distinguishes uppercase and lowercase names")
+		}
 
 		output, err := fixture.run(t, binary, "sync", "qqq")
 		require.Error(t, err, output)
@@ -291,7 +347,9 @@ func TestSyncMergeKeepsSpecialConflictPaths(t *testing.T) {
 		for _, name := range []string{"first.txt", "second.txt", "third.txt"} {
 			require.Equal(t, name+"\n", readTextFile(t, filepath.Join(fixture.repository, name)))
 		}
-	})
+	}
+	t.Run("symbolic link", func(t *testing.T) { testSymbolicLink(t, "link") })
+	t.Run("symbolic link with another name on disk", func(t *testing.T) { testSymbolicLink(t, "Link") })
 
 	t.Run("deleted file with a conflict marker example", func(t *testing.T) {
 		fixture := newFixture(t, "GIX_MERGE_SELECT_OURS")

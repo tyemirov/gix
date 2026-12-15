@@ -42,6 +42,7 @@ func TestSyncIncompleteStashRestorationKeepsCompletedWork(t *testing.T) {
 		providerFailure   bool
 		interrupt         bool
 		failGit           string
+		failOccurrence    int
 		expectedCause     string
 		expectedRollback  bool
 		unresolvedMarkers bool
@@ -67,11 +68,16 @@ func TestSyncIncompleteStashRestorationKeepsCompletedWork(t *testing.T) {
 			expectedCause: "provider request failed", unresolvedMarkers: true,
 		},
 		{
+			name: "stash lookup failure keeps the file names", failGit: "stash list", failOccurrence: 2,
+			unresolvedStatus: "UU", unresolvedStages: "1\n2\n3\n", resolvedStatus: " M", resolvedWorktree: resolvedContent,
+			expectedCause: "simulated git failure", unresolvedMarkers: true,
+		},
+		{
 			name: "cancellation rolls back", interrupt: true,
 			expectedCause: "canceled", expectedRollback: true,
 		},
 		{
-			name: "index restoration failure rolls back", failGit: "reset --quiet",
+			name: "index restoration failure rolls back", failGit: "reset --quiet", failOccurrence: 1,
 			expectedCause: "simulated git failure", expectedRollback: true,
 		},
 	} {
@@ -175,7 +181,7 @@ func TestSyncIncompleteStashRestorationKeepsCompletedWork(t *testing.T) {
 			}
 			if scenario.failGit != "" {
 				environment[syncMergedBranchFailGitMatchVariable] = scenario.failGit
-				environment[syncMergedBranchFailGitOccurrenceVariable] = "1"
+				environment[syncMergedBranchFailGitOccurrenceVariable] = strconv.Itoa(scenario.failOccurrence)
 				environment[syncMergedBranchFailGitStateVariable] = filepath.Join(t.TempDir(), "failure-count")
 			}
 			arguments := []string{"--config", writeReportedLifecycleSemanticConfiguration(t, server.URL), "--roots", repository, "sync", "master", "--stash"}
@@ -199,7 +205,8 @@ func TestSyncIncompleteStashRestorationKeepsCompletedWork(t *testing.T) {
 
 			require.Contains(t, output, "SYNC_SWITCH_HANDOFF")
 			require.NotContains(t, output, "SYNC_SWITCH_ROLLBACK")
-			require.Contains(t, output, "git stash drop stash@{0}")
+			require.Contains(t, output, "; unresolved conflicts remain in "+unresolvedPath)
+			require.Equal(t, scenario.failGit == "", strings.Contains(output, "git stash drop stash@{0}"))
 			require.Equal(t, targetCommit, strings.TrimSpace(runGit(t, repository, "rev-parse", "HEAD")))
 			require.Equal(t, strings.Join([]string{
 				"A  added.txt",
@@ -269,6 +276,7 @@ func TestSyncIncompleteStashRestorationAfterEarlierOutcome(t *testing.T) {
 		reviewedParent, rollback   bool
 	}{
 		{name: "rejected push", target: "qqq", declinedPath: "parent.txt", finalBranch: "qqq", rejectPush: true},
+		{name: "rejected push after a resolved intermediate restoration", target: "child", declinedPath: "child.txt", finalBranch: "child", stacked: true, rejectPush: true},
 		{name: "publication after a resolved intermediate restoration", target: "child", declinedPath: "child.txt", finalBranch: "child", stacked: true},
 		{name: "intermediate restoration after parent publication", target: "child", declinedPath: "parent.txt", finalBranch: "parent", stacked: true},
 		{name: "intermediate restoration without publication", target: "child", declinedPath: "parent.txt", stacked: true, reviewedParent: true, rollback: true},
@@ -322,7 +330,7 @@ func TestSyncIncompleteStashRestorationAfterEarlierOutcome(t *testing.T) {
 			runGit(t, upstream, "push", "origin", starting)
 			if scenario.rejectPush {
 				fixture.commitFile(t, "local.txt", "unpublished local commit\n")
-				runGit(t, fixture.remote, "config", "receive.hideRefs", "refs/heads/qqq")
+				runGit(t, fixture.remote, "config", "receive.hideRefs", "refs/heads/"+starting)
 			}
 			startingHead := strings.TrimSpace(runGit(t, fixture.repository, "rev-parse", "HEAD"))
 			for _, path := range []string{"parent.txt", "child.txt"} {
@@ -374,4 +382,64 @@ func TestSyncIncompleteStashRestorationAfterEarlierOutcome(t *testing.T) {
 			require.Contains(t, output, "stash "+stashes[1]+" keeps the original local work")
 		})
 	}
+}
+
+// A failure that is not a file conflict can also stop the last restoration. The
+// caller snapshot is then the only copy of text that an earlier restoration merged.
+func TestSyncPublishedFailureKeepsOriginalWork(t *testing.T) {
+	t.Parallel()
+	const fixedText = "heading\nfirst rule\nsecond rule\nthird rule\nfourth rule\n"
+	binary := buildIntegrationBinary(t, integrationRepositoryRoot(t))
+	fixture := newSyncFixture(t, "qqq")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		response := mergePlanApprovedForTest
+		if input, inputErr := decodeMergePlanInputForTest(body); inputErr == nil && input.Phase != "review" {
+			response = semanticMergeResponse("remote requirement\nlocal requirement\n")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, response)
+	}))
+	t.Cleanup(server.Close)
+	fixture.config = writeDirtySyncMergedBranchConfiguration(t, server.URL)
+	retarget := func(target string) {
+		t.Helper()
+		link := filepath.Join(fixture.repository, "link")
+		require.NoError(t, os.RemoveAll(link))
+		require.NoError(t, os.Symlink(target, link))
+	}
+	retarget("README.md")
+	runGit(t, fixture.repository, "add", "link")
+	fixture.commitFile(t, "parent.txt", fixedText+"base\n")
+	runGit(t, fixture.repository, "push", "origin", "qqq")
+	for _, branch := range []string{"parent", "child"} {
+		output, err := fixture.run(t, binary, "sync", branch)
+		require.NoError(t, err, output)
+	}
+	retarget("parent.txt")
+	runGit(t, fixture.repository, "commit", "--all", "-m", "select the parent file")
+	runGit(t, fixture.repository, "push", "origin", "child")
+	runGit(t, fixture.repository, "switch", "parent")
+	upstream := filepath.Join(fixture.workspace, "upstream")
+	runGitWithDir(t, "", "clone", "--branch", "parent", fixture.remote, upstream)
+	configureGitIdentity(t, upstream)
+	writeFile(t, filepath.Join(upstream, "parent.txt"), fixedText+"remote requirement\n")
+	runGit(t, upstream, "commit", "--all", "-m", "advance parent")
+	runGit(t, upstream, "push", "origin", "parent")
+	writeFile(t, filepath.Join(fixture.repository, "parent.txt"), fixedText+"local requirement\n")
+	retarget("missing")
+
+	output, err := fixture.run(t, binary, "sync", "child", "--stash=yes")
+	require.Error(t, err, output)
+	require.Contains(t, output, "symbolic link conflict")
+	require.Contains(t, output, "SYNC_SWITCH_HANDOFF strict sync published remote changes")
+	stashes := strings.Fields(runGit(t, fixture.repository, "stash", "list", "--format=%H"))
+	require.Len(t, stashes, 2, output)
+	require.Equal(t, fixedText+"remote requirement\nlocal requirement\n", runGit(t, fixture.repository, "show", stashes[0]+":parent.txt"))
+	require.Equal(t, fixedText+"local requirement\n", runGit(t, fixture.repository, "show", stashes[1]+":parent.txt"))
+	require.Contains(t, output, "stash "+stashes[1]+" keeps the original local work")
 }
