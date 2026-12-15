@@ -244,8 +244,8 @@ func TestSyncConflictFidelityContracts(t *testing.T) {
 			if tc.failure {
 				require.Equal(t, initialStatus, runGit(t, repository, "status", "--porcelain"))
 			} else if tc.stash {
-				require.Equal(t, "M  "+relativePath+"\n", runGit(t, repository, "status", "--porcelain"))
-				require.Equal(t, tc.expected, runGit(t, repository, "show", ":"+relativePath))
+				require.Equal(t, initialStatus, runGit(t, repository, "status", "--porcelain"))
+				require.Equal(t, tc.theirs, runGit(t, repository, "show", ":"+relativePath))
 			} else {
 				require.Empty(t, strings.TrimSpace(runGit(t, repository, "status", "--porcelain")))
 			}

@@ -23,6 +23,7 @@ Tests load provider credentials from the selected external Gix configuration.
 `expected.json` records all 112 result file hashes, index object identifiers, and Git status.
 The expected result came from a separate Git stash application and manual resolution of the two conflicts.
 The model output did not define this result.
+The original work has no staged changes. The expected index matches the target commit except for the two intent-to-add entries.
 
 - The issue tracker keeps the resolved I027 record, the independent I026 record, and the new F003 dependency of I025.
 - The Go file keeps the cross-origin handler, dependency health check, successful response, and function boundary.

@@ -11,6 +11,31 @@ Format: `- [ ] [B042] (P1) {I007} Title`
 
 ## BugFixes
 
+- [x] [B133] (P1) Restore the original Git index after a resolved stash conflict.
+  Evidence:
+  `gix sync master --stash` in PoodleScanner staged nine files that were unstaged before the sync on December 15, 2026.
+  `.mprlab/ISSUES.md` had one conflict. Git does not restore the Git index when `git stash apply --index` conflicts.
+  Gix restored the index only when an untracked file became a tracked path at the destination.
+  A partly staged file became fully staged, so its staged selection was lost.
+  The Ledger replay recorded this incorrect index as its expected result.
+  Requirements:
+  - Restore staged changes, unstaged changes, and intent-to-add entries after each resolved stash conflict.
+  - Keep the conflict resolution in the worktree as an unstaged change.
+  - Verify restored untracked files before Gix drops the stash.
+  - Report a stash conflict as a stash restoration instead of a merge.
+  Validation:
+  The first five new CLI cases reproduced the incorrect index or the missing rollback before the code change.
+  All seven final cases passed. They cover each pending file state, a file deleted at the destination, a staged change conflict, and both restoration failures.
+  The expected Ledger index now comes from the target commit and the two intent-to-add entries. The Ledger replay passed.
+  The first complete CI run failed because two existing stash cases also expected staged results.
+  These cases now require the original status and the destination index content.
+  `make ci` and `git diff --check` passed on December 15, 2026, after that correction.
+  Resolution:
+  After conflict resolution, Gix verifies the remaining untracked files and applies the original staged changes to the destination tree.
+  Gix then restores that tree to the Git index.
+  A modified file that the destination deleted becomes an untracked file when the resolution keeps it.
+  A staged change that conflicts with the destination still causes rollback.
+
 - [x] [B131] (P2) Keep Git index data during stash restoration.
   Evidence:
   The review of B130 found two restoration errors and a slow path scan.

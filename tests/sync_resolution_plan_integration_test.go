@@ -242,8 +242,8 @@ func runMergeCorpus(t *testing.T, cases []mergeCorpusCase, providerConfiguration
 			if record.Stash {
 				require.Equal(t, record.Theirs, runGit(t, remote, "show", "master:"+record.Path))
 				require.Equal(t, record.Theirs, runGit(t, repository, "show", "HEAD:"+record.Path))
-				require.Equal(t, "M  "+record.Path+"\n", runGit(t, repository, "status", "--porcelain"))
-				require.Equal(t, record.Expected, runGit(t, repository, "show", ":"+record.Path))
+				require.Equal(t, originalStatus, runGit(t, repository, "status", "--porcelain"))
+				require.Equal(t, record.Theirs, runGit(t, repository, "show", ":"+record.Path))
 			} else {
 				require.Equal(t, record.Expected, runGit(t, remote, "show", "master:"+record.Path))
 				require.Empty(t, runGit(t, repository, "status", "--porcelain"))
