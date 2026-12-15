@@ -10,6 +10,7 @@ This table defines fatal and non-fatal outcomes for maintenance commands. Non-fa
 |  | Branch push succeeds but another ref is rejected | Non-fatal | Report the rejected ref with `SYNC_PUSH_REJECTED`. Keep the successful branch result and continue its PR operation. |
 |  | Parent push rejected | Publication failure | Save child work locally and restore invocation-owned stashes. Report `SYNC_PUBLICATION_DEFERRED`. Defer the child push and PR. Return a nonzero exit code without `SYNCED`. |
 |  | Stash restoration or snapshot cleanup fails after push rejection | Recovery failure | Keep completed commits and recovery snapshots. Report both failures through `SYNC_SWITCH_HANDOFF`. Return a nonzero exit code without rollback. |
+|  | Stash restoration leaves unresolved conflicts | Recovery failure | Keep the updated branch, all other restored files, and the stash. Report the unresolved files through `SYNC_SWITCH_HANDOFF`. Return a nonzero exit code without rollback or `SYNCED`. |
 |  | Preview skip | Non-fatal | Explicit message and continue. |
 |  | Remote/local deletion (branch cleanup) | Non-fatal | Errors appear as warnings; remaining branches processed. |
 | default | Workflow rewrite, default branch update | Fatal | Required to guarantee correctness. |
