@@ -25,13 +25,15 @@ func TestSyncStashUntrackedDestinationCollisions(t *testing.T) {
 		transformedDiff, links                   bool
 		removeResidual                           bool
 		sparse, sparseIndex, zeroContext         bool
+		unresolvedCause                          string
 	}{
 		{name: "identical", path: "docs/ci.md", local: "shared\n", incoming: "shared\n", expected: "shared\n"},
 		{name: "different", path: "docs/ci.md", local: "local requirement\n", incoming: "remote requirement\n", expected: "remote requirement\nlocal requirement\n"},
 		{name: "literal path", path: "docs/ci [draft]*.md", local: "local requirement\n", incoming: "remote requirement\n", expected: "remote requirement\nlocal requirement\n"},
 		{name: "binary identical", path: "asset.bin", local: "shared\x00bytes", incoming: "shared\x00bytes", expected: "shared\x00bytes"},
-		{name: "binary conflict", path: "asset.bin", local: "local\x00bytes", incoming: "remote\x00bytes", failure: true},
-		{name: "provider failure", path: "docs/ci.md", local: "local requirement\n", incoming: "remote requirement\n", failure: true, providerFailure: true},
+		{name: "binary conflict", path: "asset.bin", local: "local\x00bytes", incoming: "remote\x00bytes", unresolvedCause: "binary conflict"},
+		{name: "sparse checkout binary conflict", path: "docs/asset.bin", local: "local\x00bytes", incoming: "remote\x00bytes", sparse: true, unresolvedCause: "binary conflict"},
+		{name: "provider failure", path: "docs/ci.md", local: "local requirement\n", incoming: "remote requirement\n", providerFailure: true, unresolvedCause: "provider unavailable"},
 		{name: "all collide", path: "docs/ci.md", local: "local requirement\n", incoming: "remote requirement\n", expected: "remote requirement\nlocal requirement\n", allCollisions: true},
 		{name: "inherited whitespace", path: "docs/ci.md", local: "local requirement  \n", incoming: "remote requirement\n", expected: "remote requirement\nlocal requirement  \n"},
 		{name: "cleanup failure", path: "docs/ci.md", local: "local requirement\n", incoming: "remote requirement\n", expected: "remote requirement\nlocal requirement\n", failure: true, cleanupFailure: true},
@@ -214,6 +216,26 @@ func TestSyncStashUntrackedDestinationCollisions(t *testing.T) {
 				require.NoError(t, linkErr)
 				require.Equal(t, "pending.txt", link)
 			}
+			if scenario.unresolvedCause != "" {
+				require.Error(t, err, output)
+				require.Contains(t, output, "SYNC_SWITCH_HANDOFF")
+				require.Contains(t, output, scenario.unresolvedCause)
+				require.Equal(t, scenario.providerFailure, requests.Load() > 0, output)
+				require.Equal(t, "master\n", runGit(t, repository, "branch", "--show-current"))
+				require.Equal(t, targetCommit, strings.TrimSpace(runGit(t, repository, "rev-parse", "HEAD")))
+				require.Equal(t, "AA "+scenario.path+"\n", runGit(t, repository, "status", "--porcelain", "--", scenario.path))
+				require.Equal(t, scenario.path+"\n", runGit(t, repository, "diff", "--name-only", "--diff-filter=U"))
+				require.Equal(t, scenario.incoming, runGit(t, repository, "show", ":2:"+scenario.path))
+				require.Equal(t, scenario.local, runGit(t, repository, "show", ":3:"+scenario.path))
+				require.Equal(t, scenario.local, runGit(t, repository, "show", "stash@{0}^3:"+scenario.path))
+				stashes := strings.SplitN(runGit(t, repository, "stash", "list", "--format=%H"), "\n", 2)
+				require.Equal(t, existingStashes, stashes[1])
+				if scenario.sparse {
+					require.Equal(t, "S outside/hidden\n", runGit(t, repository, "ls-files", "-t", "--", "outside/hidden"))
+					require.NoFileExists(t, filepath.Join(repository, "outside/hidden"))
+				}
+				return
+			}
 			require.Empty(t, runGit(t, repository, "diff", "--name-only", "--diff-filter=U"))
 			if scenario.failure {
 				require.Error(t, err, output)
@@ -222,9 +244,7 @@ func TestSyncStashUntrackedDestinationCollisions(t *testing.T) {
 				require.Equal(t, initialStatus, runGit(t, repository, "status", "--porcelain"))
 				require.Equal(t, initialIndex, runGit(t, repository, "ls-files", "--format=%(path)\t%(objectname)\t%(stage)"))
 				require.Equal(t, scenario.local, readCollision())
-				if scenario.providerFailure {
-					require.Positive(t, requests.Load(), output)
-				} else if scenario.links {
+				if scenario.links {
 					require.Contains(t, output, "symbolic link conflict")
 					require.Zero(t, requests.Load())
 				} else if scenario.prefixCollision != "" {
@@ -232,10 +252,8 @@ func TestSyncStashUntrackedDestinationCollisions(t *testing.T) {
 					require.Zero(t, requests.Load())
 				} else if scenario.removeResidual {
 					require.Contains(t, output, "verify restored strict sync untracked files")
-				} else if scenario.cleanupFailure {
-					require.Contains(t, output, "simulated git failure")
 				} else {
-					require.Contains(t, output, "binary conflict")
+					require.Contains(t, output, "simulated git failure")
 				}
 				require.Equal(t, existingStashes, runGit(t, repository, "stash", "list", "--format=%H"))
 			} else {

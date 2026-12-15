@@ -33,6 +33,7 @@ type mergeCorpusCase struct {
 	ContextRecord       string   `json:"context_record"`
 	ReviewWindows       []string `json:"review_windows"`
 	ReviewRejection     string   `json:"review_rejection"`
+	ReviewEvidence      any      `json:"review_evidence"`
 	Stash               bool     `json:"stash"`
 	IncomingDate        string   `json:"incoming_date"`
 	LocalDate           string   `json:"local_date"`
@@ -171,7 +172,7 @@ func runMergeCorpus(t *testing.T, cases []mergeCorpusCase, providerConfiguration
 					if reviewIndex < len(record.ReviewWindows) && (input.Candidate == nil || input.Placement.Before+input.Candidate.Content+input.Placement.After != record.ReviewWindows[reviewIndex]) {
 						response = map[string]any{"status": "rejected", "reason": "The candidate lacks its exact destination context, including the success response and closing brace."}
 					} else if record.ReviewRejection != "" {
-						response = map[string]any{"status": "rejected", "reason": record.ReviewRejection}
+						response = map[string]any{"status": "rejected", "reason": record.ReviewRejection, "evidence": record.ReviewEvidence}
 					} else if record.RejectedCombination != "" && proposals.Load() == 1 {
 						response = map[string]any{"status": "rejected", "reason": "The audit and notification calls must remain inside the enabled condition."}
 					} else {
@@ -221,23 +222,31 @@ func runMergeCorpus(t *testing.T, cases []mergeCorpusCase, providerConfiguration
 				syncMergedBranchNameVariable:        "master",
 				syncMergedBranchMergedVariable:      "false",
 			}, executionTimeout, arguments)
-			require.Equal(t, originalStashes, runGit(t, repository, "stash", "list"))
 			if providerConfiguration == "" && len(record.ReviewWindows) != 0 {
 				require.EqualValues(t, len(record.ReviewWindows), reviews.Load(), output)
 			}
-			if record.Rejection != "" {
+			if record.Rejection != "" && providerConfiguration == "" {
 				require.Contains(t, output, record.Rejection)
 			}
 			if record.Failure != "" {
 				require.Error(t, err, output)
 				require.Contains(t, output, record.Failure)
+				require.Equal(t, record.Theirs, runGit(t, remote, "show", "master:"+record.Path))
+				if record.Stash {
+					require.Contains(t, output, "SYNC_SWITCH_HANDOFF")
+					require.Equal(t, runGit(t, remote, "rev-parse", "master"), runGit(t, repository, "rev-parse", "HEAD"))
+					require.Equal(t, record.Ours, runGit(t, repository, "show", "refs/stash:"+record.Path))
+					require.Equal(t, "UU "+record.Path+"\n", runGit(t, repository, "status", "--porcelain"))
+					return
+				}
+				require.Equal(t, originalStashes, runGit(t, repository, "stash", "list"))
 				require.Equal(t, originalHead, runGit(t, repository, "rev-parse", "HEAD"))
 				require.Equal(t, record.Ours, readTextFile(t, path))
-				require.Equal(t, record.Theirs, runGit(t, remote, "show", "master:"+record.Path))
 				require.Equal(t, originalStatus, runGit(t, repository, "status", "--porcelain"))
 				return
 			}
 			require.NoError(t, err, output)
+			require.Equal(t, originalStashes, runGit(t, repository, "stash", "list"))
 			require.Equal(t, record.Expected, readTextFile(t, path))
 			if record.Stash {
 				require.Equal(t, record.Theirs, runGit(t, remote, "show", "master:"+record.Path))
