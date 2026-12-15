@@ -122,7 +122,7 @@ Strict-sync pushes request Git's porcelain status. An actual remote ref creation
 
 After publication, a local operation failure preserves the checkout and any owned recovery stash. The transaction removes internal snapshots when safe, reports `SYNC_SWITCH_HANDOFF`, and withholds `SYNCED`. This local failure path does not apply to a GitHub push rejection alone.
 
-`strict_sync_stash.go` restores an explicit `--stash` by exact object identifier with `--index`. An unmerged apply uses the bounded semantic resolver with commit completion disabled. Success requires a validated apply, removal of the exact stash, and transaction finalization.
+`strict_sync_stash.go` restores an explicit `--stash` by exact object identifier with `--index`. An unmerged apply uses the bounded semantic resolver with commit completion disabled. Git does not restore the index after an unmerged apply, and it leaves cleanly merged paths staged. After resolution, `strict_sync_stash_projection.go` verifies the remaining untracked files, applies the original staged changes to the destination tree, and restores the resulting index. Success requires a validated apply, removal of the exact stash, and transaction finalization.
 
 Gix resolves identical sides and changes on one side directly. Text conflicts without markers require an explicit file selection from BASE, OURS, and THEIRS. The model returns `GIX_MERGE_SELECT_OURS` or `GIX_MERGE_SELECT_THEIRS`. Gix applies that exact source file or its deletion. Binary conflicts stop with an explicit error before model access.
 
