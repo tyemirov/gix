@@ -11,6 +11,24 @@ Format: `- [ ] [B042] (P1) {I007} Title`
 
 ## BugFixes
 
+- [x] [B134] (P1) Use the FWD target-based manifest contract.
+  Evidence:
+  `make deploy` stopped on December 15, 2026, before CI. FWD v9.3.43 rejected the Gix manifest structure.
+  FWD removed the `publications` catalog and the `publication` reference. A Pages site now requires its own `snapshot`.
+  Requirements:
+  - Declare the GitHub release and the Pages snapshot under `targets`.
+  - Keep the `website-pages` binding, the release asset names, and the execution policy.
+  - Replace YAML aliases with `lifecycle.defaults.polling`, because the FWD converter rejects aliases.
+  - Align the deployment guide with the current Governor template.
+  Validation:
+  `make test-gateway` first reproduced the three structure errors for `release`, `publish`, and `deploy`.
+  The FWD converter reported an equivalent result for all compared fields. The new manifest has the same content as its candidate.
+  `make test-gateway` then passed with a copy of the FWD v9.3.43 runtime outside its installation.
+  Production delivery remains a separate operator action.
+  Resolution:
+  The manifest uses the `artifacts` and `targets` catalogs.
+  The operations, policy, results, and state keys are unchanged.
+
 - [x] [B133] (P1) Restore the original Git index after a resolved stash conflict.
   Evidence:
   `gix sync master --stash` in PoodleScanner staged nine files that were unstaged before the sync on December 15, 2026.
@@ -3599,6 +3617,19 @@ Format: `- [ ] [B042] (P1) {I007} Title`
   `make format`, `make ci`, `make build`, `go mod verify`, and `go mod tidy -diff` passed before v5.0.1.
   Python syntax checks and `git diff --check` also passed.
 
+- [x] [M017] (P2) Align governance with the current Governor templates and run all pull-request checks in one workflow.
+  Evidence:
+  The Governor check failed on eight outdated managed files and a missing unit-test workflow.
+  Requirements:
+  - Refresh the managed guides and keep the existing repository policy section.
+  - Run `make test` for every pull request and every push to `master`, with read-only repository permissions.
+  - Keep one workflow, `.github/workflows/ci.yml`, with separate jobs for formatting and lint, and for tests.
+  - Record the approval of that workflow in the repository policy section.
+  Validation:
+  The Governor check passes with no remaining entries. `actionlint` accepts the workflow. `make test`, `make check-format`, and `make lint` pass locally.
+  The first GitHub run of the updated workflow remains pending until the change is pushed.
+  Resolution:
+  `.github/workflows/ci.yml` runs both jobs for every pull request and every push to `master`. The managed guides match the current templates.
 
 ## Features
 

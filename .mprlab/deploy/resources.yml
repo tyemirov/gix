@@ -21,26 +21,27 @@ mprlab_resources:
         readiness: 10m
         request: 1m
         shutdown: 30s
+      polling:
+        initial: 1s
+        maximum: 10s
+        increment: 1s
+        multiplier: 2
+        attempt_limit: 5
     operations:
       - name: app_lifecycle.repository_read
-        polling: &lifecycle_polling
-          initial: 1s
-          maximum: 10s
-          increment: 1s
-          multiplier: 2
-          attempt_limit: 5
+        polling: {}
       - name: app-plan-release
-        polling: *lifecycle_polling
+        polling: {}
       - name: app-plan-publish
-        polling: *lifecycle_polling
+        polling: {}
       - name: app-plan-deploy
-        polling: *lifecycle_polling
+        polling: {}
       - name: app-release
-        polling: *lifecycle_polling
+        polling: {}
       - name: app-publish
-        polling: *lifecycle_polling
+        polling: {}
       - name: app-deploy
-        polling: *lifecycle_polling
+        polling: {}
       - name: app_deploy.pages.deployment_status_poll
         polling:
           initial: 1s
@@ -68,7 +69,12 @@ mprlab_resources:
         source:
           kind: directory
           path: docs
-  publications:
+  targets:
+    access:
+      hosts:
+        - host: tutosh
+          elevation_password:
+            input: deploy-sudo-password-tutosh
     github_releases:
       binaries:
         - id: command-line
@@ -76,21 +82,13 @@ mprlab_resources:
           repository: tyemirov/gix
     github_pages:
       sites:
-        - id: website-pages
-          artifact: website-content
-          repository: tyemirov/gix
-          branch: gh-pages
-          domain: gix.mprlab.com
-          marker:
-            path: /.mprlab-release.json
-  targets:
-    access:
-      hosts:
-        - host: tutosh
-          elevation_password:
-            input: deploy-sudo-password-tutosh
-    github_pages:
-      sites:
         - id: website
-          publication: website-pages
           url: https://gix.mprlab.com/
+          snapshot:
+            binding: website-pages
+            artifact: website-content
+            repository: tyemirov/gix
+            branch: gh-pages
+            domain: gix.mprlab.com
+            marker:
+              path: /.mprlab-release.json
