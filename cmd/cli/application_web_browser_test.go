@@ -794,13 +794,10 @@ func TestWebInterfaceBrowserNonGitRowsCanQueueDeleteActions(t *testing.T) {
 		chromedp.Click(auditQueueApplySelectorConstant, chromedp.ByQuery),
 	))
 
-	require.Eventually(t, func() bool {
-		queueSummary, queueSummaryError := readTextContent(browserContext, auditQueueSummarySelectorConstant)
-		if queueSummaryError != nil {
-			return false
-		}
-		return queueSummary == "0 queued actions"
-	}, browserReadyTimeoutConstant, browserReadyPollIntervalConstant)
+	waitAuditLifecycleStatus(t, browserContext, "succeeded")
+	queueSummary, queueSummaryError := readTextContent(browserContext, auditQueueSummarySelectorConstant)
+	require.NoError(t, queueSummaryError)
+	require.Equal(t, "0 queued actions", queueSummary)
 
 	stdoutOutput, stdoutOutputError := readTextContent(browserContext, stdoutOutputSelectorConstant)
 	require.NoError(t, stdoutOutputError)
@@ -981,13 +978,10 @@ func TestWebInterfaceBrowserApplyRemovesSucceededActionsAndKeepsFailuresQueued(t
 		chromedp.Click(auditQueueApplySelectorConstant, chromedp.ByQuery),
 	))
 
-	require.Eventually(t, func() bool {
-		queueSummary, queueSummaryError := readTextContent(browserContext, auditQueueSummarySelectorConstant)
-		if queueSummaryError != nil {
-			return false
-		}
-		return queueSummary == "1 queued action"
-	}, browserReadyTimeoutConstant, browserReadyPollIntervalConstant)
+	waitAuditLifecycleStatus(t, browserContext, "failed")
+	queueSummary, queueSummaryError := readTextContent(browserContext, auditQueueSummarySelectorConstant)
+	require.NoError(t, queueSummaryError)
+	require.Equal(t, "1 queued action", queueSummary)
 
 	queueText, queueTextError := readTextContent(browserContext, auditQueueListSelectorConstant)
 	require.NoError(t, queueTextError)
