@@ -11,6 +11,19 @@ Format: `- [ ] [B042] (P1) {I007} Title`
 
 ## BugFixes
 
+- [-] [B133] (P1) Restore the original Git index after a resolved stash conflict.
+  Evidence:
+  `gix sync master --stash` in PoodleScanner staged nine files that were unstaged before the sync on December 15, 2026.
+  `.mprlab/ISSUES.md` had one conflict. Git does not restore the Git index when `git stash apply --index` conflicts.
+  Gix restored the index only when an untracked file became a tracked path at the destination.
+  A partly staged file became fully staged, so its staged selection was lost.
+  The Ledger replay recorded this incorrect index as its expected result.
+  Requirements:
+  - Restore staged changes, unstaged changes, and intent-to-add entries after each resolved stash conflict.
+  - Keep the conflict resolution in the worktree as an unstaged change.
+  - Verify restored untracked files before Gix drops the stash.
+  - Report a stash conflict as a stash restoration instead of a merge.
+
 - [x] [B131] (P2) Keep Git index data during stash restoration.
   Evidence:
   The review of B130 found two restoration errors and a slow path scan.
