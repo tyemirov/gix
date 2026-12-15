@@ -4,6 +4,7 @@
 
 ### Git stash restoration
 - Restored untracked files at destination tracked paths and kept staged and unstaged changes.
+- Kept the updated branch, all other restored files, and the stash when `gix sync --stash` cannot resolve a file. Only that file stays unmerged. Earlier versions rolled back the complete sync.
 
 ### Merged branch sync
 - Corrected merged PR traversal when remote branches already contained changes from different local commits.
@@ -24,6 +25,9 @@
 - Replaced token-based acceptance rules with exact source changes and explicit JSON decisions.
 - Preserved independent changes locally and allowed compatible requirements to combine within one issue record.
 - Required a separate semantic audit for every two-sided candidate, including exact source selections.
+- Stopped symbolic link conflicts before any file write. Earlier versions could write the resolution into the link target.
+- Changed only the exact conflicted path when its name contains pattern characters, such as `[id].tsx`. Earlier versions could also delete or stage matching files.
+- Limited the semantic audit to defects that the merge creates. A rejection of independent changes now requires evidence, which Gix verifies against each source.
 - Added complete source context, explicit uncertainty, and early termination for repeated rejected candidates.
 - Added complete-file syntax checks for Go, JSON, and YAML and duplicate identifier checks for issue trackers.
 - Limited the issue tracker duplicate identifier check to duplicates that the merge introduces, so a duplicate already present in a merge source no longer stops sync.
