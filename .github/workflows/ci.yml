@@ -1,39 +1,35 @@
-name: Go CI
+name: CI
 
 on:
+  pull_request:
   push:
     branches:
       - master
-    paths:
-      - '**/*.go'
-      - 'cmd/cli/testdata/**'
-      - 'internal/web/ui/**'
-      - 'docs/**'
-      - '.mprlab/deploy/resources.yml'
-      - 'configs/license-rollout.yaml'
-      - 'configs/licensing/**'
-      - 'scripts/licensing/**'
-      - '.github/workflows/**'
-      - 'Makefile'
-      - 'go.mod'
-      - 'go.sum'
-  pull_request:
-    paths:
-      - '**/*.go'
-      - 'cmd/cli/testdata/**'
-      - 'internal/web/ui/**'
-      - 'docs/**'
-      - '.mprlab/deploy/resources.yml'
-      - 'configs/license-rollout.yaml'
-      - 'configs/licensing/**'
-      - 'scripts/licensing/**'
-      - '.github/workflows/**'
-      - 'Makefile'
-      - 'go.mod'
-      - 'go.sum'
+
+permissions:
+  contents: read
 
 jobs:
-  build:
+  format-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          check-latest: true
+          cache: true
+
+      - name: Verify formatting
+        run: make check-format
+
+      - name: Run linting
+        run: make lint
+
+  test:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -50,30 +46,12 @@ jobs:
         id: setup-chrome
         uses: browser-actions/setup-chrome@v2
 
-      - name: Verify Chrome installation
-        run: |
-          "${{ steps.setup-chrome.outputs.chrome-path }}" --version
-
-      - name: Download dependencies
-        run: go mod download
-
       - name: Install git-filter-repo
         run: |
           python3 -m pip install --user git-filter-repo
           echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
 
-      - name: Verify formatting
-        run: make check-format
-
-      - name: Run linting
-        run: make lint
-
-      - name: Run unit tests
+      - name: Run tests
         env:
           GIX_TEST_BROWSER: ${{ steps.setup-chrome.outputs.chrome-path }}
-        run: make test-unit
-
-      - name: Run integration tests
-        env:
-          GIX_TEST_BROWSER: ${{ steps.setup-chrome.outputs.chrome-path }}
-        run: make test-integration
+        run: make test
