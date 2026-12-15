@@ -182,7 +182,7 @@ When both sides set the same property differently, the later edit decides that p
 
 Read context and edit scope are separate. Small files supply complete source snapshots. Large files supply complete affected issue records or surrounding lines. An ambiguous source location supplies the complete file. The model can request complete file context once. It can also report unresolved intent. These outcomes have distinct errors.
 
-Before staging, Gix parses complete Go, JSON, and YAML files and checks issue identifiers for duplicates. Before commit, Gix requires no unmerged paths and checks the staged index against both merge parents. A path passes when Git reports no new whitespace error relative to one parent. Syntax and source accounting do not prove semantic correctness.
+Before staging, Gix parses complete Go, JSON, and YAML files and checks issue identifiers for duplicates. It rejects a syntax error unless a source already fails the same parser. Before commit, Gix requires no unmerged paths and checks the staged index against both merge parents. A path passes when each whitespace error comes from one parent. Syntax and source accounting do not prove semantic correctness.
 
 Each region permits four provider requests across decisions, audits, and context expansion. A provider round with no response stops semantic repair. Unresolved intent, unavailable context, exhausted requests, invalid file syntax, and local failures stop before publication. The existing transaction restores the caller state before publication. After publication, recovery preserves the published state through an explicit handoff.
 
