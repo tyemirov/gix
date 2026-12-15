@@ -5,6 +5,7 @@
 ### Git stash restoration
 - Restored untracked files at destination tracked paths and kept staged and unstaged changes.
 - Kept the updated branch, all other restored files, and the stash when `gix sync --stash` cannot resolve a file. Only that file stays unmerged. Earlier versions rolled back the complete sync.
+- Kept and reported the stash with the original local work when a sync fails after publication.
 
 ### Merged branch sync
 - Corrected merged PR traversal when remote branches already contained changes from different local commits.
@@ -15,6 +16,7 @@
 - Verified the installed index against the prepared contents instead of two reads of the live index.
 - Retained outside changes and recovery snapshots when checkout or index ownership changed.
 - Skipped commits for work already present in the destination.
+- Removed the internal snapshot after sync adopts a linked worktree with pending work. Earlier versions reported a failure.
 - Required changes from the selected diff source before commit-message generation and excluded unrelated status from scoped requests.
 
 ### Conflict resolution
@@ -27,6 +29,9 @@
 - Required a separate semantic audit for every two-sided candidate, including exact source selections.
 - Stopped symbolic link conflicts before any file write. Earlier versions could write the resolution into the link target.
 - Changed only the exact conflicted path when its name contains pattern characters, such as `[id].tsx`. Earlier versions could also delete or stage matching files.
+- Required an explicit Git resolution for a file that contains a conflict marker example. Earlier versions could replace the example with merged text.
+- Accepted whitespace errors that a file inherits from both merge sources.
+- Accepted a resolved Go, JSON, or YAML file when a merge source already fails the parser, such as JSON with comments.
 - Limited the semantic audit to defects that the merge creates. A rejection of independent changes now requires evidence, which Gix verifies against each source.
 - Added complete source context, explicit uncertainty, and early termination for repeated rejected candidates.
 - Added complete-file syntax checks for Go, JSON, and YAML and duplicate identifier checks for issue trackers.
