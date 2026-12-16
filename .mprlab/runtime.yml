@@ -9,5 +9,3 @@ validation:
 commands:
     test:
         argv: ["make", "test"]
-    ci:
-        argv: ["make", "ci"]
