@@ -33,7 +33,7 @@ The shared assets retain their literal `@latest` request URLs.
 Run `make test-docs-browser` for these focused checks.
 The complete gate, `make ci`, runs only inside delivery.
 Set `GIX_TEST_BROWSER` when Chrome is outside the existing discovery locations.
-The hosted workflow supplies Chrome and includes documentation page changes in its path filters.
+The hosted workflow supplies Chrome and runs for every pull request.
 Final B069 local CI passed formatting, Go vet, staticcheck, ineffassign, application tests, 16 licensing tests, and the CLI integration suite.
 The final local log is `/tmp/gix-i018-b069-ci.log`.
 The previous hosted CI passed at `c9334e8ddd898aba31443ed6c5507fa8546f9d67` on the second attempt.
