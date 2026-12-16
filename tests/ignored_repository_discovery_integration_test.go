@@ -10,9 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Keep this test serial. Its audit command uses most of auditIntegrationTimeout when other tests run at the same time.
 func TestAuditAndWorkflowIgnoreRepositoriesWithinIgnoredCheckout(testInstance *testing.T) {
-	testInstance.Parallel()
-
 	workingDirectory, directoryError := os.Getwd()
 	require.NoError(testInstance, directoryError)
 	repositoryRoot := filepath.Dir(workingDirectory)
