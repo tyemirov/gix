@@ -11,6 +11,19 @@ Format: `- [ ] [B042] (P1) {I007} Title`
 
 ## BugFixes
 
+- [-] [B139] (P1) {B117} Keep the complete integration suite inside delivery and inside its time limit.
+  Evidence:
+  On December 15, 2026, `make deploy` stopped because the integration suite reached the 10-minute limit of Go. No test assertion failed.
+  About four minutes went to tests that ran one after another before the parallel tests started.
+  `make test` also ran the complete suite, so each local `make test` and each pull request started it.
+  Requirements:
+  - Run the complete integration suite only inside `make ci`, and run `make ci` only inside delivery.
+  - Run only unit tests in `make test` and in the pull-request workflow.
+  - Run tests with separate fixtures at the same time, with the limit of four tests.
+  - Keep all scenarios, assertions, and test deadlines.
+  Validation:
+  The changed tests run by name. The next authorized `make deploy` measures the time of the complete suite.
+
 - [x] [B138] (P1) Correct the defects that the review of B135, B136, and B137 found.
   Evidence:
   The code review on December 15, 2026, reproduced these failures with real Git repositories:

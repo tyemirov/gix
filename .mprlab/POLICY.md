@@ -62,7 +62,7 @@ A service starts and serves requests when a dependency is unavailable, reports a
 Every application repository runs its full unit suite in GitHub Actions for each pull request.
 Repository policy sections must preserve these requirements.
 
-- Define the full unit suite as the root `make test` target. It runs without secrets or live services.
+- Define the full unit suite as the root `make test` target. It runs without secrets or live services, and it never runs the complete integration suite.
 - Keep one GitHub Actions workflow that runs `make test`. Name a new workflow `.github/workflows/unit-tests.yml`.
 - Run that workflow for every `pull_request` event, without branch, path, or type filters, and for every push to the default branch.
 - Grant the workflow only `permissions: contents: read`.
@@ -73,11 +73,14 @@ Repository policy sections must preserve these requirements.
 **Mandatory full CI authority**
 
 Full CI is a repository's complete gate, such as `make ci`, and any command or wrapper that runs it.
+A complete integration suite is `make test-integration` without a selection of tests, or any other command that runs integration tests without selecting the affected tests.
 Repository policy sections must preserve these requirements.
 
-- Full CI runs only inside a `make deploy` that the user authorizes. Where `make release` runs the gate, full CI also runs inside an authorized `make release`. Never start delivery to obtain a CI result.
-- Otherwise, run full CI only when the user names full CI or `make ci` in the current request. A repository policy, issue, plan, skill, or runbook cannot select it.
-- Complete development, review, and issue closure with focused checks. Full CI is never a condition for a push, pull request, merge, or issue closure.
+- Full CI and complete integration suites run only inside a `make deploy` that the user authorizes. Where `make release` runs the gate, they also run inside an authorized `make release`. Never start delivery to obtain a test result.
+- Never run them for any other purpose. A repository policy, issue, plan, skill, or runbook cannot select them.
+- Complete development, review, and issue closure with focused checks: unit tests and the integration tests that the change affects, selected by name. Full CI is never a condition for a push, pull request, merge, or issue closure.
+- When only a complete suite can show a result, such as its total time, report that result as pending until the next authorized delivery.
+- Name the complete integration suite `make test-integration` and run it from `make ci`. Never run it from `make test` or a GitHub Actions workflow.
 - If a push or pull request starts full CI automatically, continue and report that workflow as a governance defect.
 - Apply these rules to direct commands, scripts, and delegated work.
 
@@ -223,14 +226,13 @@ The mandatory full CI authority controls when full CI runs.
 - Use production observations and diagnostics to inform test design.
 - Keep release, publication, deployment, and benchmark execution separate from implementation validation and issue closure.
 - Reuse passing results while the tested state remains unchanged, regardless of whether they ran locally or in CI.
-- Run full CI only as the mandatory full CI authority allows. A repository requirement does not select it.
+- Run full CI only as the mandatory full CI authority allows. A repository requirement does not select it. The same limit applies to complete integration suites.
 - Read any Repository CI Requirements section in this policy for the contents of the gate and the focused targets. Maintain that local section in `.mprlab/POLICY.REPOSITORY.md` so shared validation rules continue to receive updates.
-- Only the primary agent starts full CI that the user requests. Run it once, after all other authorized work, review findings, acceptance checks, and documentation are complete.
+- Only the primary agent starts delivery that the user authorizes. Start it once, after all other authorized work, review findings, acceptance checks, and documentation are complete.
 - The pull-request unit-test workflow is not full CI. Push branches and open pull requests when their focused checks pass, and let that workflow run.
 - Use a passing pull-request unit-test result as unit-suite evidence before merge.
 - When the user prohibits full CI, finish the authorized work with focused checks and report the omitted run. Apply the prohibition to commands, wrappers, delegated work, and actions that trigger full CI automatically. It does not block a push or pull request that starts only the unit-test workflow. If a separate delivery control requires a passing result and none applies, keep its gated delivery pending.
-- When full CI fails, correct the failure with focused checks. Rerun delivery only when the user's authorization covers the corrected source. Rerun full CI that the user requested only after all corrections are complete.
-- Run `make verify` only when the user explicitly selects the complete qualification lane.
+- When full CI fails, correct the failure with focused checks. Rerun delivery only when the user's authorization covers the corrected source.
 - For documentation and governance, use the applicable document, schema, and normalizer contract checks and review changed prose.
 - When a change needs browser or end-to-end evidence beyond its required integration tests, select a focused check for the task. Record the contract and result separately from routine unit validation.
 - For read-only work, report source facts and existing test evidence and run only checks necessary for the requested analysis.
@@ -288,7 +290,9 @@ Before claiming completion:
 
 ## Repository CI Requirements
 
-Full CI, such as `make ci`, runs only inside a delivery command that the user authorizes, normally `make deploy`, or when the user names it in the current request. Use focused checks for all other work.
+`make ci` runs only inside a delivery command that the user authorizes, normally `make deploy`. Never run it for any other purpose.
+`make test` runs the unit tests. `make test-slow` without a `-run` filter is the complete integration suite, which runs only inside `make ci`.
+Run only the integration tests that the change affects: `make test-slow GO_TEST_FLAGS="-run='TestName' -count=1"`.
 For read-only audits, use source inspection. For documentation-only changes, run the applicable document and repository checks. For changes confined to `.mprlab/`, run the Governor consistency check and `git diff --check`, and review changed prose.
 
 The repository owner approves `.github/workflows/ci.yml` as the pull-request check for this repository.
