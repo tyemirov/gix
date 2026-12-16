@@ -39,9 +39,10 @@ All rules for validation, error handling, invariants, and “confident programmi
 ### Build & Test Commands
 
 - Use the repository `Makefile` for local automation. Invoke `make test`, `make lint`, or other documented focused targets instead of running ad-hoc tool commands.
-- `make test` runs the canonical test suite for the active stack.
+- `make test` runs the unit tests.
+- Never run the complete integration suite. Run only the integration tests that the change affects, selected by name: `make test-slow GO_TEST_FLAGS="-run='TestName' -count=1"`.
 - `make lint` enforces linting rules before code review.
-- `make ci` is the full CI gate. Run `make ci` only as the mandatory full CI authority in `.mprlab/POLICY.md` allows.
+- `make ci` is the full CI gate. It runs only inside delivery that the user authorizes. Never run it for any other purpose.
 
 ### Tooling Workflow (Tests, Lint, Format)
 
@@ -97,6 +98,9 @@ Before the dependent action, apply the requirements you found. If a required ref
 - For Go changes: `.mprlab/AGENTS.GO.md`.
 - For Python changes: `.mprlab/AGENTS.PY.md`.
 - For browser changes: `.mprlab/AGENTS.FRONTEND.md`.
+
+Never run `make ci` or a complete integration suite. They run only inside delivery that the user authorizes.
+Check a change with unit tests and the integration tests that it affects, selected by name.
 
 File permission modes are outside agent scope.
 Never examine, validate, compare, require, change, or record a file permission mode.
