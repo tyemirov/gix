@@ -48,6 +48,8 @@ func discardRun(t *testing.T, root string, args ...string) (string, error) {
 }
 
 func TestDiscardAllWithLargeIgnoredTree(t *testing.T) {
+	t.Parallel()
+
 	root := discardRepository(t)
 	const trackedCount = 5000
 	const ignoredCount = 40000
@@ -79,6 +81,8 @@ func TestDiscardAllWithLargeIgnoredTree(t *testing.T) {
 }
 
 func TestDiscardScopedLiteralPaths(t *testing.T) {
+	t.Parallel()
+
 	root := discardRepository(t)
 	refs := runGit(t, root, "show-ref")
 	discardWrite(t, root, "one.txt", "staged\n")
@@ -108,6 +112,8 @@ func TestDiscardScopedLiteralPaths(t *testing.T) {
 }
 
 func TestDiscardAllFromSubdirectory(t *testing.T) {
+	t.Parallel()
+
 	for _, linked := range []bool{false, true} {
 		t.Run(map[bool]string{false: "repository", true: "linked_worktree"}[linked], func(t *testing.T) {
 			root := discardRepository(t)
@@ -148,6 +154,8 @@ func TestDiscardAllFromSubdirectory(t *testing.T) {
 }
 
 func TestDiscardRejectsInvalidSelectorsBeforeMutation(t *testing.T) {
+	t.Parallel()
+
 	for _, args := range [][]string{nil, {"--all", "one.txt"}, {"one.txt", "missing"}, {"untracked.txt"}, {"../outside"}, {"*.txt"}, {"--roots", ".", "--all"}, {"--remote", "origin", "--all"}, {"--web", "--all"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			root := discardRepository(t)
@@ -174,6 +182,8 @@ func TestDiscardRejectsInvalidSelectorsBeforeMutation(t *testing.T) {
 }
 
 func TestDiscardVersionFlagPreservesStagedChanges(t *testing.T) {
+	t.Parallel()
+
 	root := discardRepository(t)
 	discardWrite(t, root, "one.txt", "staged\n")
 	runGit(t, root, "add", "one.txt")
@@ -190,6 +200,8 @@ func TestDiscardVersionFlagPreservesStagedChanges(t *testing.T) {
 }
 
 func TestDiscardPreservesUntrackedObstructions(t *testing.T) {
+	t.Parallel()
+
 	for _, path := range []string{"one.txt", "ignored.txt", "dir"} {
 		t.Run(path, func(t *testing.T) {
 			root := discardRepository(t)
@@ -222,6 +234,8 @@ func TestDiscardPreservesUntrackedObstructions(t *testing.T) {
 }
 
 func TestDiscardFileDirectoryTransitions(t *testing.T) {
+	t.Parallel()
+
 	root := discardRepository(t)
 	runGit(t, root, "rm", "one.txt")
 	discardWrite(t, root, "one.txt/nested", "replacement\n")
@@ -238,6 +252,8 @@ func TestDiscardFileDirectoryTransitions(t *testing.T) {
 }
 
 func TestDiscardRejectsOperationsAndSparsePaths(t *testing.T) {
+	t.Parallel()
+
 	for _, marker := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"} {
 		t.Run(marker, func(t *testing.T) {
 			root := discardRepository(t)
@@ -265,6 +281,8 @@ func TestDiscardRejectsOperationsAndSparsePaths(t *testing.T) {
 }
 
 func TestDiscardRelativePathsAndCleanRepeat(t *testing.T) {
+	t.Parallel()
+
 	root := discardRepository(t)
 	head := runGit(t, root, "rev-parse", "HEAD")
 	branch := runGit(t, root, "symbolic-ref", "HEAD")
@@ -282,6 +300,8 @@ func TestDiscardRelativePathsAndCleanRepeat(t *testing.T) {
 }
 
 func TestDiscardPreservesSubmoduleCheckout(t *testing.T) {
+	t.Parallel()
+
 	root := discardRepository(t)
 	child := discardRepository(t)
 	runGit(t, root, "-c", "protocol.file.allow=always", "submodule", "add", child, "nested")
@@ -315,6 +335,8 @@ func TestDiscardPreservesSubmoduleCheckout(t *testing.T) {
 }
 
 func TestDiscardRejectsUnmergedIndex(t *testing.T) {
+	t.Parallel()
+
 	root := discardRepository(t)
 	runGit(t, root, "switch", "-c", "other")
 	discardWrite(t, root, "one.txt", "other branch\n")
@@ -347,6 +369,8 @@ func runBinaryGitDiscard(t *testing.T, root string, arguments ...string) (string
 }
 
 func TestDiscardPreservesAncestorAndDescendantObstructions(t *testing.T) {
+	t.Parallel()
+
 	for _, ancestor := range []bool{false, true} {
 		t.Run(map[bool]string{false: "descendant", true: "ancestor"}[ancestor], func(t *testing.T) {
 			root := discardRepository(t)
@@ -387,6 +411,8 @@ func discardRequireFilesystemAlias(t *testing.T, root, original, alias string) {
 }
 
 func TestDiscardPreservesFilesystemAliases(t *testing.T) {
+	t.Parallel()
+
 	for _, scenario := range []struct{ name, original, alias string }{
 		{"case", "one.txt", "ONE.TXT"},
 		{"unicode", "caf\u00e9.txt", "cafe\u0301.txt"},
@@ -415,6 +441,8 @@ func TestDiscardPreservesFilesystemAliases(t *testing.T) {
 }
 
 func TestDiscardPreservesIndexedFilesystemAliases(t *testing.T) {
+	t.Parallel()
+
 	for _, scenario := range []string{"rename_scoped", "rename_new_scoped", "rename_all", "addition_scoped"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := discardRepository(t)
@@ -449,6 +477,8 @@ func TestDiscardPreservesIndexedFilesystemAliases(t *testing.T) {
 }
 
 func TestDiscardRestoresSelectedSymlinkWithoutChangingTarget(t *testing.T) {
+	t.Parallel()
+
 	root := discardRepository(t)
 	discardWrite(t, root, "two.txt", "protected staged bytes\n")
 	runGit(t, root, "add", "two.txt")
@@ -464,6 +494,8 @@ func TestDiscardRestoresSelectedSymlinkWithoutChangingTarget(t *testing.T) {
 }
 
 func TestDiscardPreservesHardlinkAliases(t *testing.T) {
+	t.Parallel()
+
 	for _, protected := range []string{"untracked.txt", "ignored.txt", "two.txt"} {
 		t.Run(protected, func(t *testing.T) {
 			root := discardRepository(t)
@@ -483,6 +515,8 @@ func TestDiscardPreservesHardlinkAliases(t *testing.T) {
 }
 
 func TestDiscardPreservesFilesystemAliasAncestors(t *testing.T) {
+	t.Parallel()
+
 	for _, ancestor := range []bool{false, true} {
 		t.Run(map[bool]string{false: "selected_directory", true: "protected_directory"}[ancestor], func(t *testing.T) {
 			root := discardRepository(t)

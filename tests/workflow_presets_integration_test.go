@@ -16,6 +16,8 @@ const (
 )
 
 func TestWorkflowPresetRemoteUpdateProtocolIntegration(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	currentWorkingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
 	repositoryRoot := filepath.Dir(currentWorkingDirectory)
@@ -57,6 +59,8 @@ func TestWorkflowPresetRemoteUpdateProtocolIntegration(testInstance *testing.T) 
 }
 
 func TestWorkflowPresetHistoryRemoveIntegration(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	currentWorkingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
 	repositoryRoot := filepath.Dir(currentWorkingDirectory)

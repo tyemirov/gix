@@ -11,6 +11,8 @@ import (
 )
 
 func TestAuditAndWorkflowIgnoreRepositoriesWithinIgnoredCheckout(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workingDirectory, directoryError := os.Getwd()
 	require.NoError(testInstance, directoryError)
 	repositoryRoot := filepath.Dir(workingDirectory)

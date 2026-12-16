@@ -68,6 +68,8 @@ const (
 )
 
 func TestWorkflowRunIntegration(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
 	repositoryRoot := filepath.Dir(workingDirectory)
@@ -222,6 +224,8 @@ func TestWorkflowRunIntegration(testInstance *testing.T) {
 }
 
 func TestWorkflowProcessesRepositoriesSequentially(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
 	repositoryRoot := filepath.Dir(workingDirectory)
@@ -343,6 +347,8 @@ func TestWorkflowProcessesRepositoriesSequentially(testInstance *testing.T) {
 }
 
 func TestWorkflowLogHeaderFormatting(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
 	repositoryRoot := filepath.Dir(workingDirectory)
@@ -406,6 +412,8 @@ func TestWorkflowLogHeaderFormatting(testInstance *testing.T) {
 }
 
 func TestWorkflowRequireCleanIgnoresConfiguredDirtyPaths(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
 	repositoryRoot := filepath.Dir(workingDirectory)
@@ -499,6 +507,8 @@ func TestWorkflowRequireCleanIgnoresConfiguredDirtyPaths(testInstance *testing.T
 	require.Contains(testInstance, rejectFiltered, "README.md")
 }
 func TestWorkflowRunDisplaysHelpWhenConfigurationMissing(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
 	repositoryRoot := filepath.Dir(workingDirectory)
@@ -538,6 +548,8 @@ func TestWorkflowRunDisplaysHelpWhenConfigurationMissing(testInstance *testing.T
 }
 
 func TestWorkflowRejectsObsoleteBranchSyncBaseOption(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	repositoryRoot := integrationRepositoryRoot(testInstance)
 	temporaryDirectory := testInstance.TempDir()
 	repositoryPath := filepath.Join(temporaryDirectory, "repository")
