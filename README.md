@@ -878,13 +878,13 @@ Initial releases, CalVer selections, and same-source artifact successors do not 
 
 ## Developer notes
 
-- Use the [sync acceptance map](docs/sync-test-contract.md) to find tests for each sync requirement. Run `make test-sync` for that suite.
+- Use the [sync acceptance map](docs/sync-test-contract.md) to find tests for each sync requirement. Run only the tests that the change affects, selected by name.
 - Repository services accept domain types from `internal/repos/shared` (paths, owners, remotes, branches); CLI edges construct them so executors run without defensive validation.
 - Executor errors surface via the contextual catalog in `internal/repos/errors`, which prints `PLAN-*`, `*-DONE`, and `*-SKIP` banners through the shared reporter.
 - Confirmation prompts respect the `[a/N/y]` contract everywhere (uppercase `N` remains the default decline); passing `--yes` (or setting `assume_yes: true` in workflows) flips the shared confirmation policy to auto-accept, and selecting `a`/`all` at a prompt upgrades the remainder of the run to behave as if `--yes` had been provided (uppercase responses continue to work as well).
 - Run `make test-gateway FWD_EXECUTABLE=/path/to/runtime/bin/fwd` to validate the manifest with an extracted release.
 - The check uses `--qualify-extracted-runtime` to supply local Ansible probes for each planning command.
-- Run `make ci` before submitting patches; it enforces formatting plus `go vet`, `staticcheck`, `ineffassign`, and the unit/integration test suites. At minimum, run `go run honnef.co/go/tools/cmd/staticcheck@master ./...` so lint blocks (SA1006, etc.) surface before you commit.
+- Before submitting patches, run `make check-format`, `make lint`, and `make test` (unit tests). Run the integration tests that the change affects by name, for example `make test-slow GO_TEST_FLAGS="-run='TestSyncIntentToAdd' -count=1"`. `make ci` and the complete integration suite run only inside delivery. At minimum, run `go run honnef.co/go/tools/cmd/staticcheck@master ./...` so lint blocks (SA1006, etc.) surface before you commit.
     - `mode: append-if-missing` preserves existing content and appends each missing line from `content`, making it ideal for `.gitignore` enforcement.
 
 ## Documentation Browser Checks
