@@ -360,13 +360,13 @@ Package retention is supplied at the command boundary, for example `gix packages
 
 ## Testing Strategy
 
-Domain packages rely on table-driven unit tests using injected fakes for Git, GitHub, and filesystem interactions. Integration coverage lives under `tests/`, where high-level flows execute through the public CLI surfaces to ensure behavior matches the documented commands. All tests are designed to run in isolated temporary directories (`t.TempDir`) without polluting the developer filesystem.
+Domain packages rely on table-driven unit tests using injected fakes for Git, GitHub, and filesystem interactions. Integration coverage lives under `tests/`, where high-level flows execute through the public CLI surfaces to ensure behavior matches the documented commands. Most tests use only temporary directories from `t.TempDir`. Sync and audit tests also create folders in the home directory, such as `gix-sync-merged-branch-*`, and remove them when the test ends. A stopped run leaves these folders.
 
 The complete integration suite runs only inside `make ci`, and `make ci` runs only inside delivery.
 During development, use `make test-slow` with a `-run` filter that selects the affected tests.
 The `test-slow` target runs at most four tests at the same time.
 Test groups for sync, audit, discard, default-branch, and workflow commands use separate repositories, request logs, configurations, and local provider fixtures.
-They can run at the same time. Tests that change the process environment or compile the installed module run one after another.
+They can run at the same time. All other tests run one after another before this group starts.
 Live provider evaluation remains a separate qualification step.
 
 Documentation tests in `docs/readme_config_test.go` ensure the workflow configuration referenced above stays in sync with the executable configuration loader.
