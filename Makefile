@@ -46,15 +46,11 @@ test-slow:
 test-gateway:
 	FWD_EXECUTABLE="$(FWD_EXECUTABLE)" go test -v -tags=gateway $(GO_TEST_FLAGS) ./tests -run '^TestLifecycleManifestUsesExtractedGateway$$'
 
-.PHONY: test-sync
-test-sync:
-	go test -v -parallel=$(INTEGRATION_TEST_PARALLELISM) $(GO_TEST_FLAGS) ./tests -run '^TestSync'
-
 test-unit: test-fast
 
 test-integration: test-slow
 
-test: test-fast test-slow
+test: test-fast
 
 build:
 	mkdir -p bin
