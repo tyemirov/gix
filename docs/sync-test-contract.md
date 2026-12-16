@@ -5,9 +5,13 @@ This document maps that contract to public tests. I017 records the test consolid
 
 ## Test Commands
 
-Run `make test-sync` for all sync CLI tests.
-Run `make ci` for the complete repository gate.
-Use `make test-sync GO_TEST_FLAGS=-json` to collect test names and elapsed times.
+Run only the sync tests that the change affects. Select them by name from the contract map:
+
+```bash
+make test-slow GO_TEST_FLAGS="-run='TestSyncIntentToAdd' -count=1"
+```
+
+The complete suite runs only inside `make ci`, and `make ci` runs only inside delivery.
 
 The integration harness builds one CLI executable per test process.
 Each scenario owns its repositories, provider responses, and logs.

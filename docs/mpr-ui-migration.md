@@ -31,7 +31,7 @@ The tests control shared asset and telemetry responses at the external browser b
 The shared assets retain their literal `@latest` request URLs.
 
 Run `make test-docs-browser` for these focused checks.
-Run `make ci` for all required local checks.
+The complete gate, `make ci`, runs only inside delivery.
 Set `GIX_TEST_BROWSER` when Chrome is outside the existing discovery locations.
 The hosted workflow supplies Chrome and includes documentation page changes in its path filters.
 Final B069 local CI passed formatting, Go vet, staticcheck, ineffassign, application tests, 16 licensing tests, and the CLI integration suite.
