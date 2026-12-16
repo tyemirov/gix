@@ -61,6 +61,8 @@ const (
 )
 
 func TestAuditRunCommandIntegration(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
 	repositoryRoot := filepath.Dir(workingDirectory)
@@ -361,6 +363,8 @@ func TestAuditRunCommandIntegration(testInstance *testing.T) {
 }
 
 func TestAuditDistinguishesDetachedNestedWorktreeFromPrimaryCheckout(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
 	repositoryRoot := filepath.Dir(workingDirectory)

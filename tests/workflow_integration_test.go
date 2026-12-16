@@ -2,7 +2,6 @@ package tests
 
 import (
 	"encoding/csv"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -62,12 +61,14 @@ const (
 	workflowIntegrationSubtestNameTemplate     = "%d_%s"
 	workflowIntegrationDefaultCaseName         = "protocol_default_audit"
 	workflowIntegrationConfigFlagCaseName      = "config_flag_without_positional"
-	workflowIntegrationRepositoryConfigCase    = "repository_root_configuration"
+	workflowIntegrationWorkingDirectoryCase    = "working_directory_configuration"
 	workflowIntegrationHelpCaseName            = "workflow_rejects_config_without_steps"
 	workflowIntegrationAuditPathVariable       = "GIX_WORKFLOW_AUDIT_PATH"
 )
 
 func TestWorkflowRunIntegration(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
 	repositoryRoot := filepath.Dir(workingDirectory)
@@ -76,25 +77,25 @@ func TestWorkflowRunIntegration(testInstance *testing.T) {
 		name                         string
 		includePositionalWorkflowArg bool
 		includeConfigFlag            bool
-		useRepositoryRootConfig      bool
+		useWorkingDirectoryConfig    bool
 	}{
 		{
 			name:                         workflowIntegrationDefaultCaseName,
 			includePositionalWorkflowArg: true,
 			includeConfigFlag:            false,
-			useRepositoryRootConfig:      false,
+			useWorkingDirectoryConfig:    false,
 		},
 		{
 			name:                         workflowIntegrationConfigFlagCaseName,
 			includePositionalWorkflowArg: false,
 			includeConfigFlag:            true,
-			useRepositoryRootConfig:      false,
+			useWorkingDirectoryConfig:    false,
 		},
 		{
-			name:                         workflowIntegrationRepositoryConfigCase,
+			name:                         workflowIntegrationWorkingDirectoryCase,
 			includePositionalWorkflowArg: false,
 			includeConfigFlag:            true,
-			useRepositoryRootConfig:      true,
+			useWorkingDirectoryConfig:    true,
 		},
 	}
 
@@ -117,33 +118,7 @@ func TestWorkflowRunIntegration(testInstance *testing.T) {
 			stubScript := buildWorkflowStubScript(stateFilePath)
 			require.NoError(subtest, os.WriteFile(stubPath, []byte(stubScript), 0o755))
 
-			configDirectory := tempDirectory
-			configFileName := workflowIntegrationConfigFileName
-			if testCase.useRepositoryRootConfig {
-				configDirectory = repositoryRoot
-				configFileName = integrationConfigFileNameConstant
-			}
-
-			configPath := filepath.Join(configDirectory, configFileName)
-			var (
-				hadExistingRepositoryConfig bool
-				originalConfigContent       []byte
-				originalConfigMode          os.FileMode
-			)
-
-			if testCase.useRepositoryRootConfig {
-				existingInfo, existingErr := os.Stat(configPath)
-				if existingErr == nil {
-					hadExistingRepositoryConfig = true
-					originalConfigMode = existingInfo.Mode()
-
-					originalConfigContent, existingErr = os.ReadFile(configPath)
-					require.NoError(subtest, existingErr)
-				} else if !errors.Is(existingErr, os.ErrNotExist) {
-					require.NoError(subtest, existingErr)
-				}
-			}
-
+			configPath := filepath.Join(tempDirectory, workflowIntegrationConfigFileName)
 			auditPath := filepath.Join(tempDirectory, workflowIntegrationAuditFileName)
 			configuredAuditPath := auditPath
 			commandEnvironment := map[string]string{}
@@ -153,22 +128,6 @@ func TestWorkflowRunIntegration(testInstance *testing.T) {
 			}
 			workflowConfig := buildWorkflowConfiguration(configuredAuditPath)
 			require.NoError(subtest, os.WriteFile(configPath, []byte(workflowConfig), 0o644))
-
-			if testCase.useRepositoryRootConfig {
-				subtest.Cleanup(func() {
-					if hadExistingRepositoryConfig {
-						require.NoError(subtest, os.WriteFile(configPath, originalConfigContent, originalConfigMode))
-						return
-					}
-
-					removeErr := os.Remove(configPath)
-					if errors.Is(removeErr, os.ErrNotExist) {
-						return
-					}
-
-					require.NoError(subtest, removeErr)
-				})
-			}
 
 			extendedPath := stubDirectory + string(os.PathListSeparator) + os.Getenv("PATH")
 
@@ -199,7 +158,16 @@ func TestWorkflowRunIntegration(testInstance *testing.T) {
 				PathVariable:         extendedPath,
 				EnvironmentOverrides: commandEnvironment,
 			}
-			rawOutput := runIntegrationCommand(subtest, repositoryRoot, commandOptions, workflowIntegrationTimeout, commandArguments)
+			var rawOutput string
+			if testCase.useWorkingDirectoryConfig {
+				commandEnvironment[pathEnvironmentVariableNameConstant] = extendedPath
+				binaryPath := buildIntegrationBinary(subtest, repositoryRoot)
+				binaryOutput, runError := runBinaryIntegrationCommand(subtest, binaryPath, tempDirectory, commandEnvironment, workflowIntegrationTimeout, commandArguments[2:])
+				requireNoError(subtest, runError, binaryOutput)
+				rawOutput = binaryOutput
+			} else {
+				rawOutput = runIntegrationCommand(subtest, repositoryRoot, commandOptions, workflowIntegrationTimeout, commandArguments)
+			}
 			filteredOutput := filterStructuredOutput(rawOutput)
 
 			expectedConversion := fmt.Sprintf(workflowIntegrationConvertExpectedTemplate, repositoryPath)
@@ -222,6 +190,8 @@ func TestWorkflowRunIntegration(testInstance *testing.T) {
 }
 
 func TestWorkflowProcessesRepositoriesSequentially(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
 	repositoryRoot := filepath.Dir(workingDirectory)
@@ -343,6 +313,8 @@ func TestWorkflowProcessesRepositoriesSequentially(testInstance *testing.T) {
 }
 
 func TestWorkflowLogHeaderFormatting(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
 	repositoryRoot := filepath.Dir(workingDirectory)
@@ -406,6 +378,8 @@ func TestWorkflowLogHeaderFormatting(testInstance *testing.T) {
 }
 
 func TestWorkflowRequireCleanIgnoresConfiguredDirtyPaths(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
 	repositoryRoot := filepath.Dir(workingDirectory)
@@ -499,6 +473,8 @@ func TestWorkflowRequireCleanIgnoresConfiguredDirtyPaths(testInstance *testing.T
 	require.Contains(testInstance, rejectFiltered, "README.md")
 }
 func TestWorkflowRunDisplaysHelpWhenConfigurationMissing(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workingDirectory, workingDirectoryError := os.Getwd()
 	require.NoError(testInstance, workingDirectoryError)
 	repositoryRoot := filepath.Dir(workingDirectory)
@@ -538,6 +514,8 @@ func TestWorkflowRunDisplaysHelpWhenConfigurationMissing(testInstance *testing.T
 }
 
 func TestWorkflowRejectsObsoleteBranchSyncBaseOption(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	repositoryRoot := integrationRepositoryRoot(testInstance)
 	temporaryDirectory := testInstance.TempDir()
 	repositoryPath := filepath.Join(temporaryDirectory, "repository")

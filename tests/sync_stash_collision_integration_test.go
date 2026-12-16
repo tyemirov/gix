@@ -48,6 +48,8 @@ func TestSyncStashUntrackedDestinationCollisions(t *testing.T) {
 		{name: "residual restoration failure", path: "docs/ci.md", local: "local requirement\n", incoming: "remote requirement\n", expected: "remote requirement\nlocal requirement\n", failure: true, removeResidual: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+
 			const sourceBranch = "gix/merged-review"
 			fixture := createSyncMergedBranchFixture(t, sourceBranch)
 			repository := fixture.RepositoryPath

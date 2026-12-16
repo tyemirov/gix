@@ -12,6 +12,8 @@ import (
 )
 
 func TestSyncKeepsLiteralRepositoryAndLinkedWorktreePaths(t *testing.T) {
+	t.Parallel()
+
 	binary := buildIntegrationBinary(t, integrationRepositoryRoot(t))
 	for _, useLinkedCheckout := range []bool{false, true} {
 		name := "primary checkout"

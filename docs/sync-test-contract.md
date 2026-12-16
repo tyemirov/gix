@@ -5,9 +5,14 @@ This document maps that contract to public tests. I017 records the test consolid
 
 ## Test Commands
 
-Run `make test-sync` for all sync CLI tests.
-Run `make ci` for the complete repository gate.
-Use `make test-sync GO_TEST_FLAGS=-json` to collect test names and elapsed times.
+Run only the sync tests that the change affects. Select them by name from the contract map:
+
+```bash
+make test-slow GO_TEST_FLAGS="-run='TestSyncIntentToAdd' -count=1"
+```
+
+Make sure that the output names each selected test. `[no tests to run]` means that the filter matched nothing, although Go reports `ok`.
+The complete suite runs only inside `make ci`, and `make ci` runs only inside delivery.
 
 The integration harness builds one CLI executable per test process.
 Each scenario owns its repositories, provider responses, and logs.
@@ -23,7 +28,7 @@ Tests that use `go run` still invoke the real CLI through the Go toolchain.
 | Create an implicit branch only for local work on the default branch. | `TestSyncDefaultSelectionAndWorkStates`, `TestSyncWithoutDestinationCreatesBranchOnlyForWork`, `TestSyncFileWorkNoLocalWorkPullsRemote` | No-op sync keeps the default branch. Work selects a new branch. Incoming remote bytes reach the checkout. |
 | Preserve all file-change states and existing destination scope. | `TestSyncExplicitTargetDirtyFiles` | Seven file states across four destination states. Exact remote contents, deletions, source preservation, and repeat stability. |
 | Replace a published local checkout without losing work. | `TestSyncPublishedWorkSurvivesFreshCheckout` | A fresh clone retains text and binary bytes. Sync continues after removal of the first checkout and its local metadata. |
-| Resolve the selected remote and its current history. | `TestSyncDefaultPublicationReviewRegressions`, `TestSyncFetchesRemoteDefaultBranchForSingleBranchClone`, `TestSyncUsesRemoteDefaultWhenAuditFallsBackToCurrentBranch` | Selected-remote publication, unchanged other remote, incoming commits, and narrow-fetch behavior. |
+| Resolve the selected remote and its current history. | `TestSyncDefaultPublicationReviewRegressions`, `TestSyncFetchesRemoteDefaultBranchForSingleBranchClone`, `TestSyncUsesRemoteDefaultWithoutAuditMetadata` | Selected-remote publication, unchanged other remote, incoming commits, and narrow-fetch behavior. |
 | Preserve pending work when the target itself matches a merged review. | `TestSyncExplicitTargetReviewHistory` | Rejection before commit, unchanged staged and unstaged bytes, unchanged refs, and no push. Advanced targets remain usable. |
 | Accept empty parents and reconcile merged ancestors. | `TestSyncFileWorkFromEmptyParent`, `TestSyncFileWorkAfterEmptyChildParentMerges`, `TestSyncFileWorkAfterGrandparentMerges` | Child publication and current review bases. Retained and deleted parent refs are covered. |
 | Accept parent refs that are absent locally, behind, or diverged. | `TestSyncParentRemoteStatePreservesChildWork` | Incoming and unpublished parent bytes reach the child. Pending child bytes stay out of the parent. Parents with and without PRs are covered. |

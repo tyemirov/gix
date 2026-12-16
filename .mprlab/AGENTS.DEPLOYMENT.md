@@ -96,7 +96,7 @@ Apply this section when the repository uses the selected-manifest lifecycle or o
 - Keep Gateway inventory and private config under `FWD_OPERATOR_ROOT`.
 - Use `$HOME/.config/fwd` as the default operator root.
 - Select an explicit version with `fwd install --version <version> --repo-root <path>` to change the active runtime.
-- For FWD itself, use its source checkout for repository CI and the `source-release`, `source-publish` and `source-deploy` commands.
+- For FWD itself, use its source checkout for the `source-release`, `source-publish` and `source-deploy` commands. Its repository CI runs only inside those commands.
 - Keep installation, application operations, and operator-controlled production activation as separate gates.
 
 ## Manifest Environment Resolution

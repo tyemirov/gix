@@ -14,6 +14,8 @@ import (
 )
 
 func TestMessageCommitSelectedSourceContract(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	binary := buildIntegrationBinary(testInstance, integrationRepositoryRoot(testInstance))
 	for _, scenario := range []struct {
 		name, source             string
@@ -99,6 +101,8 @@ func TestMessageCommitSelectedSourceContract(testInstance *testing.T) {
 }
 
 func TestSyncProtectsClusterPreparation(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	binary := buildIntegrationBinary(testInstance, integrationRepositoryRoot(testInstance))
 	for _, phase := range []string{"after_add", "before_checkpoint", "after_publish"} {
 		for _, mutation := range []string{"reset", "partial", "add", "switch"} {
@@ -173,6 +177,8 @@ func TestSyncProtectsClusterPreparation(testInstance *testing.T) {
 }
 
 func TestSyncSkipsWorkAlreadyPresentInDestination(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	binaryPath := buildIntegrationBinary(testInstance, integrationRepositoryRoot(testInstance))
 	root := testInstance.TempDir()
 	remotePath, repositoryPath := filepath.Join(root, "remote.git"), filepath.Join(root, "project")
@@ -213,6 +219,8 @@ func TestSyncSkipsWorkAlreadyPresentInDestination(testInstance *testing.T) {
 }
 
 func TestSyncPublishesLiteralDirtyPaths(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	binaryPath := buildIntegrationBinary(testInstance, integrationRepositoryRoot(testInstance))
 	root := testInstance.TempDir()
 	remote, repository := filepath.Join(root, "remote.git"), filepath.Join(root, "project")

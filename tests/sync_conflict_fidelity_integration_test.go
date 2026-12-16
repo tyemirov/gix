@@ -102,6 +102,8 @@ func TestSyncConflictFidelityContracts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			workspace := syncHomeWorkspace(t)
 			remote := filepath.Join(workspace, "remote.git")
 			repository := filepath.Join(workspace, "project")

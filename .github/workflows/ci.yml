@@ -46,11 +46,6 @@ jobs:
         id: setup-chrome
         uses: browser-actions/setup-chrome@v2
 
-      - name: Install git-filter-repo
-        run: |
-          python3 -m pip install --user git-filter-repo
-          echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
-
       - name: Run tests
         env:
           GIX_TEST_BROWSER: ${{ steps.setup-chrome.outputs.chrome-path }}

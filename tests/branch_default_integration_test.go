@@ -47,6 +47,8 @@ const (
 )
 
 func TestBranchDefaultHandlesNestedRepositoriesWithMixedRemotes(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	testInstance.Helper()
 
 	workspaceDirectory := testInstance.TempDir()
@@ -152,6 +154,8 @@ func TestBranchDefaultHandlesNestedRepositoriesWithMixedRemotes(testInstance *te
 }
 
 func TestBranchDefaultStopsBeforeDefaultBranchUpdateWhenPagesLookupFails(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workspaceDirectory := testInstance.TempDir()
 	repositoryPath := filepath.Join(workspaceDirectory, "pages-failure")
 	initializeRepositoryWithFiles(
@@ -219,6 +223,8 @@ func TestBranchDefaultStopsBeforeDefaultBranchUpdateWhenPagesLookupFails(testIns
 }
 
 func TestBranchDefaultClosesPullRequestFromPromotedBranch(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workspaceDirectory := testInstance.TempDir()
 	repositoryPath := filepath.Join(workspaceDirectory, "promotion")
 	initializeRepositoryWithFiles(
@@ -303,6 +309,8 @@ func TestBranchDefaultClosesPullRequestFromPromotedBranch(testInstance *testing.
 }
 
 func TestBranchDefaultAlreadyTargetRemovesObsoleteReviewBase(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workspaceDirectory := testInstance.TempDir()
 	repositoryPath := filepath.Join(workspaceDirectory, "already-default")
 	initializeRepositoryWithFiles(
@@ -330,6 +338,8 @@ func TestBranchDefaultAlreadyTargetRemovesObsoleteReviewBase(testInstance *testi
 }
 
 func TestBranchDefaultAlreadyTargetIgnoresIncludedReviewBase(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workspaceDirectory := testInstance.TempDir()
 	repositoryPath := filepath.Join(workspaceDirectory, "included-review-base")
 	initializeRepositoryWithFiles(
@@ -373,6 +383,8 @@ func TestBranchDefaultAlreadyTargetIgnoresIncludedReviewBase(testInstance *testi
 }
 
 func TestBranchDefaultPreservesCaseDistinctReviewBaseBeforeMigration(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workspaceDirectory := testInstance.TempDir()
 	repositoryPath := filepath.Join(workspaceDirectory, "case-distinct-default")
 	initializeRepositoryWithFiles(
@@ -402,6 +414,8 @@ func TestBranchDefaultPreservesCaseDistinctReviewBaseBeforeMigration(testInstanc
 }
 
 func TestBranchDefaultRetainsLocalContentEquivalentSourceAfterRemoteDeletion(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workspaceDirectory := testInstance.TempDir()
 	repositoryPath := filepath.Join(workspaceDirectory, "merged-source")
 	initializeRepositoryWithFiles(
@@ -442,6 +456,8 @@ func TestBranchDefaultRetainsLocalContentEquivalentSourceAfterRemoteDeletion(tes
 }
 
 func TestBranchDefaultRetainsSourceWithUnpreservedChanges(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workspaceDirectory := testInstance.TempDir()
 	repositoryPath := filepath.Join(workspaceDirectory, "divergent-source")
 	initializeRepositoryWithFiles(
@@ -479,6 +495,8 @@ func TestBranchDefaultRetainsSourceWithUnpreservedChanges(testInstance *testing.
 }
 
 func TestBranchDefaultRetainsRemoteSourceAheadOfStaleLocalBranch(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workspaceDirectory := testInstance.TempDir()
 	remotePath := filepath.Join(workspaceDirectory, "remote.git")
 	repositoryPath := filepath.Join(workspaceDirectory, "stale-checkout")
@@ -525,6 +543,8 @@ func TestBranchDefaultRetainsRemoteSourceAheadOfStaleLocalBranch(testInstance *t
 }
 
 func TestBranchDefaultRetainsUnpublishedLocalSource(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workspaceDirectory := testInstance.TempDir()
 	remotePath := filepath.Join(workspaceDirectory, "remote.git")
 	repositoryPath := filepath.Join(workspaceDirectory, "stale-checkout")
@@ -570,6 +590,8 @@ func TestBranchDefaultRetainsUnpublishedLocalSource(testInstance *testing.T) {
 }
 
 func TestBranchDefaultRetainsRemoteSourceThatAdvancesBeforeDeletion(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workspaceDirectory := testInstance.TempDir()
 	remotePath := filepath.Join(workspaceDirectory, "remote.git")
 	repositoryPath := filepath.Join(workspaceDirectory, "source-race")
@@ -617,6 +639,8 @@ func TestBranchDefaultRetainsRemoteSourceThatAdvancesBeforeDeletion(testInstance
 }
 
 func TestBranchDefaultRetargetsSameNamedForkPullRequest(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workspaceDirectory := testInstance.TempDir()
 	repositoryPath := filepath.Join(workspaceDirectory, "promotion")
 	initializeRepositoryWithFiles(
@@ -696,6 +720,8 @@ func TestBranchDefaultRetargetsSameNamedForkPullRequest(testInstance *testing.T)
 }
 
 func TestBranchDefaultRejectsDirtyWorktreeBeforeLocalOrRemoteMutation(testInstance *testing.T) {
+	testInstance.Parallel()
+
 	workspaceDirectory := testInstance.TempDir()
 	remotePath := filepath.Join(workspaceDirectory, "remote.git")
 	repositoryPath := filepath.Join(workspaceDirectory, "repository")
