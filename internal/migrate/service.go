@@ -245,28 +245,24 @@ func (service *Service) Execute(executionContext context.Context, options Migrat
 	if tokenError := service.ensureGitHubTokenAvailable(executionContext, options); tokenError != nil {
 		return MigrationResult{}, tokenError
 	}
-	if preparationError := prepareTargetBranch(executionContext, service.repositoryManager, service.gitExecutor, options); preparationError != nil {
+	publishedTips, preparationError := prepareTargetBranch(executionContext, service.repositoryManager, service.gitExecutor, options)
+	if preparationError != nil {
 		return MigrationResult{}, preparationError
 	}
-	deletionSafety := sourceDeletionSafety{}
-	if options.DeleteSourceBranch {
-		var deletionSafetyError error
-		deletionSafety, deletionSafetyError = verifyRemoteSourceDeletionSafety(executionContext, service.gitExecutor, options)
-		if deletionSafetyError != nil {
-			return MigrationResult{}, deletionSafetyError
-		}
-	} else {
-		var sourceChangesError error
-		deletionSafety.SourceChangesMissing, sourceChangesError = sourceChangesMissingBetweenReferences(
-			executionContext,
-			service.gitExecutor,
-			options.RepositoryPath,
-			string(options.SourceBranch),
-			string(options.TargetBranch),
+	var deletionSafety sourceDeletionSafety
+	var safetyError error
+	switch {
+	case publishedTips != nil:
+		deletionSafety, safetyError = checkSourceTips(executionContext, service.gitExecutor, options, *publishedTips)
+	case options.DeleteSourceBranch:
+		deletionSafety, safetyError = verifyRemoteSourceDeletionSafety(executionContext, service.gitExecutor, options)
+	default:
+		deletionSafety.SourceChangesMissing, safetyError = sourceChangesMissingBetweenReferences(
+			executionContext, service.gitExecutor, options.RepositoryPath, string(options.SourceBranch), string(options.TargetBranch),
 		)
-		if sourceChangesError != nil {
-			return MigrationResult{}, sourceChangesError
-		}
+	}
+	if safetyError != nil {
+		return MigrationResult{}, safetyError
 	}
 
 	workflowOutcome, rewriteError := service.workflowRewriter.Rewrite(executionContext, WorkflowRewriteConfig{
@@ -377,6 +373,7 @@ func (service *Service) Execute(executionContext context.Context, options Migrat
 		BranchProtected:        branchProtected,
 		WorkflowMentions:       workflowOutcome.RemainingMainReferences,
 		SourceChangesMissing:   deletionSafety.SourceChangesMissing,
+		SourceTipsDiffer:       deletionSafety.LocalSourceCommit != deletionSafety.SourceCommit,
 	})
 
 	result := MigrationResult{
@@ -455,11 +452,6 @@ func (service *Service) commitWorkflowChanges(executionContext context.Context, 
 		WorkingDirectory: options.RepositoryPath,
 	})
 	if commitError != nil {
-		var commandFailure execshell.CommandFailedError
-		if errors.As(commitError, &commandFailure) {
-			service.logger.Info("No workflow changes to commit", zap.String(workflowsDirectoryFieldNameConstant, options.WorkflowsDirectory))
-			return false, nil
-		}
 		return false, fmt.Errorf(workflowCommitErrorTemplateConstant, commitError)
 	}
 

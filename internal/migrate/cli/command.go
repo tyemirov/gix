@@ -23,6 +23,8 @@ const (
 	commandUseTemplateConstant      = commandUseConstant + " <target-branch>"
 	commandShortDescriptionConstant = "Promote a default branch and delete the previous branch when safe"
 	commandLongDescriptionConstant  = `Promote a branch to the GitHub repository default and retarget workflows and pull requests.
+Fast-forward an existing remote target that is behind the current default before updating workflows.
+Stop if the local target has unpublished commits outside the selected history.
 Delete the previous default branch when the safety checks permit it.`
 	taskNameTemplateConstant             = "Promote default branch to %s"
 	taskActionBranchDefaultTypeConstant  = "branch.default"

@@ -40,6 +40,57 @@ type sourceDeletionSafety struct {
 }
 
 func verifyRemoteSourceDeletionSafety(executionContext context.Context, executor CommandExecutor, options MigrationOptions) (sourceDeletionSafety, error) {
+	tips, fetchError := fetchRemoteBranchTips(executionContext, executor, options)
+	if fetchError != nil {
+		return sourceDeletionSafety{}, fetchError
+	}
+	return checkSourceTips(executionContext, executor, options, tips)
+}
+
+func checkSourceTips(executionContext context.Context, executor CommandExecutor, options MigrationOptions, tips remoteBranchTips) (sourceDeletionSafety, error) {
+	sourceBranch := strings.TrimSpace(string(options.SourceBranch))
+	sourceCommit, targetCommit := tips.source, tips.target
+	sourceChangesMissing, sourceChangesError := sourceChangesMissingBetweenReferences(
+		executionContext,
+		executor,
+		options.RepositoryPath,
+		string(sourceCommit),
+		string(targetCommit),
+	)
+	if sourceChangesError != nil {
+		return sourceDeletionSafety{}, sourceChangesError
+	}
+
+	verified := sourceDeletionSafety{SourceCommit: sourceCommit, SourceChangesMissing: sourceChangesMissing}
+	localSourceExists, lookupError := localBranchExists(executionContext, executor, options.RepositoryPath, sourceBranch)
+	if lookupError != nil {
+		return sourceDeletionSafety{}, fmt.Errorf("inspect local source %s: %w", sourceBranch, lookupError)
+	}
+	if !localSourceExists {
+		// A remote-only source has no matching local tip to authorize deletion.
+		return verified, nil
+	}
+	localSourceCommit, localError := resolveRemoteBranchCommit(executionContext, executor, options.RepositoryPath, gitHeadsReferencePrefixConstant+sourceBranch)
+	if localError != nil {
+		return sourceDeletionSafety{}, localError
+	}
+	verified.LocalSourceCommit = localSourceCommit
+	if localSourceCommit != sourceCommit {
+		localChangesMissing, comparisonError := sourceChangesMissingBetweenReferences(executionContext, executor, options.RepositoryPath, string(localSourceCommit), string(targetCommit))
+		if comparisonError != nil {
+			return sourceDeletionSafety{}, comparisonError
+		}
+		verified.SourceChangesMissing = sourceChangesMissing || localChangesMissing
+	}
+	return verified, nil
+}
+
+type remoteBranchTips struct {
+	source commitOID
+	target commitOID
+}
+
+func fetchRemoteBranchTips(executionContext context.Context, executor CommandExecutor, options MigrationOptions) (remoteBranchTips, error) {
 	remoteName := strings.TrimSpace(options.RepositoryRemoteName)
 	sourceBranch := strings.TrimSpace(string(options.SourceBranch))
 	targetBranch := strings.TrimSpace(string(options.TargetBranch))
@@ -54,45 +105,20 @@ func verifyRemoteSourceDeletionSafety(executionContext context.Context, executor
 		Arguments:        fetchArguments,
 		WorkingDirectory: options.RepositoryPath,
 	}); fetchError != nil {
-		return sourceDeletionSafety{}, fmt.Errorf(remoteBranchFetchErrorTemplateConstant, fetchError)
+		return remoteBranchTips{}, fmt.Errorf(remoteBranchFetchErrorTemplateConstant, fetchError)
 	}
 
 	sourceReference := fmt.Sprintf(gitRemoteTrackingReferenceTemplateConstant, remoteName, sourceBranch)
 	targetReference := fmt.Sprintf(gitRemoteTrackingReferenceTemplateConstant, remoteName, targetBranch)
 	sourceCommit, sourceCommitError := resolveRemoteBranchCommit(executionContext, executor, options.RepositoryPath, sourceReference)
 	if sourceCommitError != nil {
-		return sourceDeletionSafety{}, sourceCommitError
+		return remoteBranchTips{}, sourceCommitError
 	}
 	targetCommit, targetCommitError := resolveRemoteBranchCommit(executionContext, executor, options.RepositoryPath, targetReference)
 	if targetCommitError != nil {
-		return sourceDeletionSafety{}, targetCommitError
+		return remoteBranchTips{}, targetCommitError
 	}
-
-	sourceChangesMissing, sourceChangesError := sourceChangesMissingBetweenReferences(
-		executionContext,
-		executor,
-		options.RepositoryPath,
-		string(sourceCommit),
-		string(targetCommit),
-	)
-	if sourceChangesError != nil {
-		return sourceDeletionSafety{}, sourceChangesError
-	}
-
-	localSourceCommit, localError := resolveRemoteBranchCommit(executionContext, executor, options.RepositoryPath, "refs/heads/"+sourceBranch)
-	if localError != nil {
-		return sourceDeletionSafety{}, localError
-	}
-	localChangesMissing, localError := sourceChangesMissingBetweenReferences(executionContext, executor, options.RepositoryPath, string(localSourceCommit), string(targetCommit))
-	if localError != nil {
-		return sourceDeletionSafety{}, localError
-	}
-	sourceChangesMissing = sourceChangesMissing || localChangesMissing
-	return sourceDeletionSafety{
-		SourceCommit:         sourceCommit,
-		LocalSourceCommit:    localSourceCommit,
-		SourceChangesMissing: sourceChangesMissing,
-	}, nil
+	return remoteBranchTips{source: sourceCommit, target: targetCommit}, nil
 }
 
 func resolveRemoteBranchCommit(executionContext context.Context, executor CommandExecutor, repositoryPath string, reference string) (commitOID, error) {
@@ -136,21 +162,12 @@ func sourceChangesMissingBetweenReferences(
 	sourceReference string,
 	targetReference string,
 ) (bool, error) {
-	ancestorArguments := []string{
-		gitMergeBaseCommandNameConstant,
-		gitMergeBaseIsAncestorFlagConstant,
-		sourceReference,
-		targetReference,
+	contained, ancestryError := isAncestor(executionContext, executor, repositoryPath, sourceReference, targetReference)
+	if ancestryError != nil {
+		return false, fmt.Errorf(sourceChangeSafetyErrorTemplateConstant, ancestryError)
 	}
-	_, ancestorError := executor.ExecuteGit(executionContext, execshell.CommandDetails{
-		Arguments:        ancestorArguments,
-		WorkingDirectory: repositoryPath,
-	})
-	if ancestorError == nil {
+	if contained {
 		return false, nil
-	}
-	if !isGitDifferenceResult(ancestorError) {
-		return false, fmt.Errorf(sourceChangeSafetyErrorTemplateConstant, ancestorError)
 	}
 
 	diffArguments := []string{
@@ -170,6 +187,20 @@ func sourceChangesMissingBetweenReferences(
 		return true, nil
 	}
 	return false, fmt.Errorf(sourceChangeSafetyErrorTemplateConstant, diffError)
+}
+
+func isAncestor(executionContext context.Context, executor CommandExecutor, repositoryPath, ancestor, descendant string) (bool, error) {
+	_, ancestryError := executor.ExecuteGit(executionContext, execshell.CommandDetails{
+		Arguments:        []string{gitMergeBaseCommandNameConstant, gitMergeBaseIsAncestorFlagConstant, ancestor, descendant},
+		WorkingDirectory: repositoryPath,
+	})
+	if isGitDifferenceResult(ancestryError) {
+		return false, nil
+	}
+	if ancestryError != nil {
+		return false, fmt.Errorf("check ancestry of %s and %s: %w", ancestor, descendant, ancestryError)
+	}
+	return true, nil
 }
 
 func isGitDifferenceResult(executionError error) bool {

@@ -65,6 +65,11 @@ func TestSafetyEvaluatorScenarios(testInstance *testing.T) {
 			},
 		},
 		{
+			name:            "source_tips_differ",
+			inputs:          migrate.SafetyInputs{SourceTipsDiffer: true},
+			expectedReasons: []string{"local and remote source tips differ"},
+		},
+		{
 			name: "source_changes_missing",
 			inputs: migrate.SafetyInputs{
 				SourceChangesMissing: true,

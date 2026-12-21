@@ -4,6 +4,7 @@ const (
 	safetyReasonOpenPullRequestsConstant = "open pull requests still target source branch"
 	safetyReasonBranchProtectedConstant  = "source branch is protected"
 	safetyReasonWorkflowMentionsConstant = "workflow files still reference source branch"
+	safetyReasonSourceTipsConstant       = "local and remote source tips differ"
 	safetyReasonSourceChangesConstant    = "source branch contains changes absent from target branch"
 )
 
@@ -14,6 +15,7 @@ type SafetyInputs struct {
 	BranchProtected        bool
 	WorkflowMentions       bool
 	SourceChangesMissing   bool
+	SourceTipsDiffer       bool
 }
 
 // SafetyStatus conveys whether it is safe to delete the source branch.
@@ -39,6 +41,9 @@ func (SafetyEvaluator) Evaluate(inputs SafetyInputs) SafetyStatus {
 	}
 	if inputs.WorkflowMentions {
 		blockingReasons = append(blockingReasons, safetyReasonWorkflowMentionsConstant)
+	}
+	if inputs.SourceTipsDiffer {
+		blockingReasons = append(blockingReasons, safetyReasonSourceTipsConstant)
 	}
 	if inputs.SourceChangesMissing {
 		blockingReasons = append(blockingReasons, safetyReasonSourceChangesConstant)

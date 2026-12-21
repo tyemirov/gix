@@ -494,6 +494,133 @@ func TestBranchDefaultRetainsSourceWithUnpreservedChanges(testInstance *testing.
 	require.NotContains(testInstance, gitLog, "--delete\nmain\n")
 }
 
+func prepareBehindDefaultTarget(testInstance *testing.T) (string, string, string) {
+	testInstance.Helper()
+	workspace := testInstance.TempDir()
+	repositoryPath := filepath.Join(workspace, "checkout")
+	remotePath := filepath.Join(workspace, "remote.git")
+	runGitWithDir(testInstance, workspace, "init", "--bare", "--initial-branch="+branchDefaultInitialBranch, remotePath)
+	initializeRepositoryWithFiles(testInstance, repositoryPath, remotePath, map[string]string{"Makefile": "old command\n"})
+	runGit(testInstance, repositoryPath, "branch", branchDefaultTargetBranch)
+	runGit(testInstance, repositoryPath, "push", "origin", branchDefaultTargetBranch)
+	require.NoError(testInstance, os.WriteFile(filepath.Join(repositoryPath, "Makefile"), []byte("current command\n"), 0o644))
+	workflow := filepath.Join(repositoryPath, branchDefaultWorkflowRelativePath)
+	require.NoError(testInstance, os.MkdirAll(filepath.Dir(workflow), 0o755))
+	require.NoError(testInstance, os.WriteFile(workflow, []byte(fmt.Sprintf(branchDefaultWorkflowTemplate, branchDefaultInitialBranch)), 0o644))
+	runGit(testInstance, repositoryPath, "add", "Makefile", branchDefaultWorkflowRelativePath)
+	runGit(testInstance, repositoryPath, "commit", "-m", "update delivery and add workflow")
+	runGit(testInstance, repositoryPath, "push", "-u", "origin", branchDefaultInitialBranch)
+	runGit(testInstance, repositoryPath, "remote", "set-url", "origin", branchDefaultPromotionRemoteURL)
+	stateDirectory := testInstance.TempDir()
+	initializeStubStateFile(testInstance, stateDirectory, branchDefaultPromotionRemoteRepository, branchDefaultInitialBranch)
+	return repositoryPath, remotePath, stateDirectory
+}
+
+func TestBranchDefaultFastForwardsPublishedTargetBeforeWorkflowRewrite(testInstance *testing.T) {
+	testInstance.Parallel()
+	repositoryPath, remotePath, stateDirectory := prepareBehindDefaultTarget(testInstance)
+	sourceCommit := strings.TrimSpace(runGit(testInstance, remotePath, "rev-parse", branchDefaultInitialBranch))
+	runBranchDefaultMigrationWithRemote(testInstance, repositoryPath, stateDirectory, remotePath)
+	assertStateFileBranch(testInstance, stateDirectory, branchDefaultPromotionRemoteRepository, branchDefaultTargetBranch)
+	assertRepositoryHead(testInstance, repositoryPath, branchDefaultTargetBranch)
+	require.Equal(testInstance, "current command\n", readTextFile(testInstance, filepath.Join(repositoryPath, "Makefile")))
+	require.Equal(testInstance, sourceCommit, strings.TrimSpace(runGit(testInstance, remotePath, "rev-parse", "master^")))
+	require.Equal(testInstance, runGit(testInstance, remotePath, "rev-parse", branchDefaultTargetBranch), runGit(testInstance, repositoryPath, "rev-parse", "HEAD"))
+	require.Equal(testInstance, fmt.Sprintf(branchDefaultWorkflowTemplate, branchDefaultTargetBranch),
+		runGit(testInstance, remotePath, "show", "master:"+branchDefaultWorkflowRelativePath))
+	require.Empty(testInstance, runGit(testInstance, repositoryPath, "status", "--porcelain"))
+}
+
+func TestBranchDefaultStopsWhenPublishedTargetRejectsFastForward(testInstance *testing.T) {
+	testInstance.Parallel()
+	repositoryPath, remotePath, stateDirectory := prepareBehindDefaultTarget(testInstance)
+	before := runGit(testInstance, remotePath, "show-ref", "--heads")
+	runGit(testInstance, remotePath, "config", "receive.hideRefs", "refs/heads/master")
+	realGit, lookupError := exec.LookPath(branchDefaultGitExecutable)
+	require.NoError(testInstance, lookupError)
+	output, migrationError := runFailingBranchDefaultWithWrapper(testInstance, repositoryPath, stateDirectory,
+		buildBranchDefaultDelegatingGitWrapper(realGit, stateDirectory, remotePath, ""))
+	require.Error(testInstance, migrationError)
+	require.Contains(testInstance, output, "fast-forward remote target master")
+	assertStateFileBranch(testInstance, stateDirectory, branchDefaultPromotionRemoteRepository, branchDefaultInitialBranch)
+	require.Equal(testInstance, before, runGit(testInstance, remotePath, "show-ref", "--heads"))
+	require.NotContains(testInstance, readTextFile(testInstance, filepath.Join(stateDirectory, "git.log")), "--delete main")
+}
+
+func TestBranchDefaultPreservesUnpublishedTargetBeforeCheckout(testInstance *testing.T) {
+	testInstance.Parallel()
+	repositoryPath, remotePath, stateDirectory := prepareBehindDefaultTarget(testInstance)
+	runGit(testInstance, repositoryPath, "checkout", branchDefaultTargetBranch)
+	runGit(testInstance, repositoryPath, "commit", "--allow-empty", "-m", "private target commit")
+	runGit(testInstance, repositoryPath, "checkout", branchDefaultInitialBranch)
+	beforeLocal := runGit(testInstance, repositoryPath, "show-ref", "--heads")
+	beforeRemote := runGit(testInstance, remotePath, "show-ref", "--heads")
+	realGit, lookupError := exec.LookPath(branchDefaultGitExecutable)
+	require.NoError(testInstance, lookupError)
+	output, migrationError := runFailingBranchDefaultWithWrapper(testInstance, repositoryPath, stateDirectory,
+		buildBranchDefaultDelegatingGitWrapper(realGit, stateDirectory, remotePath, ""))
+	require.Error(testInstance, migrationError)
+	require.Contains(testInstance, output, "local target master")
+	assertStateFileBranch(testInstance, stateDirectory, branchDefaultPromotionRemoteRepository, branchDefaultInitialBranch)
+	assertRepositoryHead(testInstance, repositoryPath, branchDefaultInitialBranch)
+	require.Equal(testInstance, beforeLocal, runGit(testInstance, repositoryPath, "show-ref", "--heads"))
+	require.Equal(testInstance, beforeRemote, runGit(testInstance, remotePath, "show-ref", "--heads"))
+}
+
+func TestBranchDefaultPromotesWithRemoteOnlySource(testInstance *testing.T) {
+	testInstance.Parallel()
+	repositoryPath, remotePath, stateDirectory := prepareBehindDefaultTarget(testInstance)
+	runGit(testInstance, repositoryPath, "checkout", branchDefaultTargetBranch)
+	runGit(testInstance, repositoryPath, "branch", "-d", branchDefaultInitialBranch)
+	published := runGit(testInstance, remotePath, "rev-parse", branchDefaultInitialBranch)
+	output := runBranchDefaultMigrationWithRemote(testInstance, repositoryPath, stateDirectory, remotePath)
+	require.Contains(testInstance, output, "safe_to_delete=false source_deleted=false")
+	assertStateFileBranch(testInstance, stateDirectory, branchDefaultPromotionRemoteRepository, branchDefaultTargetBranch)
+	require.Equal(testInstance, published, runGit(testInstance, remotePath, "rev-parse", "master^"))
+	require.Equal(testInstance, published, runGit(testInstance, remotePath, "rev-parse", branchDefaultInitialBranch))
+	require.Empty(testInstance, runGit(testInstance, repositoryPath, "branch", "--list", branchDefaultInitialBranch))
+}
+
+func TestBranchDefaultStopsInShallowCloneBeforePromotion(testInstance *testing.T) {
+	testInstance.Parallel()
+	_, remotePath, stateDirectory := prepareBehindDefaultTarget(testInstance)
+	shallowPath := filepath.Join(testInstance.TempDir(), "shallow-checkout")
+	runGitWithDir(testInstance, "", "clone", "--depth", "1", "--branch", branchDefaultInitialBranch, "file://"+remotePath, shallowPath)
+	configureGitIdentity(testInstance, shallowPath)
+	runGit(testInstance, shallowPath, "remote", "set-url", "origin", branchDefaultPromotionRemoteURL)
+	beforeRemote := runGit(testInstance, remotePath, "show-ref", "--heads")
+	realGit, lookupError := exec.LookPath(branchDefaultGitExecutable)
+	require.NoError(testInstance, lookupError)
+	output, migrationError := runFailingBranchDefaultWithWrapper(testInstance, shallowPath, stateDirectory,
+		buildBranchDefaultDelegatingGitWrapper(realGit, stateDirectory, remotePath, ""))
+	require.Error(testInstance, migrationError)
+	require.Contains(testInstance, output, "shallow clone")
+	assertStateFileBranch(testInstance, stateDirectory, branchDefaultPromotionRemoteRepository, branchDefaultInitialBranch)
+	assertRepositoryHead(testInstance, shallowPath, branchDefaultInitialBranch)
+	require.Empty(testInstance, runGit(testInstance, shallowPath, "branch", "--list", branchDefaultTargetBranch))
+	require.Equal(testInstance, beforeRemote, runGit(testInstance, remotePath, "show-ref", "--heads"))
+}
+
+func TestBranchDefaultStopsOnWorkflowCommitRejection(testInstance *testing.T) {
+	testInstance.Parallel()
+	repositoryPath, remotePath, stateDirectory := prepareBehindDefaultTarget(testInstance)
+	hooks := testInstance.TempDir()
+	reject, lookupError := exec.LookPath("false")
+	require.NoError(testInstance, lookupError)
+	require.NoError(testInstance, os.Symlink(reject, filepath.Join(hooks, "pre-commit")))
+	runGit(testInstance, repositoryPath, "config", "core.hooksPath", hooks)
+	realGit, lookupError := exec.LookPath(branchDefaultGitExecutable)
+	require.NoError(testInstance, lookupError)
+	output, migrationError := runFailingBranchDefaultWithWrapper(testInstance, repositoryPath, stateDirectory,
+		buildBranchDefaultDelegatingGitWrapper(realGit, stateDirectory, remotePath, ""))
+	require.Error(testInstance, migrationError)
+	require.Contains(testInstance, output, "unable to commit workflow updates")
+	assertStateFileBranch(testInstance, stateDirectory, branchDefaultPromotionRemoteRepository, branchDefaultInitialBranch)
+	require.NotContains(testInstance, readTextFile(testInstance, filepath.Join(stateDirectory, "git.log")), "--delete main")
+	require.Equal(testInstance, runGit(testInstance, remotePath, "rev-parse", branchDefaultInitialBranch), runGit(testInstance, remotePath, "rev-parse", branchDefaultTargetBranch))
+	require.Equal(testInstance, branchDefaultWorkflowRelativePath, strings.TrimSpace(runGit(testInstance, repositoryPath, "diff", "--cached", "--name-only")))
+}
+
 func TestBranchDefaultRetainsRemoteSourceAheadOfStaleLocalBranch(testInstance *testing.T) {
 	testInstance.Parallel()
 
@@ -537,6 +664,8 @@ func TestBranchDefaultRetainsRemoteSourceAheadOfStaleLocalBranch(testInstance *t
 		repositoryPath,
 	))
 	require.Equal(testInstance, remoteSourceCommit, strings.TrimSpace(runGit(testInstance, remotePath, "rev-parse", "refs/heads/"+branchDefaultInitialBranch)))
+	require.Equal(testInstance, remoteSourceCommit, strings.TrimSpace(runGit(testInstance, remotePath, "rev-parse", "master^")))
+	require.Equal(testInstance, "remote source change\n", readTextFile(testInstance, remoteOnlyPath))
 	gitLog := readTextFile(testInstance, filepath.Join(stateDirectory, "git.log"))
 	require.Contains(testInstance, gitLog, "fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main +refs/heads/master:refs/remotes/origin/master")
 	require.NotContains(testInstance, gitLog, "--delete "+branchDefaultInitialBranch)
@@ -948,6 +1077,13 @@ func runBranchDefaultMigrationWithWrapper(testInstance *testing.T, repositoryPat
 
 func runFailingBranchDefaultMigration(testInstance *testing.T, repositoryPath string, stateDirectory string) (string, error) {
 	testInstance.Helper()
+	realGitBinary, lookupError := exec.LookPath(branchDefaultGitExecutable)
+	require.NoError(testInstance, lookupError)
+	return runFailingBranchDefaultWithWrapper(testInstance, repositoryPath, stateDirectory, buildBranchDefaultGitWrapper(realGitBinary, stateDirectory))
+}
+
+func runFailingBranchDefaultWithWrapper(testInstance *testing.T, repositoryPath, stateDirectory, gitWrapper string) (string, error) {
+	testInstance.Helper()
 	stubDirectory := filepath.Join(testInstance.TempDir(), "bin")
 	require.NoError(testInstance, os.MkdirAll(stubDirectory, 0o755))
 	require.NoError(testInstance, os.WriteFile(
@@ -955,11 +1091,9 @@ func runFailingBranchDefaultMigration(testInstance *testing.T, repositoryPath st
 		[]byte(buildBranchDefaultStubScript(stateDirectory)),
 		0o755,
 	))
-	realGitBinary, lookupError := exec.LookPath(branchDefaultGitExecutable)
-	require.NoError(testInstance, lookupError)
 	require.NoError(testInstance, os.WriteFile(
 		filepath.Join(stubDirectory, branchDefaultGitWrapperExecutableName),
-		[]byte(buildBranchDefaultGitWrapper(realGitBinary, stateDirectory)),
+		[]byte(gitWrapper),
 		0o755,
 	))
 
