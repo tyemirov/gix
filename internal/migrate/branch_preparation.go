@@ -23,6 +23,9 @@ const (
 	gitHeadsFlagConstant                          = "--heads"
 	gitTerminalPromptEnvironmentNameConstant      = "GIT_TERMINAL_PROMPT"
 	gitTerminalPromptDisableValueConstant         = "0"
+	gitRevParseShallowRepositoryFlagConstant      = "--is-shallow-repository"
+	gitShallowRepositoryValueConstant             = "true"
+	gitCompleteRepositoryValueConstant            = "false"
 )
 
 func prepareTargetBranch(executionContext context.Context, manager RepositoryManager, executor CommandExecutor, options MigrationOptions) (*remoteBranchTips, error) {
@@ -52,6 +55,9 @@ func prepareTargetBranch(executionContext context.Context, manager RepositoryMan
 // Use published history for an existing destination. The source checkout may
 // be stale or contain work that the user has never published.
 func preparePublishedTarget(executionContext context.Context, manager RepositoryManager, executor CommandExecutor, options MigrationOptions) (*remoteBranchTips, error) {
+	if historyError := requireCompleteHistory(executionContext, executor, options.RepositoryPath); historyError != nil {
+		return nil, historyError
+	}
 	tips, fetchError := fetchRemoteBranchTips(executionContext, executor, options)
 	if fetchError != nil {
 		return nil, fetchError
@@ -89,6 +95,26 @@ func preparePublishedTarget(executionContext context.Context, manager Repository
 		return nil, fmt.Errorf("remote branches %s and %s changed during promotion, retry with the current tips", options.SourceBranch, options.TargetBranch)
 	}
 	return &updated, nil
+}
+
+// A shallow clone cuts parent links, so a target behind the source looks
+// diverged and the stale target would become the default.
+func requireCompleteHistory(executionContext context.Context, executor CommandExecutor, repositoryPath string) error {
+	result, inspectionError := executor.ExecuteGit(executionContext, execshell.CommandDetails{
+		Arguments:        []string{gitRevParseCommandNameConstant, gitRevParseShallowRepositoryFlagConstant},
+		WorkingDirectory: repositoryPath,
+	})
+	if inspectionError != nil {
+		return fmt.Errorf("inspect history depth of %s: %w", repositoryPath, inspectionError)
+	}
+	switch historyDepth := strings.TrimSpace(result.StandardOutput); historyDepth {
+	case gitCompleteRepositoryValueConstant:
+		return nil
+	case gitShallowRepositoryValueConstant:
+		return fmt.Errorf("repository %s is a shallow clone, fetch its complete history before promotion", repositoryPath)
+	default:
+		return fmt.Errorf("inspect history depth of %s: unexpected output %q", repositoryPath, historyDepth)
+	}
 }
 
 func checkoutPublishedTarget(executionContext context.Context, manager RepositoryManager, executor CommandExecutor, options MigrationOptions, selected commitOID) error {

@@ -25,6 +25,7 @@ type promotionExecutor struct {
 	ancestors    map[string]bool
 	failCommand  string
 	afterCommand func(string, map[string]string)
+	historyDepth string
 }
 
 func (executor *promotionExecutor) ExecuteGit(_ context.Context, details execshell.CommandDetails) (execshell.ExecutionResult, error) {
@@ -44,6 +45,10 @@ func (executor *promotionExecutor) ExecuteGit(_ context.Context, details execshe
 			return execshell.ExecutionResult{}, different
 		}
 	case "rev-parse":
+		if arguments[1] == "--is-shallow-repository" {
+			output = executor.historyDepth + "\n"
+			break
+		}
 		reference := strings.TrimSuffix(arguments[len(arguments)-1], "^{commit}")
 		output = executor.refs[reference]
 	case "merge-base":
@@ -78,7 +83,8 @@ func newPromotionExecutor() *promotionExecutor {
 			"refs/remotes/origin/master": publishedTarget,
 			"refs/remotes/origin/main":   publishedSource,
 		},
-		ancestors: map[string]bool{publishedTarget + " " + publishedSource: true},
+		ancestors:    map[string]bool{publishedTarget + " " + publishedSource: true},
+		historyDepth: "false",
 	}
 }
 
@@ -135,9 +141,27 @@ func TestPrepareTargetBranchPreservesUnpublishedTarget(testInstance *testing.T) 
 	require.NotContains(testInstance, executor.commands, "checkout master")
 }
 
+func TestPrepareTargetBranchRequiresCompleteHistory(testInstance *testing.T) {
+	for _, scenario := range []struct{ name, historyDepth, expectedError string }{
+		{"shallow clone", "true", "is a shallow clone"},
+		{"unexpected depth output", "maybe", "unexpected output \"maybe\""},
+	} {
+		testInstance.Run(scenario.name, func(testInstance *testing.T) {
+			executor := newPromotionExecutor()
+			executor.historyDepth = scenario.historyDepth
+			require.ErrorContains(testInstance, runPromotionPreparation(testInstance, executor), scenario.expectedError)
+			require.Equal(testInstance, publishedTarget, executor.refs["refs/heads/master"])
+			require.Equal(testInstance, publishedTarget, executor.refs["refs/remotes/origin/master"])
+			for _, command := range executor.commands {
+				require.NotRegexp(testInstance, "^(fetch|checkout|merge|branch|push) ", command)
+			}
+		})
+	}
+}
+
 func TestPrepareTargetBranchStopsOnGitFailure(testInstance *testing.T) {
 	for _, command := range []string{
-		"ls-remote", "fetch", "show-ref", "branch master", "checkout master", "merge --ff-only", "push",
+		"ls-remote", "rev-parse --is-shallow-repository", "fetch", "show-ref", "branch master", "checkout master", "merge --ff-only", "push",
 		"rev-parse --verify --end-of-options refs/remotes/origin/main",
 		"rev-parse --verify --end-of-options refs/remotes/origin/master",
 		"rev-parse --verify --end-of-options HEAD",
