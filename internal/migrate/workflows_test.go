@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -83,9 +82,7 @@ func TestWorkflowRewriterScenarios(testInstance *testing.T) {
 
 			fileBytes, readError := os.ReadFile(workflowPath)
 			require.NoError(testInstance, readError)
-			actualContent := strings.TrimSpace(string(fileBytes))
-			expectedContent := strings.TrimSpace(testCase.expectedContent)
-			require.Equal(testInstance, expectedContent, actualContent)
+			require.Equal(testInstance, testCase.expectedContent, string(fileBytes))
 
 			if testCase.expectRewrite {
 				require.Len(testInstance, outcome.UpdatedFiles, 1)

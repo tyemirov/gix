@@ -582,3 +582,73 @@ func TestServiceExecuteFailsWhenGitHubTokenMissing(testInstance *testing.T) {
 	require.NoError(testInstance, readError)
 	require.Equal(testInstance, originalWorkflow, string(workflowContent))
 }
+
+type rejectWorkflowCommitExecutor struct {
+	stubCommandExecutor
+}
+
+func (rejectWorkflowCommitExecutor) ExecuteGit(_ context.Context, details execshell.CommandDetails) (execshell.ExecutionResult, error) {
+	if details.Arguments[0] == "commit" {
+		return execshell.ExecutionResult{}, makeCommandFailedError("commit hook rejected change")
+	}
+	return execshell.ExecutionResult{}, nil
+}
+
+func TestServiceExecuteStopsOnWorkflowCommitFailure(testInstance *testing.T) {
+	manager, managerError := gitrepo.NewRepositoryManager(stubGitCommandExecutor{})
+	require.NoError(testInstance, managerError)
+	gitHub := &recordingGitHubOperations{}
+	service, serviceError := NewService(ServiceDependencies{Logger: zap.NewNop(), RepositoryManager: manager, GitHubClient: gitHub, GitExecutor: rejectWorkflowCommitExecutor{}})
+	require.NoError(testInstance, serviceError)
+	repository := testInstance.TempDir()
+	workflows := filepath.Join(repository, ".github/workflows")
+	require.NoError(testInstance, os.MkdirAll(workflows, 0o755))
+	require.NoError(testInstance, os.WriteFile(filepath.Join(workflows, "ci.yml"), []byte("on: { push: { branches: [main] } }\n"), 0o644))
+	_, migrationError := service.Execute(testGitHubContext(), MigrationOptions{
+		RepositoryPath: repository, RepositoryRemoteName: "origin", RepositoryIdentifier: "owner/example",
+		WorkflowsDirectory: ".github/workflows", SourceBranch: "main", TargetBranch: "master", PushUpdates: true,
+	})
+	require.ErrorContains(testInstance, migrationError, "unable to commit workflow updates")
+	require.False(testInstance, gitHub.defaultBranchSet)
+}
+
+func TestServiceExecuteUsesPublishedSourceWithoutDeletion(testInstance *testing.T) {
+	executor := newPromotionExecutor()
+	delete(executor.refs, "refs/heads/main")
+	executor.failCommand = "merge-base --is-ancestor main master"
+	manager, managerError := gitrepo.NewRepositoryManager(executor)
+	require.NoError(testInstance, managerError)
+	gitHub := &recordingGitHubOperations{}
+	service, serviceError := NewService(ServiceDependencies{
+		Logger: zap.NewNop(), RepositoryManager: manager, GitHubClient: gitHub, GitExecutor: executor,
+	})
+	require.NoError(testInstance, serviceError)
+	result, migrationError := service.Execute(testGitHubContext(), MigrationOptions{
+		RepositoryPath: testInstance.TempDir(), RepositoryRemoteName: "origin", RepositoryIdentifier: "owner/example",
+		WorkflowsDirectory: ".github/workflows", SourceBranch: "main", TargetBranch: "master", PushUpdates: true, DeleteSourceBranch: false,
+	})
+	require.NoError(testInstance, migrationError)
+	require.True(testInstance, gitHub.defaultBranchSet)
+	require.False(testInstance, result.SafetyStatus.SafeToDelete)
+	require.Equal(testInstance, publishedSource, executor.refs["refs/remotes/origin/master"])
+	require.NotContains(testInstance, strings.Join(executor.commands, "\n"), "--delete")
+}
+
+func TestServiceExecuteStopsWhenDeletionSafetyFetchFails(testInstance *testing.T) {
+	executor := newPromotionExecutor()
+	executor.failCommand = "fetch"
+	manager, managerError := gitrepo.NewRepositoryManager(executor)
+	require.NoError(testInstance, managerError)
+	gitHub := &recordingGitHubOperations{}
+	service, serviceError := NewService(ServiceDependencies{
+		Logger: zap.NewNop(), RepositoryManager: manager, GitHubClient: gitHub, GitExecutor: executor,
+	})
+	require.NoError(testInstance, serviceError)
+	_, migrationError := service.Execute(testGitHubContext(), MigrationOptions{
+		RepositoryPath: testInstance.TempDir(), RepositoryRemoteName: "origin", RepositoryIdentifier: "owner/example",
+		WorkflowsDirectory: ".github/workflows", SourceBranch: "main", TargetBranch: "master", DeleteSourceBranch: true,
+	})
+	require.ErrorContains(testInstance, migrationError, "unable to fetch remote source and target branches")
+	require.False(testInstance, gitHub.defaultBranchSet)
+	require.NotContains(testInstance, strings.Join(executor.commands, "\n"), "--delete")
+}

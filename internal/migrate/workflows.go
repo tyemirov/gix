@@ -23,7 +23,7 @@ const (
 	migratedWorkflowFilesFieldConstant       = "migrated_workflows"
 	mainBranchWordBoundaryTemplateConstant   = `\b%s\b`
 	inlineBranchesPatternTemplateConstant    = `(?m)(\s*branches\s*:\s*\[\s*)(["']?)(%s)(["']?)(\s*\])`
-	listBranchesPatternTemplateConstant      = `(?m)^(\s*-\s*)(["']?)(%s)(["']?)\s*$`
+	listBranchesPatternTemplateConstant      = `(?m)^([ \t]*-[ \t]*)(["']?)(%s)(["']?)([ \t]*\r?)$`
 	yamlExtensionConstant                    = ".yaml"
 	ymlExtensionConstant                     = ".yml"
 	inspectWorkflowsErrorTemplateConstant    = "unable to inspect workflows directory: %w"
@@ -126,7 +126,7 @@ func (rewriter *WorkflowRewriter) processWorkflowFile(filePath string, inlinePat
 	}
 
 	inlineReplacement := fmt.Sprintf("${1}${2}%s${4}${5}", targetBranch)
-	listReplacement := fmt.Sprintf("${1}${2}%s${4}", targetBranch)
+	listReplacement := fmt.Sprintf("${1}${2}%s${4}${5}", targetBranch)
 	updatedContent := inlinePattern.ReplaceAllString(string(fileContent), inlineReplacement)
 	updatedContent = listPattern.ReplaceAllString(updatedContent, listReplacement)
 

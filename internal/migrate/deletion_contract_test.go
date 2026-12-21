@@ -91,3 +91,36 @@ func TestDefaultMigrationUsesNativeBranchDeletionProtection(t *testing.T) {
 		require.NotEqual(t, "update-ref", command[0])
 	}
 }
+
+func TestSourceDeletionSafetyHandlesRemoteOnlySource(testInstance *testing.T) {
+	options := MigrationOptions{RepositoryPath: testInstance.TempDir(), RepositoryRemoteName: "origin", SourceBranch: "main", TargetBranch: "master"}
+	executor := newPromotionExecutor()
+	delete(executor.refs, "refs/heads/main")
+	executor.refs["refs/remotes/origin/master"] = publishedSource
+	verified, verificationError := verifyRemoteSourceDeletionSafety(testInstance.Context(), executor, options)
+	require.NoError(testInstance, verificationError)
+	require.Equal(testInstance, commitOID(publishedSource), verified.SourceCommit)
+	require.Empty(testInstance, verified.LocalSourceCommit)
+	executor.failCommand = "show-ref"
+	_, verificationError = verifyRemoteSourceDeletionSafety(testInstance.Context(), executor, options)
+	require.ErrorContains(testInstance, verificationError, "injected Git failure")
+}
+
+func TestSourceDeletionSafetyReportsGitFailures(testInstance *testing.T) {
+	for _, command := range []string{
+		"fetch",
+		"merge-base --is-ancestor " + publishedSource,
+		"rev-parse --verify --end-of-options refs/heads/main",
+		"merge-base --is-ancestor " + privateTarget,
+	} {
+		testInstance.Run(command, func(testInstance *testing.T) {
+			executor := newPromotionExecutor()
+			executor.refs["refs/heads/main"] = privateTarget
+			executor.failCommand = command
+			_, verificationError := verifyRemoteSourceDeletionSafety(testInstance.Context(), executor, MigrationOptions{
+				RepositoryPath: testInstance.TempDir(), RepositoryRemoteName: "origin", SourceBranch: "main", TargetBranch: "master",
+			})
+			require.ErrorContains(testInstance, verificationError, "injected Git failure")
+		})
+	}
+}

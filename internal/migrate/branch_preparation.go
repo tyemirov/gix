@@ -25,23 +25,115 @@ const (
 	gitTerminalPromptDisableValueConstant         = "0"
 )
 
-func prepareTargetBranch(executionContext context.Context, manager RepositoryManager, executor CommandExecutor, options MigrationOptions) error {
+func prepareTargetBranch(executionContext context.Context, manager RepositoryManager, executor CommandExecutor, options MigrationOptions) (*remoteBranchTips, error) {
 	targetBranch := strings.TrimSpace(string(options.TargetBranch))
 	sourceBranch := strings.TrimSpace(string(options.SourceBranch))
+	if options.PushUpdates {
+		published, lookupError := remoteTargetBranchExists(executionContext, executor, options.RepositoryPath, options.RepositoryRemoteName, targetBranch)
+		if lookupError != nil {
+			return nil, fmt.Errorf(remoteBranchVerificationErrorTemplateConstant, lookupError)
+		}
+		if published {
+			return preparePublishedTarget(executionContext, manager, executor, options)
+		}
+	}
 	if ensureLocalError := ensureLocalTargetBranch(executionContext, manager, executor, options.RepositoryPath, targetBranch, sourceBranch); ensureLocalError != nil {
-		return ensureLocalError
+		return nil, ensureLocalError
 	}
 	if checkoutError := manager.CheckoutBranch(executionContext, options.RepositoryPath, targetBranch); checkoutError != nil {
-		return fmt.Errorf(localCheckoutErrorTemplateConstant, checkoutError)
+		return nil, fmt.Errorf(localCheckoutErrorTemplateConstant, checkoutError)
 	}
 	if !options.PushUpdates {
-		return nil
+		return nil, nil
 	}
-	return ensureRemoteTargetBranch(executionContext, executor, options.RepositoryPath, options.RepositoryRemoteName, targetBranch)
+	return nil, createRemoteTargetBranch(executionContext, executor, options.RepositoryPath, options.RepositoryRemoteName, targetBranch)
+}
+
+// Use published history for an existing destination. The source checkout may
+// be stale or contain work that the user has never published.
+func preparePublishedTarget(executionContext context.Context, manager RepositoryManager, executor CommandExecutor, options MigrationOptions) (*remoteBranchTips, error) {
+	tips, fetchError := fetchRemoteBranchTips(executionContext, executor, options)
+	if fetchError != nil {
+		return nil, fetchError
+	}
+	selected := tips.target
+	if tips.target != tips.source {
+		behind, ancestryError := isAncestor(executionContext, executor, options.RepositoryPath, string(tips.target), string(tips.source))
+		if ancestryError != nil {
+			return nil, ancestryError
+		}
+		if behind {
+			selected = tips.source
+		}
+	}
+	if checkoutError := checkoutPublishedTarget(executionContext, manager, executor, options, selected); checkoutError != nil {
+		return nil, checkoutError
+	}
+	if selected == tips.target {
+		return &tips, nil
+	}
+	destination := gitHeadsReferencePrefixConstant + string(options.TargetBranch)
+	_, pushError := executor.ExecuteGit(executionContext, execshell.CommandDetails{
+		Arguments:            []string{gitPushCommandNameConstant, options.RepositoryRemoteName, string(selected) + ":" + destination},
+		WorkingDirectory:     options.RepositoryPath,
+		EnvironmentVariables: map[string]string{gitTerminalPromptEnvironmentNameConstant: gitTerminalPromptDisableValueConstant},
+	})
+	if pushError != nil {
+		return nil, fmt.Errorf("fast-forward remote target %s: %w", options.TargetBranch, pushError)
+	}
+	updated, verificationError := fetchRemoteBranchTips(executionContext, executor, options)
+	if verificationError != nil {
+		return nil, verificationError
+	}
+	if updated.target != selected || updated.source != tips.source {
+		return nil, fmt.Errorf("remote branches %s and %s changed during promotion, retry with the current tips", options.SourceBranch, options.TargetBranch)
+	}
+	return &updated, nil
+}
+
+func checkoutPublishedTarget(executionContext context.Context, manager RepositoryManager, executor CommandExecutor, options MigrationOptions, selected commitOID) error {
+	target := string(options.TargetBranch)
+	repository := options.RepositoryPath
+	exists, lookupError := localBranchExists(executionContext, executor, repository, target)
+	if lookupError != nil {
+		return fmt.Errorf(localBranchVerificationErrorTemplateConstant, lookupError)
+	}
+	if exists {
+		// A merge of an older tip into an ahead branch reports success. Reject
+		// that case before checkout so a later workflow push cannot leak commits.
+		contained, ancestryError := isAncestor(executionContext, executor, repository, gitHeadsReferencePrefixConstant+target, string(selected))
+		if ancestryError != nil {
+			return ancestryError
+		}
+		if !contained {
+			return fmt.Errorf("local target %s has commits outside the selected published history, reconcile it before promotion", target)
+		}
+	} else if creationError := manager.CreateBranch(executionContext, repository, target, string(selected)); creationError != nil {
+		return fmt.Errorf(localBranchCreationErrorTemplateConstant, creationError)
+	}
+	if checkoutError := manager.CheckoutBranch(executionContext, repository, target); checkoutError != nil {
+		return fmt.Errorf(localCheckoutErrorTemplateConstant, checkoutError)
+	}
+	if exists {
+		if _, mergeError := executor.ExecuteGit(executionContext, execshell.CommandDetails{
+			Arguments:        []string{"merge", "--ff-only", "--no-autostash", string(selected)},
+			WorkingDirectory: repository,
+		}); mergeError != nil {
+			return fmt.Errorf("fast-forward local target %s: %w", target, mergeError)
+		}
+	}
+	checkedOut, verificationError := resolveRemoteBranchCommit(executionContext, executor, repository, "HEAD")
+	if verificationError != nil {
+		return verificationError
+	}
+	if checkedOut != selected {
+		return fmt.Errorf("local target %s changed during promotion", target)
+	}
+	return nil
 }
 
 func ensureLocalTargetBranch(executionContext context.Context, manager RepositoryManager, executor CommandExecutor, repositoryPath string, branchName string, sourceBranch string) error {
-	exists, existsError := localTargetBranchExists(executionContext, executor, repositoryPath, branchName)
+	exists, existsError := localBranchExists(executionContext, executor, repositoryPath, branchName)
 	if existsError != nil {
 		return fmt.Errorf(localBranchVerificationErrorTemplateConstant, existsError)
 	}
@@ -54,7 +146,7 @@ func ensureLocalTargetBranch(executionContext context.Context, manager Repositor
 	return nil
 }
 
-func localTargetBranchExists(executionContext context.Context, executor CommandExecutor, repositoryPath string, branchName string) (bool, error) {
+func localBranchExists(executionContext context.Context, executor CommandExecutor, repositoryPath string, branchName string) (bool, error) {
 	reference := fmt.Sprintf("%s%s", gitHeadsReferencePrefixConstant, strings.TrimSpace(branchName))
 	_, executionError := executor.ExecuteGit(executionContext, execshell.CommandDetails{
 		Arguments:        []string{gitShowRefCommandNameConstant, gitShowRefVerifyFlagConstant, gitShowRefQuietFlagConstant, reference},
@@ -70,14 +162,7 @@ func localTargetBranchExists(executionContext context.Context, executor CommandE
 	return true, nil
 }
 
-func ensureRemoteTargetBranch(executionContext context.Context, executor CommandExecutor, repositoryPath string, remoteName string, branchName string) error {
-	exists, existsError := remoteTargetBranchExists(executionContext, executor, repositoryPath, remoteName, branchName)
-	if existsError != nil {
-		return fmt.Errorf(remoteBranchVerificationErrorTemplateConstant, existsError)
-	}
-	if exists {
-		return nil
-	}
+func createRemoteTargetBranch(executionContext context.Context, executor CommandExecutor, repositoryPath string, remoteName string, branchName string) error {
 	pushArguments := []string{gitPushCommandNameConstant, remoteName, fmt.Sprintf("%s:%s", branchName, branchName)}
 	_, pushError := executor.ExecuteGit(executionContext, execshell.CommandDetails{
 		Arguments:            pushArguments,
@@ -95,36 +180,13 @@ func ensureRemoteTargetBranch(executionContext context.Context, executor Command
 
 func remoteTargetBranchExists(executionContext context.Context, executor CommandExecutor, repositoryPath string, remoteName string, branchName string) (bool, error) {
 	result, executionError := executor.ExecuteGit(executionContext, execshell.CommandDetails{
-		Arguments:        []string{gitLSRemoteCommandNameConstant, gitHeadsFlagConstant, remoteName, strings.TrimSpace(branchName)},
+		Arguments:        []string{gitLSRemoteCommandNameConstant, gitHeadsFlagConstant, remoteName, gitHeadsReferencePrefixConstant + strings.TrimSpace(branchName)},
 		WorkingDirectory: repositoryPath,
 	})
 	if executionError != nil {
-		var commandFailure execshell.CommandFailedError
-		if errors.As(executionError, &commandFailure) && shouldIgnoreRemoteBranchError(commandFailure) {
-			return false, nil
-		}
 		return false, executionError
 	}
 	return strings.TrimSpace(result.StandardOutput) != "", nil
-}
-
-func shouldIgnoreRemoteBranchError(failure execshell.CommandFailedError) bool {
-	if failure.Result.ExitCode == 1 || failure.Result.ExitCode == 128 {
-		normalized := strings.ToLower(strings.TrimSpace(failure.Result.StandardError))
-		if len(normalized) == 0 {
-			normalized = strings.ToLower(strings.TrimSpace(failure.Error()))
-		}
-		if strings.Contains(normalized, "could not read from remote repository") {
-			return true
-		}
-		if strings.Contains(normalized, "not a git repository") {
-			return true
-		}
-		if failure.Result.ExitCode == 1 {
-			return true
-		}
-	}
-	return false
 }
 
 func shouldIgnoreRemotePushError(err error) bool {
