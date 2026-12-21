@@ -581,6 +581,26 @@ func TestBranchDefaultPromotesWithRemoteOnlySource(testInstance *testing.T) {
 	require.Empty(testInstance, runGit(testInstance, repositoryPath, "branch", "--list", branchDefaultInitialBranch))
 }
 
+func TestBranchDefaultStopsInShallowCloneBeforePromotion(testInstance *testing.T) {
+	testInstance.Parallel()
+	_, remotePath, stateDirectory := prepareBehindDefaultTarget(testInstance)
+	shallowPath := filepath.Join(testInstance.TempDir(), "shallow-checkout")
+	runGitWithDir(testInstance, "", "clone", "--depth", "1", "--branch", branchDefaultInitialBranch, "file://"+remotePath, shallowPath)
+	configureGitIdentity(testInstance, shallowPath)
+	runGit(testInstance, shallowPath, "remote", "set-url", "origin", branchDefaultPromotionRemoteURL)
+	beforeRemote := runGit(testInstance, remotePath, "show-ref", "--heads")
+	realGit, lookupError := exec.LookPath(branchDefaultGitExecutable)
+	require.NoError(testInstance, lookupError)
+	output, migrationError := runFailingBranchDefaultWithWrapper(testInstance, shallowPath, stateDirectory,
+		buildBranchDefaultDelegatingGitWrapper(realGit, stateDirectory, remotePath, ""))
+	require.Error(testInstance, migrationError)
+	require.Contains(testInstance, output, "shallow clone")
+	assertStateFileBranch(testInstance, stateDirectory, branchDefaultPromotionRemoteRepository, branchDefaultInitialBranch)
+	assertRepositoryHead(testInstance, shallowPath, branchDefaultInitialBranch)
+	require.Empty(testInstance, runGit(testInstance, shallowPath, "branch", "--list", branchDefaultTargetBranch))
+	require.Equal(testInstance, beforeRemote, runGit(testInstance, remotePath, "show-ref", "--heads"))
+}
+
 func TestBranchDefaultStopsOnWorkflowCommitRejection(testInstance *testing.T) {
 	testInstance.Parallel()
 	repositoryPath, remotePath, stateDirectory := prepareBehindDefaultTarget(testInstance)
