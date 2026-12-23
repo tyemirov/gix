@@ -351,6 +351,7 @@ func (builder NextCommandBuilder) decideSemVer(command *cobra.Command, gitExecut
 		configuration.ConnectionProfiles,
 		configuration.LLMProxy,
 		llmclient.RuntimeConfig{
+			Session:             llmclient.NewConnectionSession(command.ErrOrStderr()),
 			Effort:              configuration.Effort,
 			MaxCompletionTokens: configuration.MaxTokens,
 			RequestTimeout:      time.Duration(configuration.TimeoutSeconds) * time.Second,

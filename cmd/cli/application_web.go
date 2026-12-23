@@ -365,6 +365,7 @@ func (application *Application) applyWebAuditChange(executionContext context.Con
 				dependencies.FileSystem,
 				checkoutPath,
 				outputBuffer,
+				errorBuffer,
 			)
 		case web.AuditChangeKindCommitChanges:
 			if rootError := gitrepo.VerifyWorktreeRoot(executionContext, dependencies.GitExecutor, checkoutPath); rootError != nil {
@@ -376,6 +377,7 @@ func (application *Application) applyWebAuditChange(executionContext context.Con
 				dependencies.GitExecutor,
 				checkoutPath,
 				outputBuffer,
+				errorBuffer,
 			)
 		}
 	default:
@@ -715,8 +717,9 @@ func (application *Application) applyWebAuditCommitChanges(
 	gitExecutor shared.GitExecutor,
 	repositoryPath string,
 	outputWriter io.Writer,
+	noticeWriter io.Writer,
 ) error {
-	client, configuration, clientError := application.webCommitMessageClient()
+	client, configuration, clientError := application.webCommitMessageClient(noticeWriter)
 	if clientError != nil {
 		return fmt.Errorf("audit.commit.client %s: %w", repositoryPath, clientError)
 	}
@@ -738,6 +741,7 @@ func (application *Application) applyWebAuditUpdateChangelog(
 	fileSystem shared.FileSystem,
 	repositoryPath string,
 	outputWriter io.Writer,
+	noticeWriter io.Writer,
 ) error {
 	requestedPath := repositoryPath
 	repositoryPath, err := filepath.EvalSymlinks(requestedPath)
@@ -753,7 +757,7 @@ func (application *Application) applyWebAuditUpdateChangelog(
 		return fmt.Errorf("audit.changelog.guard %s: %w", repositoryPath, changelogEligibilityError)
 	}
 
-	client, configuration, clientError := application.webChangelogMessageClient()
+	client, configuration, clientError := application.webChangelogMessageClient(noticeWriter)
 	if clientError != nil {
 		return fmt.Errorf("audit.changelog.client %s: %w", repositoryPath, clientError)
 	}
@@ -805,9 +809,10 @@ func (application *Application) applyWebAuditUpdateChangelog(
 	return nil
 }
 
-func (application *Application) webCommitMessageClient() (llm.ChatClient, commitcmd.MessageConfiguration, error) {
+func (application *Application) webCommitMessageClient(noticeWriter io.Writer) (llm.ChatClient, commitcmd.MessageConfiguration, error) {
 	configuration := application.commitMessageConfiguration()
 	client, clientError := application.newWebLLMClient(
+		noticeWriter,
 		configuration.LLMProxy,
 		configuration.MaxTokens,
 		configuration.Effort,
@@ -817,9 +822,10 @@ func (application *Application) webCommitMessageClient() (llm.ChatClient, commit
 	return client, configuration, clientError
 }
 
-func (application *Application) webChangelogMessageClient() (llm.ChatClient, changelogcmd.MessageConfiguration, error) {
+func (application *Application) webChangelogMessageClient(noticeWriter io.Writer) (llm.ChatClient, changelogcmd.MessageConfiguration, error) {
 	configuration := application.changelogMessageConfiguration()
 	client, clientError := application.newWebLLMClient(
+		noticeWriter,
 		configuration.LLMProxy,
 		configuration.MaxTokens,
 		configuration.Effort,
@@ -830,6 +836,7 @@ func (application *Application) webChangelogMessageClient() (llm.ChatClient, cha
 }
 
 func (application *Application) newWebLLMClient(
+	noticeWriter io.Writer,
 	proxySelection llmclient.LLMProxySelection,
 	maxTokens int,
 	effort string,
@@ -837,6 +844,7 @@ func (application *Application) newWebLLMClient(
 	connectionProfiles llmclient.ConnectionProfiles,
 ) (llm.ChatClient, error) {
 	runtimeConfiguration := llmclient.RuntimeConfig{
+		Session:             llmclient.NewConnectionSession(noticeWriter),
 		Effort:              effort,
 		MaxCompletionTokens: maxTokens,
 		RequestTimeout:      time.Duration(timeoutSeconds) * time.Second,
@@ -1099,7 +1107,7 @@ func executeWebAuditWorkflowChange(
 			},
 		)
 	case web.AuditChangeKindSyncWithRemote:
-		taskDefinition, taskDefinitionError := webAuditSyncTaskDefinition(change.SyncStrategy, syncConfiguration)
+		taskDefinition, taskDefinitionError := webAuditSyncTaskDefinition(change.SyncStrategy, syncConfiguration, dependencies.Errors)
 		if taskDefinitionError != nil {
 			return workflow.ExecutionOutcome{}, taskDefinitionError
 		}
@@ -1160,8 +1168,8 @@ func executeWebAuditTasks(
 	)
 }
 
-func webAuditSyncTaskDefinition(syncStrategy string, configuration syncflow.CommandConfiguration) (workflow.TaskDefinition, error) {
-	options := syncflow.SyncTaskOptions{Remote: configuration.RemoteName, CommitMessage: configuration.CommitMessage, PullRequest: configuration.PullRequest}
+func webAuditSyncTaskDefinition(syncStrategy string, configuration syncflow.CommandConfiguration, noticeWriter io.Writer) (workflow.TaskDefinition, error) {
+	options := syncflow.SyncTaskOptions{Remote: configuration.RemoteName, CommitMessage: configuration.CommitMessage, PullRequest: configuration.PullRequest, NoticeWriter: noticeWriter}
 	switch strings.TrimSpace(syncStrategy) {
 	case "", web.AuditChangeSyncStrategyRequireClean:
 		options.RequireClean = true

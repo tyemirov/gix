@@ -670,6 +670,40 @@ func TestWebAuditChangeExecutorCommitChangesCommitsDirtyWorktree(t *testing.T) {
 	require.Empty(t, strings.TrimSpace(runGitCommandOutput(t, repositoryPath, "status", "--short")))
 }
 
+type unresponsiveWebChatClient struct{}
+
+func (unresponsiveWebChatClient) Chat(context.Context, llm.ChatRequest) (string, error) {
+	return "", context.DeadlineExceeded
+}
+
+func TestWebAuditCommitReportsUnresponsiveLLMConnection(t *testing.T) {
+	repositoryPath := createTestRepository(t, filepath.Join(t.TempDir(), "workspace", "example"))
+	runGitCommand(t, repositoryPath, "config", "user.name", "gix-test")
+	runGitCommand(t, repositoryPath, "config", "user.email", "test@example.com")
+	require.NoError(t, os.WriteFile(filepath.Join(repositoryPath, "notes.txt"), []byte("draft\n"), 0o644))
+	application := NewApplication()
+	application.configuration.LLM = applicationTestLLMConfiguration()
+	application.configuration.LLM.OpenAI.Credential = "test-token"
+	application.configuration.LLM.LLMProxy.Credential = "test-proxy-token"
+	application.configuration.LLM.OpenAI.Priority = 2
+	application.configuration.LLM.LLMProxy.Priority = 1
+	application.llmClientFactory = func(configuration llmclient.Config) (llm.ChatClient, error) {
+		if configuration.Transport == llmclient.TransportLLMProxy {
+			return unresponsiveWebChatClient{}, nil
+		}
+		return &stubWebChatClient{response: "feat: commit pending changes"}, nil
+	}
+
+	response := applyOneWebAuditTestChange(t, application, http.StatusCreated, web.AuditQueuedChange{
+		ID: "chg-001", Kind: web.AuditChangeKindCommitChanges, Path: repositoryPath,
+	})
+
+	require.Len(t, response.Results, 1)
+	require.Equal(t, "succeeded", response.Results[0].Status, response.Results[0].Error)
+	require.Equal(t, "LLM connection llm_proxy did not respond. Gix now tries openai first.\n", response.Results[0].Stderr)
+	require.NotContains(t, response.Results[0].Stdout, "did not respond")
+}
+
 func TestWebAuditChangeExecutorUpdateChangelogInsertsNextVersionSection(t *testing.T) {
 	repositoryPath := createTestRepository(t, filepath.Join(t.TempDir(), "workspace", "example"))
 	configureWebAuditChangelogOrigin(t, repositoryPath)
