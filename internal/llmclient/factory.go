@@ -75,6 +75,7 @@ type LLMProxySelection struct {
 
 // RuntimeConfig stores request behavior shared by every connection candidate.
 type RuntimeConfig struct {
+	Session             *ConnectionSession
 	Effort              string
 	MaxCompletionTokens int
 	HTTPClient          llm.HTTPClient
@@ -119,6 +120,7 @@ type prioritizedClientCandidate struct {
 }
 
 type prioritizedChatClient struct {
+	session    *ConnectionSession
 	candidates []prioritizedClientCandidate
 }
 
@@ -172,6 +174,9 @@ func NewPrioritizedFactory(
 	if configurationError != nil {
 		return nil, configurationError
 	}
+	if runtimeConfiguration.Session == nil {
+		return nil, errors.New(connectionSessionRequiredMessage)
+	}
 	if clientFactory == nil {
 		clientFactory = NewFactory
 	}
@@ -184,7 +189,7 @@ func NewPrioritizedFactory(
 		}
 		clients = append(clients, prioritizedClientCandidate{name: candidate.name, client: client})
 	}
-	return &prioritizedChatClient{candidates: clients}, nil
+	return &prioritizedChatClient{session: runtimeConfiguration.Session, candidates: clients}, nil
 }
 
 func (profiles ConnectionProfiles) orderedConfigurations(
@@ -451,7 +456,7 @@ func newProxyChatClient(configuration Config) (llm.ChatClient, error) {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: timeout}
 	}
-	client, clientError := llmproxyclient.NewClient(proxyConfiguration, httpClient)
+	client, clientError := llmproxyclient.NewClient(proxyConfiguration, credentialSafeHTTPClient{client: httpClient, credential: configuration.APIKey})
 	if clientError != nil {
 		return nil, fmt.Errorf("initialize llm proxy client: %w", clientError)
 	}
@@ -507,9 +512,10 @@ func (client proxyChatClient) Chat(ctx context.Context, request llm.ChatRequest)
 
 func (client prioritizedChatClient) Chat(ctx context.Context, request llm.ChatRequest) (string, error) {
 	attemptErrors := make([]error, 0, len(client.candidates))
-	for _, candidate := range client.candidates {
+	for _, candidate := range client.session.order(client.candidates) {
 		response, responseError := candidate.client.Chat(ctx, request)
 		if responseError == nil {
+			client.session.recordResponse(candidate.name)
 			return response, nil
 		}
 		attemptError := fmt.Errorf("%s: %w", candidate.name, responseError)
@@ -517,6 +523,11 @@ func (client prioritizedChatClient) Chat(ctx context.Context, request llm.ChatRe
 			return "", fmt.Errorf("llm connection attempt cancelled: %w", attemptError)
 		}
 		attemptErrors = append(attemptErrors, attemptError)
+		if connectionDidNotRespond(responseError) {
+			if noticeError := client.session.recordNoResponse(candidate.name, client.candidates); noticeError != nil {
+				attemptErrors = append(attemptErrors, noticeError)
+			}
+		}
 	}
 	return "", fmt.Errorf("all llm connections failed: %w", errors.Join(attemptErrors...))
 }

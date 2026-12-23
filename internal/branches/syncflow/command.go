@@ -188,6 +188,7 @@ func (builder *CommandBuilder) run(command *cobra.Command, arguments []string) e
 		Branch: explicitBranch, ConfiguredBranch: configuredFallbackBranch, Remote: remoteName,
 		RequireClean: requireClean, Stash: stashRequested, Commit: commitRequested,
 		CommitMessage: configuration.CommitMessage,
+		NoticeWriter:  command.ErrOrStderr(),
 		PullRequest:   PullRequestConfiguration{Title: pullRequestTitle, Body: pullRequestBody},
 	})
 

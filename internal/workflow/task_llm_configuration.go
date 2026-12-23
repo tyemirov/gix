@@ -40,6 +40,7 @@ var supportedTaskLLMProxyConfigurationKeys = map[string]struct{}{
 type TaskLLMClientConfiguration struct {
 	llmProxy            llmclient.LLMProxySelection
 	connectionProfiles  llmclient.ConnectionProfiles
+	connectionSession   *llmclient.ConnectionSession
 	effort              string
 	maxCompletionTokens int
 	timeout             time.Duration
@@ -144,6 +145,7 @@ func (configuration *TaskLLMClientConfiguration) Client() (llm.ChatClient, error
 
 	configuration.clientOnce.Do(func() {
 		runtimeConfiguration := llmclient.RuntimeConfig{
+			Session:        configuration.connectionSession,
 			Effort:         configuration.effort,
 			RequestTimeout: configuration.timeout,
 		}
@@ -167,11 +169,12 @@ func (configuration *TaskLLMClientConfiguration) Client() (llm.ChatClient, error
 	return configuration.client, configuration.clientErr
 }
 
-func (configuration *TaskLLMClientConfiguration) setConnectionProfiles(profiles llmclient.ConnectionProfiles) {
+func (configuration *TaskLLMClientConfiguration) setConnections(profiles llmclient.ConnectionProfiles, session *llmclient.ConnectionSession) {
 	if configuration == nil {
 		return
 	}
 	configuration.connectionProfiles = profiles
+	configuration.connectionSession = session
 }
 
 func parseOptionalDurationSeconds(raw any) (time.Duration, error) {

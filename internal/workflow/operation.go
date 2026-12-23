@@ -323,8 +323,8 @@ func ApplyDefaults(nodes []*OperationNode, defaults OperationDefaults) {
 	}
 }
 
-// ApplyLLMConnectionProfiles injects config.yml connections into task operations.
-func ApplyLLMConnectionProfiles(nodes []*OperationNode, profiles llmclient.ConnectionProfiles) {
+// ApplyLLMConnections injects config.yml connections and the session of this run into task operations.
+func ApplyLLMConnections(nodes []*OperationNode, profiles llmclient.ConnectionProfiles, session *llmclient.ConnectionSession) {
 	for nodeIndex := range nodes {
 		if nodes[nodeIndex] == nil || nodes[nodeIndex].Operation == nil {
 			continue
@@ -333,6 +333,6 @@ func ApplyLLMConnectionProfiles(nodes []*OperationNode, profiles llmclient.Conne
 		if !isTaskOperation || taskOperation.llmConfiguration == nil {
 			continue
 		}
-		taskOperation.llmConfiguration.setConnectionProfiles(profiles)
+		taskOperation.llmConfiguration.setConnections(profiles, session)
 	}
 }

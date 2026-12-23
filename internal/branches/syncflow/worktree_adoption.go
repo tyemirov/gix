@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -148,6 +149,7 @@ func isBranchAlreadyUsedByWorktreeError(err error) bool {
 }
 
 type worktreeAdoptionCommitMessageOptions struct {
+	ConnectionSession  *llmclient.ConnectionSession
 	LLMProxy           llmclient.LLMProxySelection
 	Effort             string
 	MaxTokens          int
@@ -169,9 +171,10 @@ type worktreeStatus struct {
 	Ahead bool
 }
 
-func worktreeAdoptionCommitMessageOptionsFromConfiguration(configuration CommitMessageConfiguration) worktreeAdoptionCommitMessageOptions {
+func worktreeAdoptionCommitMessageOptionsFromConfiguration(configuration CommitMessageConfiguration, noticeWriter io.Writer) worktreeAdoptionCommitMessageOptions {
 	sanitized := configuration.Sanitize()
 	return worktreeAdoptionCommitMessageOptions{
+		ConnectionSession:  llmclient.NewConnectionSession(noticeWriter),
 		LLMProxy:           sanitized.LLMProxy,
 		Effort:             sanitized.Effort,
 		MaxTokens:          sanitized.MaxTokens,
@@ -565,6 +568,7 @@ func resolveCommitMessageClient(options worktreeAdoptionCommitMessageOptions) (l
 		options.ConnectionProfiles,
 		options.LLMProxy,
 		llmclient.RuntimeConfig{
+			Session:             options.ConnectionSession,
 			Effort:              options.Effort,
 			MaxCompletionTokens: options.MaxTokens,
 			RequestTimeout:      timeout,
@@ -586,6 +590,7 @@ func resolveMergeConflictResolutionClient(options worktreeAdoptionCommitMessageO
 		options.ConnectionProfiles,
 		options.LLMProxy,
 		llmclient.RuntimeConfig{
+			Session:             options.ConnectionSession,
 			Effort:              options.Effort,
 			MaxCompletionTokens: options.MaxTokens,
 			RequestTimeout:      timeout,

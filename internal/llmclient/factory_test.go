@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -301,6 +302,7 @@ func TestConnectionProfilesValidatePriorityAndProxyProvider(t *testing.T) {
 
 func TestPrioritizedChatClientReportsEveryFailedConnection(t *testing.T) {
 	client := prioritizedChatClient{
+		session: NewConnectionSession(io.Discard),
 		candidates: []prioritizedClientCandidate{
 			{name: FallbackProvider, client: failingChatClient{err: errors.New("direct unavailable")}},
 			{name: connectionLLMProxy, client: failingChatClient{err: errors.New("proxy unavailable")}},
