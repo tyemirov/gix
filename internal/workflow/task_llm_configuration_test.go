@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -23,7 +24,7 @@ func TestTaskLLMClientConfigurationClientUsesProviderConnection(t *testing.T) {
 	require.NoError(t, buildErr)
 	require.NotNil(t, configuration)
 
-	configuration.setConnectionProfiles(llmclient.ConnectionProfiles{
+	configuration.setConnections(llmclient.ConnectionProfiles{
 		OpenAI: llmclient.OpenAIConnectionProfile{
 			Priority:   1,
 			BaseURL:    "https://api.openai.com/v1",
@@ -36,7 +37,7 @@ func TestTaskLLMClientConfigurationClientUsesProviderConnection(t *testing.T) {
 			Provider: "meta",
 			Model:    "muse-spark-1.1",
 		},
-	})
+	}, llmclient.NewConnectionSession(io.Discard))
 
 	client, clientErr := configuration.Client()
 	require.NoError(t, clientErr)

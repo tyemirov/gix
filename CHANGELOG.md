@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### LLM connections
+- Limited the wait for an unresponsive LLM connection to one failed request in each run while the other connection responds. Earlier versions waited for the full timeout on every request.
+- Reported on stderr when an unresponsive connection moves behind the other connection.
+- Removed the LLM Proxy credential from transport error messages.
+
 ### Git stash restoration
 - Restored untracked files at destination tracked paths and kept staged and unstaged changes.
 - Kept the updated branch, all other restored files, and the stash when `gix sync --stash` cannot resolve a file. Only that file stays unmerged. Earlier versions rolled back the complete sync.

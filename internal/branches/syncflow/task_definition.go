@@ -1,6 +1,10 @@
 package syncflow
 
-import "github.com/tyemirov/gix/internal/workflow"
+import (
+	"io"
+
+	"github.com/tyemirov/gix/internal/workflow"
+)
 
 // SyncTaskOptions specifies how an entry point invokes transactional sync.
 type SyncTaskOptions struct {
@@ -12,6 +16,8 @@ type SyncTaskOptions struct {
 	Commit           bool
 	CommitMessage    CommitMessageConfiguration
 	PullRequest      PullRequestConfiguration
+	// NoticeWriter receives LLM connection notices during the sync.
+	NoticeWriter io.Writer
 }
 
 // NewSyncTask constructs the canonical sync task shared by the CLI and web API.
@@ -19,7 +25,7 @@ func NewSyncTask(name string, request SyncTaskOptions) workflow.TaskDefinition {
 	parameters := map[string]any{
 		taskOptionBranchRemote:          request.Remote,
 		taskOptionRequireClean:          request.RequireClean,
-		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptionsFromConfiguration(request.CommitMessage),
+		taskOptionWorktreeCommitMessage: worktreeAdoptionCommitMessageOptionsFromConfiguration(request.CommitMessage, request.NoticeWriter),
 	}
 	if request.Branch != "" {
 		parameters[taskOptionBranchName] = request.Branch

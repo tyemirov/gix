@@ -11,6 +11,24 @@ Format: `- [ ] [B042] (P1) {I007} Title`
 
 ## BugFixes
 
+- [x] [B140] (P1) Wait only once for an LLM connection that does not respond.
+  Evidence:
+  On December 22, 2026, LLM Proxy accepted connections and sent no response, while its `/healthz` endpoint returned `200`.
+  Each `gix sync` LLM request waited for the full 60-second timeout before direct OpenAI received it. Gix did not report the change of connection.
+  When both connections failed, the commit-message error showed the LLM Proxy credential in the request URL.
+  Requirements:
+  - Move a connection that does not respond behind the other connection for the rest of the run.
+  - Share this state between all LLM clients of one run, and start each run with the configured priorities.
+  - Try the unresponsive connection again when the other connection fails.
+  - Report the first such move of each connection on stderr.
+  - Remove the credential from LLM Proxy transport errors in every command.
+  Validation:
+  `TestSyncWaitsOnceForUnresponsiveLLMConnection` sent three LLM Proxy requests before the code change and one request after it.
+  `TestMessageCommitOmitsProxyCredentialFromTransportFailure` found the credential in the output before the code change and passed after it.
+  Unit tests cover failure classification, priority restoration, cancellation, concurrent requests, and notices.
+  Resolution:
+  All LLM clients of one run share one `ConnectionSession`. The LLM Proxy HTTP boundary removes the credential from transport errors.
+
 - [-] [B139] (P1) {B117} Keep the complete integration suite inside delivery and inside its time limit.
   Evidence:
   On December 15, 2026, `make deploy` stopped because the integration suite reached the 10-minute limit of Go. No test assertion failed.

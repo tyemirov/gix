@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/tyemirov/gix/internal/llmclient"
 	"github.com/tyemirov/gix/internal/repos/shared"
 	"github.com/tyemirov/gix/internal/utils"
 	flagutils "github.com/tyemirov/gix/internal/utils/flags"
@@ -167,7 +168,6 @@ func (builder *CommandBuilder) run(command *cobra.Command, arguments []string) e
 	}
 
 	workflow.ApplyDefaults(nodes, workflow.OperationDefaults{RequireClean: requireCleanDefault})
-	workflow.ApplyLLMConnectionProfiles(nodes, commandConfiguration.ConnectionProfiles)
 	runtimeRequirements := deriveRuntimeRequirements(nodes)
 
 	dependencyOptions := taskrunner.DependenciesOptions{Command: command}
@@ -175,6 +175,7 @@ func (builder *CommandBuilder) run(command *cobra.Command, arguments []string) e
 		dependencyOptions.Output = utils.NewFlushingWriter(command.OutOrStdout())
 		dependencyOptions.Errors = utils.NewFlushingWriter(command.ErrOrStderr())
 	}
+	workflow.ApplyLLMConnections(nodes, commandConfiguration.ConnectionProfiles, llmclient.NewConnectionSession(dependencyOptions.Errors))
 	dependencyOptions.EventFormatter = workflow.NewWorkflowYAMLFormatter()
 
 	dependencyResult, dependencyError := taskrunner.BuildDependencies(
