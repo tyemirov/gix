@@ -155,6 +155,7 @@ func (builder *MessageCommandBuilder) run(command *cobra.Command, arguments []st
 		configuration.ConnectionProfiles,
 		proxySelection,
 		llmclient.RuntimeConfig{
+			Session:             llmclient.NewConnectionSession(command.ErrOrStderr()),
 			Effort:              effort,
 			MaxCompletionTokens: configuration.MaxTokens,
 			RequestTimeout:      timeout,
