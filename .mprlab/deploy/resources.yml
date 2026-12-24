@@ -16,11 +16,7 @@ mprlab_resources:
         - ci
     defaults:
       timeouts:
-        startup: 1m
-        completion: 30m
-        readiness: 10m
         request: 1m
-        shutdown: 30s
       polling:
         initial: 1s
         maximum: 10s
