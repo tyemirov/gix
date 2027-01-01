@@ -197,8 +197,8 @@ class LicenseRolloutTest(unittest.TestCase):
         )
 
         self.assertEqual(108, len(manifest.repositories))
-        self.assertEqual(101, manifest.apply_count)
-        self.assertEqual(7, manifest.review_count)
+        self.assertEqual(100, manifest.apply_count)
+        self.assertEqual(8, manifest.review_count)
 
     def test_load_manifest_rejects_cross_owner_profile(self):
         path = self.write_manifest(

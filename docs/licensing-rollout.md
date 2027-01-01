@@ -71,8 +71,8 @@ The 2026-09-01 snapshot in
 [`configs/licensing/fleet.json`](../configs/licensing/fleet.json) contains 108
 non-fork, non-archived source repositories:
 
-- 101 are ready for a license pull request.
-- 7 are held for individual review.
+- 100 are ready for a license pull request.
+- 8 are held for individual review.
 - 6 personal forks are outside the rollout: `BOSL2`, `icalendar`,
   `pandas-datareader`, `ruby-lab-code`, `rvm-patchsets`, and
   `tagsinput-rails`.
@@ -83,6 +83,7 @@ The held repositories are:
 | --- | --- |
 | `MarcoPoloResearchLab/NameSignal` | The MIT notice names Scott Chacon and others; confirm relicensing authority. |
 | `MarcoPoloResearchLab/PoodleScanner` | A non-owner contributor was detected; confirm contribution rights. |
+| `MarcoPoloResearchLab/skills` | The public collection moved from `tyemirov/Smith`. Its product skills use Apache-2.0 and its tools use PolyForm Noncommercial. Keep these licenses. |
 | `tyemirov/AutoCoder` | The BSL notice is contributor-owned; confirm relicensing authority. |
 | `tyemirov/Lo` | Confirm Apache-2.0 provenance and retained notices. |
 | `tyemirov/MEval` | Confirm contribution and relicensing rights for the Apache-2.0 code and non-owner contributors. |
@@ -104,7 +105,7 @@ or any reviewed root license-file blob differs from the snapshot. It resolves
 each default branch to one immutable commit and reads the root license-file
 blobs from that revision.
 
-After reviewing this plan and the license terms, create the 101 pull
+After reviewing this plan and the license terms, create the 100 pull
 requests:
 
 ```shell
