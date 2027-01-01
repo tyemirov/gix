@@ -304,6 +304,21 @@
       "reason": "owner-policy"
     },
     {
+      "repository": "MarcoPoloResearchLab/skills",
+      "profile": "mprlab-proprietary",
+      "disposition": "review",
+      "default_branch": "master",
+      "visibility": "PUBLIC",
+      "license_holder": "Marco Polo Research Lab LLC",
+      "license_files": {
+        "COMMERCIAL_LICENSE.md": "7d9e4c524be2a8d23d098df845e9f2d22f81ee77",
+        "CONTRIBUTOR_LICENSE.md": "865525f44c0e70713a59de5357b44d8b574a30a6",
+        "LICENSE": "1a71cb64397535482ff19542d1093c0d4a6442d0",
+        "NOTICE": "7dc303b5aa5fd57c76a36d53135b4c316769487a"
+      },
+      "reason": "public collection with Apache-2.0 product skills and PolyForm Noncommercial tools; keep its own licenses"
+    },
+    {
       "repository": "MarcoPoloResearchLab/Smith",
       "profile": "mprlab-proprietary",
       "disposition": "apply",
@@ -1039,16 +1054,6 @@
       "disposition": "apply",
       "default_branch": "master",
       "visibility": "PRIVATE",
-      "license_holder": "Vadym Temirov",
-      "license_files": {},
-      "reason": "owner-policy"
-    },
-    {
-      "repository": "tyemirov/Smith",
-      "profile": "polyform-noncommercial",
-      "disposition": "apply",
-      "default_branch": "master",
-      "visibility": "PUBLIC",
       "license_holder": "Vadym Temirov",
       "license_files": {},
       "reason": "owner-policy"
